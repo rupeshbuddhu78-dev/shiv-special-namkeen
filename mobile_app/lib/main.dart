@@ -1,12 +1,125 @@
 import 'package:flutter/material.dart';
-void main()=>runApp(const ShivApp());
-const navy=Color(0xFF063B88), blue=Color(0xFF0758C9), yellow=Color(0xFFFFD329), bg=Color(0xFFF5F7FB);
-class ShivApp extends StatelessWidget{const ShivApp({super.key});@override Widget build(BuildContext c)=>MaterialApp(debugShowCheckedModeBanner:false,title:'Shiv Special Namkeen',theme:ThemeData(useMaterial3:true,colorScheme:ColorScheme.fromSeed(seedColor:blue),scaffoldBackgroundColor:bg,fontFamily:'Arial'),home:const Splash());}
-class Splash extends StatefulWidget{const Splash({super.key});State<Splash> createState()=>_SplashState();}
-class _SplashState extends State<Splash>{@override void initState(){super.initState();Future.delayed(const Duration(milliseconds:900),()=>Navigator.pushReplacement(context,MaterialPageRoute(builder:(_)=>const Login())));}@override Widget build(BuildContext c)=>Scaffold(backgroundColor:navy,body:Center(child:Column(mainAxisSize:MainAxisSize.min,children:[Container(width:150,height:150,decoration:BoxDecoration(color:Colors.white,borderRadius:BorderRadius.circular(32)),child:const Icon(Icons.local_dining,size:90,color:yellow)),const SizedBox(height:20),const Text('Shiv Special Namkeen',style:TextStyle(color:Colors.white,fontSize:27,fontWeight:FontWeight.w800)),const Text('Smart Business. Smart App.',style:TextStyle(color:yellow,fontSize:16))]));}}
-class Login extends StatefulWidget{const Login({super.key});State<Login> createState()=>_LoginState();}
-class _LoginState extends State<Login>{String role='Retailer';final phone=TextEditingController(),pass=TextEditingController();@override Widget build(BuildContext c)=>Scaffold(body:SafeArea(child:Padding(padding:const EdgeInsets.all(24),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[const Spacer(),Center(child:Column(children:[Icon(Icons.fastfood,color:yellow,size:54),Text('Welcome Back 👋',style:TextStyle(fontSize:27,fontWeight:FontWeight.bold,color:navy)),Text('Login to continue',style:TextStyle(color:Colors.grey))])),const SizedBox(height:28),const SizedBox(height:12),TextField(controller:phone,decoration:const InputDecoration(labelText:'Email / Mobile',prefixIcon:Icon(Icons.person_outline),border:OutlineInputBorder())),const SizedBox(height:12),TextField(controller:pass,obscureText:true,decoration:const InputDecoration(labelText:'Password',prefixIcon:Icon(Icons.lock_outline),border:OutlineInputBorder())),const SizedBox(height:20),SizedBox(width:double.infinity,height:52,child:FilledButton(style:FilledButton.styleFrom(backgroundColor:blue),onPressed:()=>Navigator.pushReplacement(context,MaterialPageRoute(builder:(_)=>Home(role:role))),child:const Text('Login'))),const SizedBox(height:12),Center(child:TextButton(onPressed:(){},child:const Text('Login with OTP'))),const Spacer(),Center(child:Text('Secure access for Shiv Special Namkeen',style:TextStyle(color:Colors.grey)))])));}
+
+void main() => runApp(const ShivApp());
+
+const navy = Color(0xFF063B88);
+const blue = Color(0xFF0758C9);
+const yellow = Color(0xFFFFD329);
+
+class ShivApp extends StatelessWidget {
+  const ShivApp({super.key});
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+        debugShowCheckedModeBanner: false,
+        title: 'Shiv Special Namkeen',
+        theme: ThemeData(useMaterial3: true, colorScheme: ColorScheme.fromSeed(seedColor: blue), scaffoldBackgroundColor: const Color(0xFFF5F7FB)),
+        home: const SplashPage(),
+      );
 }
-class Home extends StatefulWidget{final String role;const Home({super.key,required this.role});State<Home> createState()=>_HomeState();}
-class _HomeState extends State<Home>{int tab=0;final products=[['Tasty Mixture','₹80 / Pack',Icons.ramen_dining],['Aloo Bhujia','₹70 / Pack',Icons.fastfood],['Sev Namkeen','₹60 / Pack',Icons.cookie]];@override Widget build(BuildContext c){final isAdmin=widget.role=='Admin';return Scaffold(appBar:AppBar(backgroundColor:navy,foregroundColor:Colors.white,title:Text(isAdmin?'Admin Dashboard':'Hello, Ramesh! 👋'),actions:[const Icon(Icons.notifications_none),const SizedBox(width:12)]),drawer:Drawer(child:ListView(children:[const DrawerHeader(decoration:BoxDecoration(color:navy),child:Text('SHIV SPECIAL NAMKEEN',style:TextStyle(color:Colors.white,fontSize:20,fontWeight:FontWeight.bold))),...['Dashboard','Products','Orders','Payments','Delivery Staff','Reports','Settings','Logout'].map((x)=>ListTile(leading:Icon(Icons.chevron_right),title:Text(x),onTap:()=>Navigator.pop(c)))])),body:ListView(padding:const EdgeInsets.all(16),children:[Text(isAdmin?'Business Overview':'Retailer Dashboard',style:const TextStyle(fontSize:23,fontWeight:FontWeight.bold,color:navy)),const SizedBox(height:14),GridView.count(shrinkWrap:true,physics:const NeverScrollableScrollPhysics(),crossAxisCount:2,childAspectRatio:1.8,crossAxisSpacing:10,mainAxisSpacing:10,children:[_metric('Total Orders',isAdmin?'2,340':'12',blue,Icons.shopping_bag),_metric('Pending',isAdmin?'48':'5',yellow,Icons.pending_actions),_metric(isAdmin?'Total Revenue':'Total Sales',isAdmin?'₹2,50,000':'₹12,450',Colors.green,Icons.currency_rupee),_metric('Stock Alert',isAdmin?'12':'2',Colors.red,Icons.warning)]),const SizedBox(height:22),Row(mainAxisAlignment:MainAxisAlignment.spaceBetween,children:[Text(isAdmin?'Recent Orders':'Quick Actions',style:const TextStyle(fontSize:18,fontWeight:FontWeight.bold)),TextButton(onPressed:(){},child:const Text('View All'))]),if(!isAdmin)Row(mainAxisAlignment:MainAxisAlignment.spaceAround,children:[_action('Place Order',Icons.add_shopping_cart),_action('View Stock',Icons.inventory_2),_action('Offers',Icons.local_offer)]),const SizedBox(height:16),if(!isAdmin)...products.map((p)=>Card(child:ListTile(leading:Image.asset('assets/images/tasty-mixture.png',width:58,height:58,fit:BoxFit.contain),title:Text(p[0] as String,style:const TextStyle(fontWeight:FontWeight.bold)),subtitle:Text(p[1] as String),trailing:IconButton(onPressed:(){},icon:const Icon(Icons.add_circle,color:blue)))) else ...['#ORD1234   ₹450   Pending','#ORD1233   ₹320   Delivered','#ORD1232   ₹780   Processing'].map((x)=>Card(child:ListTile(leading:const Icon(Icons.receipt_long,color:blue),title:Text(x),trailing:const Icon(Icons.chevron_right))))],),bottomNavigationBar:NavigationBar(selectedIndex:tab,onDestinationSelected:(x)=>setState(()=>tab=x),destinations:const [NavigationDestination(icon:Icon(Icons.home_outlined),label:'Home'),NavigationDestination(icon:Icon(Icons.shopping_cart_outlined),label:'Orders'),NavigationDestination(icon:Icon(Icons.person_outline),label:'Profile')]));}
-Widget _metric(String a,String b,Color c,IconData i)=>Card(color:c.withOpacity(.12),child:Padding(padding:const EdgeInsets.all(12),child:Row(children:[Icon(i,color:c),const SizedBox(width:8),Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(a,style:const TextStyle(fontSize:12)),Text(b,style:TextStyle(fontWeight:FontWeight.bold,fontSize:17,color:navy))]))])));Widget _action(String s,IconData i)=>Column(children:[CircleAvatar(backgroundColor:blue,child:Icon(i,color:Colors.white)),const SizedBox(height:4),Text(s,style:const TextStyle(fontSize:12))]);}
+
+class SplashPage extends StatefulWidget {
+  const SplashPage({super.key});
+  @override
+  State<SplashPage> createState() => _SplashPageState();
+}
+
+class _SplashPageState extends State<SplashPage> {
+  @override
+  void initState() {
+    super.initState();
+    Future.delayed(const Duration(milliseconds: 900), () {
+      if (mounted) Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const LoginPage()));
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        backgroundColor: navy,
+        body: Center(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Container(width: 154, height: 154, padding: const EdgeInsets.all(10), decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(30)), child: Image.asset('assets/images/tasty-mixture.png', fit: BoxFit.contain)),
+            const SizedBox(height: 20),
+            const Text('Shiv Special Namkeen', style: TextStyle(color: Colors.white, fontSize: 27, fontWeight: FontWeight.w800)),
+            const Text('Smart Business. Smart App.', style: TextStyle(color: yellow, fontSize: 16)),
+          ]),
+        ),
+      );
+}
+
+class LoginPage extends StatefulWidget {
+  const LoginPage({super.key});
+  @override
+  State<LoginPage> createState() => _LoginPageState();
+}
+
+class _LoginPageState extends State<LoginPage> {
+  final phone = TextEditingController();
+  final password = TextEditingController();
+  @override
+  void dispose() { phone.dispose(); password.dispose(); super.dispose(); }
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        body: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(children: [
+              const Spacer(),
+              const Icon(Icons.fastfood, color: yellow, size: 54),
+              const Text('Welcome Back', style: TextStyle(fontSize: 27, fontWeight: FontWeight.bold, color: navy)),
+              const Text('Login to continue', style: TextStyle(color: Colors.grey)),
+              const SizedBox(height: 28),
+              TextField(controller: phone, decoration: const InputDecoration(labelText: 'Email / Mobile', prefixIcon: Icon(Icons.person_outline), border: OutlineInputBorder())),
+              const SizedBox(height: 12),
+              TextField(controller: password, obscureText: true, decoration: const InputDecoration(labelText: 'Password', prefixIcon: Icon(Icons.lock_outline), border: OutlineInputBorder())),
+              const SizedBox(height: 20),
+              SizedBox(width: double.infinity, height: 52, child: FilledButton(style: FilledButton.styleFrom(backgroundColor: blue), onPressed: () => Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const RetailerHomePage())), child: const Text('Login'))),
+              const SizedBox(height: 12),
+              TextButton(onPressed: () {}, child: const Text('Login with OTP')),
+              const Spacer(),
+              const Text('Secure access for Shiv Special Namkeen', style: TextStyle(color: Colors.grey)),
+            ]),
+          ),
+        ),
+      );
+}
+
+class RetailerHomePage extends StatefulWidget {
+  const RetailerHomePage({super.key});
+  @override
+  State<RetailerHomePage> createState() => _RetailerHomePageState();
+}
+
+class _RetailerHomePageState extends State<RetailerHomePage> {
+  int tab = 0;
+  final products = const [('Tasty Mixture', '₹5 / Packet', '4.8'), ('Aloo Bhujia', '₹10 / Packet', '4.7'), ('Sev Namkeen', '₹8 / Packet', '4.6')];
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(backgroundColor: navy, foregroundColor: Colors.white, title: const Text('Hello, Ramesh!'), actions: const [Icon(Icons.notifications_none), SizedBox(width: 14)]),
+        drawer: Drawer(child: ListView(children: [const DrawerHeader(decoration: BoxDecoration(color: navy), child: Text('SHIV SPECIAL NAMKEEN', style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold))), for (final item in ['Home', 'Products', 'Orders', 'My Ledger', 'Offers', 'Account']) ListTile(leading: const Icon(Icons.chevron_right), title: Text(item), onTap: () => Navigator.pop(context))])),
+        body: ListView(padding: const EdgeInsets.all(16), children: [
+          Container(padding: const EdgeInsets.all(16), decoration: BoxDecoration(color: navy, borderRadius: BorderRadius.circular(22)), child: const Row(children: [Icon(Icons.storefront, color: yellow, size: 38), SizedBox(width: 12), Expanded(child: Text('Best Quality Namkeen\nDirect from Factory', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 18)))])),
+          const SizedBox(height: 16),
+          const Text('Quick Actions', style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold, color: navy)),
+          const SizedBox(height: 10),
+          Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: [_action('New Order', Icons.add_shopping_cart), _action('My Orders', Icons.receipt_long), _action('My Ledger', Icons.account_balance_wallet), _action('Offers', Icons.card_giftcard)]),
+          const SizedBox(height: 20),
+          const Text('Products', style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold, color: navy)),
+          const SizedBox(height: 8),
+          for (final product in products) _product(product),
+        ]),
+        bottomNavigationBar: NavigationBar(selectedIndex: tab, onDestinationSelected: (value) => setState(() => tab = value), destinations: const [NavigationDestination(icon: Icon(Icons.home_outlined), label: 'Home'), NavigationDestination(icon: Icon(Icons.receipt_long_outlined), label: 'Orders'), NavigationDestination(icon: Icon(Icons.shopping_cart_outlined), label: 'Cart'), NavigationDestination(icon: Icon(Icons.person_outline), label: 'Account')]),
+      );
+
+  Widget _action(String label, IconData icon) => Column(children: [CircleAvatar(backgroundColor: blue, child: Icon(icon, color: Colors.white)), const SizedBox(height: 5), Text(label, style: const TextStyle(fontSize: 11))]);
+
+  Widget _product((String, String, String) product) => Card(
+        margin: const EdgeInsets.only(bottom: 10),
+        child: Padding(padding: const EdgeInsets.all(10), child: Row(children: [
+          Image.asset('assets/images/tasty-mixture.png', width: 74, height: 74, fit: BoxFit.contain),
+          const SizedBox(width: 10),
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(product.$1, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)), const Text('(Shiv Special)'), Text('★ ${product.$3}  |  ${product.$2}', style: const TextStyle(color: Colors.orange))])),
+          FilledButton(onPressed: () {}, style: FilledButton.styleFrom(backgroundColor: yellow, foregroundColor: navy), child: const Text('Add')),
+        ])),
+      );
+}
