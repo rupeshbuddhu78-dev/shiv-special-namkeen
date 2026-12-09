@@ -1,0 +1,1066 @@
+# MASTER PROJECT PROMPT
+# SHIV SPECIAL NAMKEEN – COMPLETE BUSINESS MANAGEMENT APPLICATION
+
+Act as a Senior Flutter Developer, Node.js Backend Engineer, MongoDB Database Architect, UI/UX Designer, DevOps Engineer, and Application Security Engineer.
+
+Your task is to design and develop a COMPLETE, PRODUCTION-READY business management application for an Indian Namkeen Manufacturing and Wholesale Distribution Business named:
+
+**SHIV SPECIAL NAMKEEN**
+
+The business sells products such as:
+- Tasty Mixture
+- Aloo Bhujia
+- Sev Namkeen
+- Other Namkeen Products
+
+The application will be used by a factory owner, wholesale retailers, and delivery employees.
+
+IMPORTANT: Build ONE SINGLE MOBILE APPLICATION with THREE DIFFERENT USER ROLES.
+
+Do NOT create three separate mobile applications.
+
+==================================================
+1. TECHNOLOGY STACK – STRICT REQUIREMENTS
+==================================================
+
+MOBILE APPLICATION:
+- Flutter
+- Dart
+- Material 3
+- Clean Architecture
+- Responsive UI
+- Android support
+- iOS-ready architecture
+
+BACKEND:
+- Node.js
+- Express.js
+- REST APIs
+- MVC or modular architecture
+
+DATABASE:
+- MongoDB
+- Mongoose ODM
+- Proper database indexing
+- MongoDB transactions for critical operations
+
+AUTHENTICATION:
+- JWT Access Tokens
+- Refresh Tokens
+- Password hashing using Argon2id or bcrypt
+- Role-Based Access Control
+- OTP verification where appropriate
+
+OTHER SERVICES:
+- Razorpay for online payments
+- Firebase Cloud Messaging for push notifications
+- Cloudinary for product images
+- Google Maps for delivery navigation
+- PDF invoice generation
+- Excel and CSV report exports
+
+Do not replace these technologies without asking.
+
+==================================================
+2. SINGLE APP – THREE USER ROLES
+==================================================
+
+Create one Flutter application with three roles:
+
+ROLE 1: ADMIN
+ROLE 2: RETAILER
+ROLE 3: DELIVERY MAN
+
+All users use the same application.
+
+After successful login, the backend returns the user's authorized role.
+
+Flutter automatically redirects the user to the correct dashboard.
+
+ADMIN:
+- Complete application control.
+- Manage products.
+- Manage stock.
+- Manage retailers.
+- Manage delivery staff.
+- Manage orders.
+- Manage payments.
+- Manage accounting.
+- View reports.
+- Configure product packaging and prices.
+
+RETAILER:
+- Browse products.
+- View wholesale prices.
+- Select product packaging.
+- Add products to cart.
+- Place orders.
+- Pay online.
+- View order history.
+- Track deliveries.
+- View pending dues.
+- Download invoices.
+
+DELIVERY MAN:
+- View assigned orders.
+- View retailer information.
+- View delivery addresses.
+- Navigate using Google Maps.
+- Update delivery status.
+- Verify delivery using OTP.
+- Record authorized cash collections.
+- View delivery history.
+
+IMPORTANT SECURITY RULE:
+A retailer must never access the Admin dashboard.
+A delivery employee must never access Admin or Retailer management functions.
+All permissions must be checked on the backend, not only hidden in Flutter UI.
+
+==================================================
+3. BRANDING AND UI DESIGN
+==================================================
+
+Brand Name: Shiv Special Namkeen
+
+Use the uploaded Shiv Special Namkeen product packet image as the actual brand/product reference.
+
+I will separately provide downloaded UI design reference images and screenshots.
+
+VERY IMPORTANT UI INSTRUCTIONS:
+
+1. Carefully inspect every provided reference screenshot.
+2. Follow the same layout, colors, spacing, navigation, cards, and visual hierarchy.
+3. Do not ignore the supplied designs.
+4. Do not randomly redesign the screens.
+5. Recreate the reference UI as closely as reasonably possible.
+6. Use the supplied logo and product photographs.
+7. Keep all screens consistent with the brand.
+
+DESIGN STYLE:
+- Primary Color: Deep Royal Blue
+- Secondary Color: Bright Yellow
+- Background: White / Light Grey
+- Cards: Rounded corners
+- Modern professional interface
+- Smooth animations
+- Clean typography
+- Proper loading indicators
+- Empty states
+- Error states
+- Success messages
+- Confirmation dialogs
+
+The application must look like a professional commercial wholesale ordering application.
+
+==================================================
+4. ADMIN DASHBOARD
+==================================================
+
+Create a complete Admin Dashboard.
+
+DASHBOARD OVERVIEW:
+
+Show:
+- Total Sales Today
+- Total Sales This Month
+- Total Orders
+- Pending Orders
+- Completed Orders
+- Cancelled Orders
+- Total Retailers
+- Total Delivery Employees
+- Total Products
+- Available Stock
+- Low Stock Alerts
+- Pending Payments
+- Outstanding Retailer Dues
+- Total Expenses
+- Estimated Profit
+
+Include:
+- Sales Graph
+- Monthly Revenue Graph
+- Best Selling Products
+- Recent Orders
+- Recent Payments
+- Low Stock Notifications
+
+ADMIN SIDEBAR / NAVIGATION:
+
+1. Dashboard
+2. Products
+3. Categories
+4. Packaging Management
+5. Inventory Management
+6. Stock In / Stock Out
+7. Retailers
+8. Orders
+9. Delivery Management
+10. Payments
+11. Accounting
+12. Retailer Ledger
+13. Expenses
+14. Purchase Management
+15. Returns
+16. Reports
+17. Offers and Discounts
+18. Notifications
+19. Staff Management
+20. Settings
+21. Logout
+
+==================================================
+5. PRODUCT MANAGEMENT
+==================================================
+
+Admin must be able to:
+
+- Add new products.
+- Edit products.
+- Delete or deactivate products.
+- Upload product photographs.
+- Change product names.
+- Change descriptions.
+- Select product categories.
+- Set MRP.
+- Set wholesale prices.
+- Configure packaging.
+- Configure stock.
+- Set minimum stock alerts.
+- Set product availability.
+
+Each product should contain:
+
+- Product ID
+- Product Name
+- SKU
+- Barcode
+- Category
+- Product Image
+- Description
+- MRP
+- Wholesale Pricing
+- Packaging Configuration
+- Inventory
+- Active / Inactive Status
+- Created Date
+
+Example products:
+- Tasty Mixture
+- Aloo Bhujia
+- Sev Namkeen
+
+==================================================
+6. MULTI-PACKAGING SYSTEM – MOST IMPORTANT
+==================================================
+
+This is one of the most important features of the entire application.
+
+The application must support multiple packaging levels.
+
+Example:
+
+Product: Tasty Mixture
+MRP: Rs. 5 per packet.
+
+Packaging structure:
+
+LEVEL 1: SINGLE PACKET
+1 Packet = 1 Piece
+
+LEVEL 2: BUNDLE
+1 Bundle = Admin-configurable number of Packets.
+
+LEVEL 3: BAG
+1 Bag = Admin-configurable number of Bundles.
+
+IMPORTANT:
+Do not hardcode 10 packets per bundle or 30 bundles per bag.
+
+Admin must configure these values independently for EVERY product.
+
+For example:
+
+Product: Tasty Mixture
+
+Single Packet:
+- Conversion: 1 piece
+- Selling Price: Rs. 5
+
+Bundle:
+- Packets per Bundle: 10
+- Selling Price: Admin configurable.
+
+Bag:
+- Bundles per Bag: 30
+- Selling Price: Admin configurable.
+
+These numbers are examples only.
+
+Admin can change the configuration whenever necessary.
+
+PACKAGING MANAGEMENT FEATURES:
+
+- Add packaging unit.
+- Edit packaging unit.
+- Enable or disable packaging.
+- Set conversion quantity.
+- Set separate selling price.
+- Set minimum order quantity.
+- Set maximum order quantity.
+- Set packaging description.
+- Set stock availability.
+
+RETAILER PRODUCT DISPLAY:
+
+Display three selectable options:
+
+[ SINGLE PACKET ]
+Price: Rs. 5
+
+[ BUNDLE ]
+Price: Admin-defined price.
+
+[ BAG ]
+Price: Admin-defined price.
+
+Retailer selects whichever packaging is needed.
+
+CART EXAMPLE:
+
+Tasty Mixture:
+- 10 Single Packets
+- 2 Bundles
+- 1 Bag
+
+Each packaging type must be displayed as a separate cart line.
+
+The application must calculate the correct total amount.
+
+PACKAGING CONVERSION RULE:
+
+Store actual inventory in the smallest base unit, such as individual packets/pieces.
+
+Example:
+
+1 Bundle = 10 Packets
+1 Bag = 30 Bundles
+1 Bag = 300 Packets
+
+If a retailer orders:
+- 2 Bundles = 20 Packets
+- 1 Bag = 300 Packets
+
+Total stock consumption = 320 Packets.
+
+Never deduct inventory twice.
+
+Use accurate unit conversion calculations.
+
+CRITICAL:
+If packaging configuration changes later, existing orders and invoices must retain their original price and conversion snapshots.
+
+==================================================
+7. RETAILER DASHBOARD
+==================================================
+
+Create a professional retailer dashboard.
+
+HOME SCREEN:
+
+- Welcome message
+- Search Products
+- Product Categories
+- Featured Products
+- Available Offers
+- Recent Orders
+- Pending Payments
+- Current Outstanding Balance
+
+PRODUCT SCREEN:
+
+Every product card must show:
+- Product Image
+- Product Name
+- MRP
+- Wholesale Price
+- Stock Availability
+- Packet Price
+- Bundle Price
+- Bag Price
+
+Allow retailers to select packaging and quantity.
+
+CART SCREEN:
+
+- Product Image
+- Product Name
+- Selected Packaging
+- Quantity
+- Unit Price
+- Total Price
+- Edit Button
+- Delete Button
+
+Allow retailers to edit:
+- Product quantity
+- Packaging type
+- Product selection
+
+Recalculate the total whenever the cart changes.
+
+CHECKOUT SCREEN:
+
+- Retailer Name
+- Delivery Address
+- Order Items
+- Packaging Details
+- Quantity
+- Subtotal
+- Discount
+- Delivery Charges
+- GST (where applicable)
+- Grand Total
+- Payment Method
+
+PAYMENT METHODS:
+
+- UPI
+- Razorpay Checkout
+- Credit / Debit Card
+- Net Banking
+- Cash on Delivery, if enabled by Admin
+- Approved Credit / Udhaar Account, if enabled by Admin
+
+OTHER RETAILER FEATURES:
+
+- My Orders
+- Order Tracking
+- Order History
+- Download Invoice
+- My Ledger
+- Payment History
+- Outstanding Dues
+- Profile Management
+- Multiple Delivery Addresses
+- Notifications
+- Contact Factory
+
+==================================================
+8. DELIVERY MAN DASHBOARD
+==================================================
+
+Delivery employees must have a simple interface.
+
+HOME:
+
+- Today's Assigned Orders
+- Pending Deliveries
+- Completed Deliveries
+- Failed Deliveries
+- Cash Collection Summary
+
+ORDER DETAILS:
+
+- Order Number
+- Retailer Name
+- Retailer Phone
+- Complete Address
+- Product List
+- Packaging Type
+- Quantity
+- Total Amount
+
+DELIVERY STATUS:
+
+1. Assigned
+2. Accepted
+3. Picked Up
+4. Out for Delivery
+5. Delivered
+6. Failed
+
+DELIVERY FEATURES:
+
+- Open Google Maps Navigation.
+- Call Retailer.
+- View Order Items.
+- Verify Delivery OTP.
+- Upload Delivery Proof if required.
+- Record Cash Collection if authorized.
+- View Delivery History.
+
+A delivery employee can only see orders assigned to them.
+
+==================================================
+9. ORDER MANAGEMENT SYSTEM
+==================================================
+
+Complete order lifecycle:
+
+1. Retailer adds products to cart.
+2. Retailer places an order.
+3. Backend validates product prices and availability.
+4. Stock is checked.
+5. Admin receives a notification.
+6. Admin accepts or rejects the order.
+7. Stock is reserved according to the defined inventory policy.
+8. Admin prepares the order.
+9. Admin assigns a delivery employee.
+10. Delivery employee receives notification.
+11. Delivery employee collects the goods.
+12. Delivery employee delivers the order.
+13. OTP verification completes delivery.
+14. Payment and accounting records are updated.
+
+ORDER STATUS:
+
+- Pending
+- Confirmed
+- Rejected
+- Processing
+- Packed
+- Assigned
+- Dispatched
+- Delivered
+- Cancelled
+- Returned
+
+Maintain complete order history.
+
+Prevent duplicate order submissions.
+
+Use unique order numbers such as:
+
+SHIV-2026-000001
+
+==================================================
+10. ONLINE PAYMENT INTEGRATION
+==================================================
+
+Integrate Razorpay.
+
+Required features:
+
+- Create Payment Order on backend.
+- Open Razorpay Checkout in Flutter.
+- Support UPI.
+- Support cards.
+- Support net banking.
+- Verify payment signature on backend.
+- Process verified payment webhooks.
+- Maintain payment transaction history.
+- Prevent duplicate payment records.
+- Support refunds where appropriate.
+
+NEVER trust a payment success response coming only from the Flutter client.
+
+Verify payment status on the server.
+
+Do not store card numbers, CVV, or sensitive payment credentials.
+
+Payment statuses:
+
+- Created
+- Pending
+- Successful
+- Failed
+- Refunded
+
+==================================================
+11. INVENTORY MANAGEMENT
+==================================================
+
+Inventory must be accurate and auditable.
+
+Features:
+
+- Opening Stock
+- Stock In
+- Stock Out
+- Stock Adjustment
+- Stock Reservation
+- Stock Release
+- Damaged Stock
+- Returned Stock
+- Low Stock Alerts
+- Product-wise Stock Reports
+- Packaging Conversion
+
+Maintain inventory movement history.
+
+Example:
+
+Opening Stock: 5,000 Packets
+Sold: 500 Packets
+Remaining: 4,500 Packets
+
+Every stock movement must record:
+- Product
+- Quantity
+- Movement Type
+- Reference Order
+- User Who Performed Action
+- Timestamp
+- Reason
+
+Use atomic and transactional database operations to prevent stock inconsistencies during simultaneous orders.
+
+==================================================
+12. COMPLETE ACCOUNTING SYSTEM
+==================================================
+
+Build an accounting module.
+
+FEATURES:
+
+1. Sales Management
+2. Purchase Management
+3. Expense Management
+4. Retailer Ledger
+5. Payment Receipts
+6. Cash Book
+7. Bank Book
+8. Outstanding Dues
+9. Profit and Loss
+10. GST Reports
+11. Invoice Management
+12. Credit Management
+13. Refund Management
+
+RETAILER LEDGER EXAMPLE:
+
+Retailer: Ramesh Store
+
+Opening Balance: Rs. 0
+
+New Order: Rs. 5,000
+Payment Received: Rs. 2,000
+
+Outstanding Balance: Rs. 3,000
+
+The system must automatically maintain the ledger.
+
+Use proper double-entry accounting principles.
+
+Maintain debit and credit entries.
+
+Never calculate business profit as simply total sales minus payments.
+
+Profit must consider cost of goods sold and relevant expenses.
+
+Accounting records must not be silently deleted or overwritten.
+
+Use reversal entries for corrections.
+
+Support GST configuration and tax reporting, subject to applicable business rules.
+
+==================================================
+13. MONGODB DATABASE DESIGN
+==================================================
+
+Use MongoDB with Mongoose.
+
+Create properly structured models/collections:
+
+1. users
+2. roles
+3. retailers
+4. delivery_staff
+5. products
+6. categories
+7. packaging_units
+8. inventory
+9. inventory_movements
+10. orders
+11. order_items
+12. deliveries
+13. payments
+14. invoices
+15. ledger_entries
+16. journal_entries
+17. expenses
+18. purchases
+19. suppliers
+20. returns
+21. notifications
+22. offers
+23. audit_logs
+24. app_settings
+
+Use ObjectId references where appropriate.
+
+Add:
+- Required field validation
+- Unique indexes
+- Compound indexes
+- Database validation
+- Timestamps
+- Pagination
+- Search indexes
+
+Store money as integer paise rather than floating-point currency values.
+
+Store product packaging conversion and price snapshots inside order items.
+
+For stock and payment operations, use MongoDB transactions.
+
+MongoDB must run as a replica set in environments where transactions are required.
+
+==================================================
+14. SECURITY – EXTREMELY IMPORTANT
+==================================================
+
+Security is mandatory.
+
+Implement:
+
+AUTHENTICATION:
+- Secure password hashing using Argon2id or bcrypt.
+- JWT access token.
+- Refresh token rotation.
+- Token expiry.
+- Secure logout.
+- OTP verification with expiration.
+- Account lockout or progressive delays after repeated failed login attempts.
+
+AUTHORIZATION:
+- Strict role-based permissions.
+- Backend permission checks on every protected endpoint.
+- Retailers can access only their own data.
+- Delivery staff can access only assigned deliveries.
+- Admin-only management endpoints.
+
+API SECURITY:
+- Helmet security headers.
+- HTTPS in production.
+- CORS allowlist.
+- Express rate limiting.
+- Request validation using Zod or Joi.
+- NoSQL injection protection.
+- XSS protection where applicable.
+- Safe error responses.
+- Request size limits.
+- Secure file upload validation.
+- Do not expose internal stack traces.
+
+DATABASE SECURITY:
+- MongoDB authentication.
+- Least-privilege database user.
+- Environment-based credentials.
+- Private database network access.
+- Automated backups.
+- Restore testing.
+- No public database exposure.
+
+PAYMENT SECURITY:
+- Verify Razorpay signatures.
+- Verify webhooks.
+- Use webhook idempotency.
+- Never trust client-side payment status.
+- Never expose Razorpay secret keys.
+
+APPLICATION SECURITY:
+- Store secrets in environment variables.
+- Never hardcode passwords or API keys.
+- Keep sensitive tokens out of logs.
+- Add audit logs for important admin actions.
+- Protect against IDOR.
+- Prevent unauthorized price manipulation.
+- Calculate all order totals on backend.
+- Never trust client-submitted stock values.
+- Use atomic inventory operations.
+- Apply transaction rollback on failures.
+
+DATA PROTECTION:
+- Collect only necessary personal information.
+- Restrict employee access to customer data.
+- Protect sensitive information in transit and at rest.
+- Provide appropriate data retention and deletion procedures.
+
+==================================================
+15. NOTIFICATIONS
+==================================================
+
+Use Firebase Cloud Messaging.
+
+Send notifications for:
+
+ADMIN:
+- New Order
+- Payment Received
+- Low Stock
+- New Retailer Registration
+- Delivery Completed
+- Failed Payment
+
+RETAILER:
+- Order Confirmed
+- Order Rejected
+- Order Dispatched
+- Order Delivered
+- Payment Successful
+- Outstanding Payment Reminder
+
+DELIVERY:
+- New Delivery Assignment
+- Order Updated
+- Delivery Reminder
+
+==================================================
+16. REPORTS AND ANALYTICS
+==================================================
+
+Admin must be able to generate:
+
+- Daily Sales Report
+- Weekly Sales Report
+- Monthly Sales Report
+- Yearly Sales Report
+- Product-wise Sales
+- Retailer-wise Sales
+- Stock Report
+- Low Stock Report
+- Payment Report
+- Outstanding Dues Report
+- Delivery Report
+- Expense Report
+- Profit and Loss Report
+- GST Report
+
+Allow PDF, Excel and CSV exports.
+
+==================================================
+17. BACKEND API STRUCTURE
+==================================================
+
+Create modular REST APIs.
+
+Example:
+
+/api/auth
+/api/users
+/api/retailers
+/api/products
+/api/categories
+/api/packaging
+/api/inventory
+/api/orders
+/api/deliveries
+/api/payments
+/api/invoices
+/api/accounting
+/api/ledger
+/api/expenses
+/api/purchases
+/api/returns
+/api/reports
+/api/notifications
+/api/settings
+
+Use:
+- Controllers
+- Services
+- Models
+- Routes
+- Middleware
+- Validators
+- Utilities
+
+Document all endpoints using Swagger / OpenAPI.
+
+==================================================
+18. PROJECT FOLDER STRUCTURE
+==================================================
+
+Create a clean monorepo:
+
+shiv-special-namkeen/
+
+    mobile_app/
+        lib/
+            core/
+            config/
+            routes/
+            services/
+            models/
+            repositories/
+            widgets/
+            features/
+                auth/
+                admin/
+                retailer/
+                delivery/
+                products/
+                cart/
+                orders/
+                inventory/
+                payments/
+                accounting/
+                profile/
+        assets/
+            images/
+            icons/
+            fonts/
+
+    backend/
+        src/
+            config/
+            models/
+            controllers/
+            services/
+            routes/
+            middleware/
+            validators/
+            utils/
+            jobs/
+            app.js
+            server.js
+        tests/
+        .env.example
+        package.json
+
+    docs/
+        API_DOCUMENTATION.md
+        DATABASE_SCHEMA.md
+        INSTALLATION.md
+        SECURITY.md
+
+    README.md
+
+==================================================
+19. TESTING REQUIREMENTS
+==================================================
+
+Do not deliver an application that only looks functional.
+
+Every major button and feature must actually work.
+
+Create:
+
+- Flutter unit tests.
+- Flutter widget tests.
+- Backend API tests.
+- Authentication tests.
+- Role permission tests.
+- Product management tests.
+- Packaging conversion tests.
+- Stock deduction tests.
+- Order creation tests.
+- Payment verification tests.
+- Ledger calculation tests.
+
+IMPORTANT TEST CASE:
+
+1 Bundle = 10 Packets.
+1 Bag = 30 Bundles.
+1 Bag = 300 Packets.
+
+If a retailer orders:
+- 2 Bundles
+- 1 Bag
+
+Total stock deduction must equal 320 Packets.
+
+Test concurrent orders to ensure stock never becomes negative or inconsistent.
+
+Test that retailers cannot access another retailer's orders.
+
+Test that delivery employees cannot access unassigned orders.
+
+==================================================
+20. DEVELOPMENT AND DELIVERY INSTRUCTIONS
+==================================================
+
+Build the COMPLETE working project.
+
+Do not stop after generating UI screens.
+
+Do not generate placeholder buttons for important functions.
+
+Do not leave major modules unfinished.
+
+Do not use fake payment success.
+
+Do not use hardcoded dashboard statistics as actual production data.
+
+Do not use local dummy data instead of backend APIs in the finished application.
+
+Development seed data may be provided separately for testing.
+
+Provide:
+
+1. Complete Flutter source code.
+2. Complete Node.js + Express source code.
+3. Complete MongoDB models.
+4. All REST APIs.
+5. Authentication and authorization.
+6. All three dashboards.
+7. Complete product and packaging management.
+8. Complete stock management.
+9. Complete order management.
+10. Complete payment integration.
+11. Complete accounting module.
+12. Complete delivery module.
+13. Notifications.
+14. PDF invoices.
+15. Automated tests.
+16. README installation guide.
+17. Environment variable example file.
+18. MongoDB setup instructions.
+19. Backend deployment instructions.
+20. Android APK build instructions.
+
+Provide clear terminal commands to install and run the application.
+
+Explain how to:
+- Install Flutter dependencies.
+- Install Node.js dependencies.
+- Configure MongoDB.
+- Configure Razorpay.
+- Configure Firebase.
+- Configure Cloudinary.
+- Start the Express server.
+- Run the Flutter application.
+- Build the Android APK.
+
+Never include real production secrets in source code.
+
+==================================================
+21. FINAL DEVELOPMENT RULES
+==================================================
+
+Before writing code:
+
+1. Inspect all provided UI screenshots.
+2. Understand the complete requirements.
+3. Design the MongoDB database.
+4. Define the API architecture.
+5. Create the project folder structure.
+6. Plan all three role-based workflows.
+
+Then develop the application module by module.
+
+After each module:
+- Run tests.
+- Fix errors.
+- Verify API integration.
+- Verify database operations.
+- Verify UI behavior.
+
+Do not claim a feature is complete until it has been implemented and tested.
+
+If a requirement is unclear, ask me before making business-critical assumptions.
+
+FINAL GOAL:
+
+Deliver a secure, scalable, professional, fully functional SHIV SPECIAL NAMKEEN BUSINESS MANAGEMENT APPLICATION.
+
+ONE FLUTTER APP.
+THREE USER ROLES.
+ONE NODE.JS + EXPRESS BACKEND.
+ONE MONGODB DATABASE.
+
+A complete system for managing the entire namkeen factory-to-retailer business, including products, packaging, orders, inventory, delivery, payments, accounting, and reports.
+
+Build it as a real business application, not just a demo or UI prototype.
