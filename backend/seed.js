@@ -1,7 +1,10 @@
 import 'dotenv/config';
 import mongoose from 'mongoose';
+import { readFile } from 'node:fs/promises';
 import { User, Product } from './src/models.js';
 import { hash } from './src/auth.js';
+
+const tastyMixtureImage = await readFile(new URL('../mobile_app/assets/images/tasty-mixture.png', import.meta.url));
 
 const required = ['MONGODB_URI', 'SEED_ADMIN_PASSWORD', 'SEED_RETAILER_PASSWORD', 'SEED_DELIVERY_PASSWORD'];
 const missing = required.filter((key) => !process.env[key]);
@@ -43,14 +46,46 @@ try {
     console.log(`Seeded ${account.role} account: ${account.phone}`);
   }
   const products = [
-    { name: 'Classic Mixture', sku: 'NAM-001', category: 'Namkeen', description: 'Traditional spicy mixture', mrpPaise: 5000, wholesalePricePaise: 3800, stockUnits: 12000, packaging: [{ name: '200g pouch', units: 200, pricePaise: 3800 }, { name: '1kg pack', units: 1000, pricePaise: 18000 }] },
-    { name: 'Aloo Bhujia', sku: 'NAM-002', category: 'Namkeen', description: 'Crispy potato sev', mrpPaise: 4500, wholesalePricePaise: 3400, stockUnits: 10000, packaging: [{ name: '200g pouch', units: 200, pricePaise: 3400 }, { name: '1kg pack', units: 1000, pricePaise: 16000 }] },
-    { name: 'Masala Peanuts', sku: 'NAM-003', category: 'Namkeen', description: 'Crunchy masala-coated peanuts', mrpPaise: 6000, wholesalePricePaise: 4500, stockUnits: 8000, packaging: [{ name: '200g pouch', units: 200, pricePaise: 4500 }, { name: '1kg pack', units: 1000, pricePaise: 21000 }] },
+    {
+      name: 'Tasty Mixture', sku: 'NAM-001', category: 'Namkeen',
+      description: 'Shiv Special Namkeen crunchy and spicy mixture.',
+      imageUrl: `data:image/png;base64,${tastyMixtureImage.toString('base64')}`,
+      mrpPaise: 73300, wholesalePricePaise: 73300, initialStockUnits: 3000,
+      packaging: [
+        { name: '1 bag', units: 30, pricePaise: 2200000, enabled: true },
+        { name: '1 packet', units: 12, pricePaise: 73300, enabled: true },
+      ],
+    },
+    {
+      name: 'Aloo Bhujia', sku: 'NAM-002', category: 'Namkeen',
+      description: 'Crispy potato sev.',
+      mrpPaise: 7000, wholesalePricePaise: 5500, initialStockUnits: 12000,
+      packaging: [
+        { name: '1 bag', units: 30, pricePaise: 165000, enabled: true },
+        { name: '1 packet', units: 12, pricePaise: 55000, enabled: true },
+      ],
+    },
+    {
+      name: 'Masala Peanuts', sku: 'NAM-003', category: 'Namkeen',
+      description: 'Crunchy masala-coated peanuts.',
+      mrpPaise: 8000, wholesalePricePaise: 6000, initialStockUnits: 10000,
+      packaging: [
+        { name: '1 bag', units: 30, pricePaise: 180000, enabled: true },
+        { name: '1 packet', units: 12, pricePaise: 60000, enabled: true },
+      ],
+    },
   ];
-  for (const product of products) {
-    await Product.findOneAndUpdate({ sku: product.sku }, { $set: product }, { upsert: true, new: true, setDefaultsOnInsert: true, runValidators: true });
+  for (const { initialStockUnits, ...product } of products) {
+    await Product.findOneAndUpdate(
+      { sku: product.sku },
+      {
+        $set: { ...product, active: true },
+        $setOnInsert: { stockUnits: initialStockUnits },
+      },
+      { upsert: true, new: true, setDefaultsOnInsert: true, runValidators: true },
+    );
   }
-  console.log(`Seeded ${products.length} demo products.`);
+  console.log(`Seeded ${products.length} demo products. NAM-001 has a 30-piece ₹22,000 bag and a 12-piece ₹733 packet.`);
   console.log('Seed complete. Password values were read from environment variables and were not printed.');
 } finally {
   await mongoose.disconnect();

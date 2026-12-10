@@ -1,23 +1,235 @@
-import express from 'express'; import helmet from 'helmet'; import cors from 'cors'; import rateLimit from 'express-rate-limit'; import multer from 'multer'; import {v2 as cloudinary} from 'cloudinary'; import {z} from 'zod'; import {User,Product,Order} from './models.js'; import {auth,allow,hash,compare,token} from './auth.js'; import {config} from './config.js';
-export const app=express(); app.set('trust proxy',1); app.use(helmet()); app.use(cors({origin:config.corsOrigin==='*'?true:config.corsOrigin})); app.use(express.json({limit:'1mb'})); app.use(rateLimit({windowMs:60000,limit:120}));
-app.get('/',(_,res)=>res.json({ok:true,name:'Shiv Special Namkeen API',message:'API is running',health:'/health',version:'1.0.0'})); app.get('/health',(_,res)=>res.json({ok:true,name:'Shiv Special Namkeen API'}));
-const profile=u=>({id:u._id.toString(),name:u.name||'',phone:u.phone||'',email:u.email||'',address:u.address||'',avatarUrl:u.avatarUrl||'',role:u.role});
-export const normalizePhone = value => value.replace(/[\s().-]/g, '');
-export const phoneSchema = z.string().transform(normalizePhone).refine(value => /^\+?[1-9]\d{7,14}$/.test(value), 'phone must be a valid international number');
-export const profileUpdateSchema = z.object({name:z.string().min(2).optional(),phone:phoneSchema.optional(),email:z.string().email().or(z.literal('')).optional(),address:z.string().max(1000).optional(),avatarUrl:z.string().url().or(z.literal('')).optional()}).strict();
-app.post('/api/auth/register',async(req,res)=>{try{const b=z.object({name:z.string().min(2),phone:phoneSchema,password:z.string().min(6),role:z.literal('retailer').default('retailer')}).parse(req.body); const u=await User.create({...b,passwordHash:await hash(b.password)});res.status(201).json({token:token(u),user:profile(u)})}catch(e){res.status(400).json({error:e.message})}});
-app.post('/api/auth/login',async(req,res)=>{const {phone,password}=req.body||{};if(typeof phone!=='string'||typeof password!=='string')return res.status(400).json({error:'phone and password are required'});let normalizedPhone;try{normalizedPhone=phoneSchema.parse(phone)}catch{return res.status(400).json({error:'phone must be a valid international number'})}const u=await User.findOne({phone:normalizedPhone});if(!u||!(await compare(password,u.passwordHash||'')))return res.status(401).json({error:'Invalid credentials'});res.json({token:token(u),user:profile(u)})});
-app.post('/api/auth/logout',auth,async(req,res)=>{await User.updateOne({_id:req.user.sub},{$inc:{sessionVersion:1}});res.json({ok:true})});
-app.get('/api/users/me',auth,(req,res)=>res.json(profile(req.account)));
-app.patch('/api/users/me',auth,async(req,res)=>{try{const b=profileUpdateSchema.parse(req.body);Object.assign(req.account,b);await req.account.save();res.json(profile(req.account))}catch(e){if(e?.code===11000&&(e?.keyPattern?.phone||e?.keyValue?.phone!==undefined))return res.status(409).json({error:'Phone number is already in use'});res.status(400).json({error:e.message})}});
-const upload=multer({storage:multer.memoryStorage(),limits:{fileSize:5*1024*1024,files:1},fileFilter:(_,file,cb)=>cb(null,['image/jpeg','image/png','image/webp'].includes(file.mimetype))});
-app.post('/api/uploads/image',auth,allow('admin','retailer'),(req,res)=>{if(!config.cloudinary.cloudName||!config.cloudinary.apiKey||!config.cloudinary.apiSecret)return res.status(503).json({error:'Image upload is unavailable: Cloudinary is not configured'});cloudinary.config({cloud_name:config.cloudinary.cloudName,api_key:config.cloudinary.apiKey,api_secret:config.cloudinary.apiSecret});upload.single('image')(req,res,err=>{if(err)return res.status(err.code==='LIMIT_FILE_SIZE'?413:400).json({error:err.code==='LIMIT_FILE_SIZE'?'Image must be 5MB or smaller':'Upload exactly one JPEG, PNG, or WebP image'});if(!req.file)return res.status(400).json({error:'A JPEG, PNG, or WebP image is required'});const stream=cloudinary.uploader.upload_stream({resource_type:'image'},(e,result)=>e?res.status(502).json({error:'Image upload failed'}):res.json({url:result.secure_url}));stream.end(req.file.buffer)})});
-const productSchema=z.object({name:z.string().min(1),sku:z.string().min(1),category:z.string().optional(),description:z.string().optional(),imageUrl:z.string().optional(),mrpPaise:z.number().int().nonnegative(),wholesalePricePaise:z.number().int().nonnegative().optional(),stockUnits:z.number().int().nonnegative().default(0),packaging:z.array(z.object({name:z.string(),units:z.number().int().positive(),pricePaise:z.number().int().nonnegative(),enabled:z.boolean().optional()})).min(1)});
-app.get('/api/products',auth,allow('admin','retailer'),async(_,res)=>res.json(await Product.find({active:true}).sort({name:1})));
-app.post('/api/products',auth,allow('admin'),async(req,res)=>{try{const p=await Product.create(productSchema.parse(req.body));res.status(201).json(p)}catch(e){res.status(400).json({error:e.message})}});
-app.patch('/api/products/:id',auth,allow('admin'),async(req,res)=>{try{const b=productSchema.partial().strict().parse(req.body);const p=await Product.findOneAndUpdate({_id:req.params.id,active:true},{$set:b},{new:true,runValidators:true});if(!p)return res.status(404).json({error:'Product not found'});res.json(p)}catch(e){res.status(400).json({error:e.message})}});
-app.delete('/api/products/:id',auth,allow('admin'),async(req,res)=>{const p=await Product.findOneAndUpdate({_id:req.params.id,active:true},{$set:{active:false}},{new:true});if(!p)return res.status(404).json({error:'Product not found'});res.json({ok:true,product:p})});
-app.get('/api/orders',auth,async(req,res)=>{const q=req.user.role==='retailer'?{retailer:req.user.sub}:req.user.role==='delivery'?{deliveryAgent:req.user.sub}:{};res.json(await Order.find(q).populate('retailer','name phone').populate('deliveryAgent','name phone').sort({createdAt:-1}))});
-app.post('/api/orders',auth,allow('retailer'),async(req,res)=>{try{const body=z.object({items:z.array(z.object({productId:z.string(),packaging:z.string(),quantity:z.number().int().positive()})).min(1),paymentMethod:z.string().default('cod')}).parse(req.body);const ids=body.items.map(x=>x.productId);const products=await Product.find({_id:{$in:ids},active:true});let total=0;const items=[];for(const x of body.items){const p=products.find(y=>y._id.toString()===x.productId);const pack=p?.packaging.find(y=>y.name===x.packaging&&y.enabled!==false);if(!p||!pack)return res.status(400).json({error:'Invalid product or packaging'});const units=pack.units*x.quantity;if(p.stockUnits<units)return res.status(409).json({error:`Insufficient stock for ${p.name}`});total+=pack.pricePaise*x.quantity;items.push({product:p._id,name:p.name,packaging:pack.name,quantity:x.quantity,unitPricePaise:pack.pricePaise,conversionUnits:pack.units})}const n=await Order.countDocuments()+1;const order=await Order.create({orderNo:`SHIV-${new Date().getFullYear()}-${String(n).padStart(6,'0')}`,retailer:req.user.sub,items,totalPaise:total,paymentMethod:body.paymentMethod});res.status(201).json(order)}catch(e){res.status(400).json({error:e.message})}});
-app.patch('/api/orders/:id/status',auth,allow('admin','delivery'),async(req,res)=>{try{const status=z.enum(['confirmed','packed','assigned','dispatched','delivered','cancelled']).parse(req.body.status);const q=req.user.role==='delivery'?{_id:req.params.id,deliveryAgent:req.user.sub}:{_id:req.params.id};const o=await Order.findOneAndUpdate(q,{$set:{status}},{new:true,runValidators:true});if(!o)return res.status(404).json({error:'Order not found or not assigned to this delivery user'});res.json(o)}catch(e){res.status(400).json({error:e.message})}});
-app.use((err,_,res,next)=>{if(res.headersSent)return next(err);res.status(400).json({error:err.message||'Invalid request'})}); app.use((_,res)=>res.status(404).json({error:'Route not found'}));
+import express from 'express';
+import helmet from 'helmet';
+import cors from 'cors';
+import rateLimit from 'express-rate-limit';
+import multer from 'multer';
+import { v2 as cloudinary } from 'cloudinary';
+import { randomBytes } from 'node:crypto';
+import { z } from 'zod';
+import { User, Product, Order } from './models.js';
+import { auth, allow, hash, compare, token } from './auth.js';
+import { config } from './config.js';
+
+export const app = express();
+app.set('trust proxy', 1);
+app.use(helmet());
+app.use(cors({ origin: config.corsOrigin === '*' ? true : config.corsOrigin }));
+app.use(express.json({ limit: '8mb' }));
+app.use(rateLimit({ windowMs: 60_000, limit: 120 }));
+
+app.get('/', (_, res) => res.json({ ok: true, name: 'Shiv Special Namkeen API', message: 'API is running', health: '/health', version: '1.1.0' }));
+app.get('/health', (_, res) => res.json({ ok: true, name: 'Shiv Special Namkeen API' }));
+
+const profile = (user) => ({
+  id: user._id.toString(),
+  name: user.name || '',
+  phone: user.phone || '',
+  email: user.email || '',
+  address: user.address || '',
+  avatarUrl: user.avatarUrl || '',
+  role: user.role,
+});
+
+export const normalizePhone = (value) => value.replace(/[\s().-]/g, '');
+export const phoneSchema = z.string().transform(normalizePhone)
+  .refine((value) => /^\+?[1-9]\d{7,14}$/.test(value), 'phone must be a valid international number');
+export const profileUpdateSchema = z.object({
+  name: z.string().min(2).optional(),
+  phone: phoneSchema.optional(),
+  email: z.string().email().or(z.literal('')).optional(),
+  address: z.string().max(1000).optional(),
+  avatarUrl: z.string().url().or(z.literal('')).optional(),
+}).strict();
+
+app.post('/api/auth/register', async (req, res) => {
+  try {
+    const body = z.object({ name: z.string().min(2), phone: phoneSchema, password: z.string().min(6), role: z.literal('retailer').default('retailer') }).parse(req.body);
+    const user = await User.create({ ...body, passwordHash: await hash(body.password) });
+    res.status(201).json({ token: token(user), user: profile(user) });
+  } catch (error) {
+    if (error?.code === 11000) return res.status(409).json({ error: 'Phone number is already in use' });
+    res.status(400).json({ error: error.message });
+  }
+});
+
+app.post('/api/auth/login', async (req, res) => {
+  const { phone, password } = req.body || {};
+  if (typeof phone !== 'string' || typeof password !== 'string') return res.status(400).json({ error: 'phone and password are required' });
+  let normalizedPhone;
+  try { normalizedPhone = phoneSchema.parse(phone); } catch { return res.status(400).json({ error: 'phone must be a valid international number' }); }
+  const user = await User.findOne({ phone: normalizedPhone });
+  if (!user || !(await compare(password, user.passwordHash || ''))) return res.status(401).json({ error: 'Invalid credentials' });
+  res.json({ token: token(user), user: profile(user) });
+});
+
+app.post('/api/auth/logout', auth, async (req, res) => {
+  await User.updateOne({ _id: req.user.sub }, { $inc: { sessionVersion: 1 } });
+  res.json({ ok: true });
+});
+app.get('/api/users/me', auth, (req, res) => res.json(profile(req.account)));
+app.patch('/api/users/me', auth, async (req, res) => {
+  try {
+    const body = profileUpdateSchema.parse(req.body);
+    Object.assign(req.account, body);
+    await req.account.save();
+    res.json(profile(req.account));
+  } catch (error) {
+    if (error?.code === 11000 && (error?.keyPattern?.phone || error?.keyValue?.phone !== undefined)) return res.status(409).json({ error: 'Phone number is already in use' });
+    res.status(400).json({ error: error.message });
+  }
+});
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
+  fileFilter: (_, file, callback) => callback(null, ['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)),
+});
+app.post('/api/uploads/image', auth, allow('admin', 'retailer'), (req, res) => {
+  upload.single('image')(req, res, (error) => {
+    if (error) return res.status(error.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({ error: error.code === 'LIMIT_FILE_SIZE' ? 'Image must be 5MB or smaller' : 'Upload exactly one JPEG, PNG, or WebP image' });
+    if (!req.file) return res.status(400).json({ error: 'A JPEG, PNG, or WebP image is required' });
+    if (!config.cloudinary.cloudName || !config.cloudinary.apiKey || !config.cloudinary.apiSecret) {
+      const dataUrl = `data:${req.file.mimetype};base64,${req.file.buffer.toString('base64')}`;
+      return res.json({ url: dataUrl, storage: 'database' });
+    }
+    cloudinary.config({ cloud_name: config.cloudinary.cloudName, api_key: config.cloudinary.apiKey, api_secret: config.cloudinary.apiSecret });
+    const stream = cloudinary.uploader.upload_stream({ resource_type: 'image' }, (uploadError, result) => {
+      if (uploadError) return res.status(502).json({ error: 'Image upload failed' });
+      res.json({ url: result.secure_url });
+    });
+    stream.end(req.file.buffer);
+  });
+});
+
+const packageSchema = z.object({
+  name: z.string().trim().min(1),
+  units: z.number().int().positive(),
+  pricePaise: z.number().int().positive(),
+  enabled: z.boolean().optional(),
+});
+const productSchema = z.object({
+  name: z.string().trim().min(1),
+  sku: z.string().trim().min(1),
+  category: z.string().optional(),
+  description: z.string().optional(),
+  imageUrl: z.string().optional(),
+  mrpPaise: z.number().int().nonnegative(),
+  wholesalePricePaise: z.number().int().nonnegative().optional(),
+  stockUnits: z.number().int().nonnegative().default(0),
+  packaging: z.array(packageSchema).min(1),
+});
+
+app.get('/api/products', auth, allow('admin', 'retailer'), async (_, res) => {
+  res.json(await Product.find({ active: true }).sort({ name: 1 }).lean());
+});
+app.post('/api/products', auth, allow('admin'), async (req, res) => {
+  try {
+    const product = await Product.create(productSchema.parse(req.body));
+    res.status(201).json(product);
+  } catch (error) {
+    if (error?.code === 11000) return res.status(409).json({ error: 'A product with this SKU already exists' });
+    res.status(400).json({ error: error.message });
+  }
+});
+app.patch('/api/products/:id', auth, allow('admin'), async (req, res) => {
+  try {
+    const body = productSchema.partial().strict().parse(req.body);
+    const product = await Product.findOneAndUpdate({ _id: req.params.id, active: true }, { $set: body }, { new: true, runValidators: true });
+    if (!product) return res.status(404).json({ error: 'Product not found' });
+    res.json(product);
+  } catch (error) {
+    if (error?.code === 11000) return res.status(409).json({ error: 'A product with this SKU already exists' });
+    res.status(400).json({ error: error.message });
+  }
+});
+app.delete('/api/products/:id', auth, allow('admin'), async (req, res) => {
+  const product = await Product.findOneAndUpdate({ _id: req.params.id, active: true }, { $set: { active: false } }, { new: true });
+  if (!product) return res.status(404).json({ error: 'Product not found' });
+  res.json({ ok: true, product });
+});
+
+app.get('/api/orders', auth, async (req, res) => {
+  const query = req.user.role === 'retailer'
+    ? { retailer: req.user.sub }
+    : req.user.role === 'delivery' ? { deliveryAgent: req.user.sub } : {};
+  const orders = await Order.find(query)
+    .populate('retailer', 'name phone')
+    .populate('deliveryAgent', 'name phone')
+    .sort({ createdAt: -1 })
+    .lean();
+  res.json(orders);
+});
+
+const orderRequestSchema = z.object({
+  items: z.array(z.object({
+    productId: z.string().regex(/^[a-f\d]{24}$/i, 'Invalid product ID'),
+    packaging: z.string().trim().min(1),
+    quantity: z.number().int().positive().max(1000),
+  })).min(1).max(100),
+  paymentMethod: z.enum(['cod', 'upi']).default('cod'),
+});
+app.post('/api/orders', auth, allow('retailer'), async (req, res) => {
+  const decremented = [];
+  try {
+    const body = orderRequestSchema.parse(req.body);
+    const ids = [...new Set(body.items.map((item) => item.productId))];
+    const products = await Product.find({ _id: { $in: ids }, active: true });
+    const snapshots = [];
+    const stockDemand = new Map();
+    let totalPaise = 0;
+    for (const requestItem of body.items) {
+      const product = products.find((candidate) => candidate._id.toString() === requestItem.productId);
+      const pack = product?.packaging.find((candidate) => candidate.name === requestItem.packaging && candidate.enabled !== false);
+      if (!product || !pack) return res.status(400).json({ error: 'Invalid product or package option' });
+      const units = pack.units * requestItem.quantity;
+      stockDemand.set(product._id.toString(), (stockDemand.get(product._id.toString()) || 0) + units);
+      totalPaise += pack.pricePaise * requestItem.quantity;
+      snapshots.push({ product: product._id, name: product.name, packaging: pack.name, quantity: requestItem.quantity, unitPricePaise: pack.pricePaise, conversionUnits: pack.units });
+    }
+
+    for (const [productId, units] of stockDemand) {
+      const product = products.find((candidate) => candidate._id.toString() === productId);
+      const result = await Product.updateOne({ _id: productId, active: true, stockUnits: { $gte: units } }, { $inc: { stockUnits: -units } });
+      if (result.modifiedCount !== 1) throw Object.assign(new Error(`Not enough stock for ${product.name}. Refresh the catalog and try again.`), { statusCode: 409 });
+      decremented.push({ productId, units });
+    }
+
+    const orderNo = `SHIV-${new Date().getFullYear()}-${Date.now().toString().slice(-8)}-${randomBytes(2).toString('hex').toUpperCase()}`;
+    const order = await Order.create({ orderNo, retailer: req.user.sub, items: snapshots, totalPaise, paymentMethod: body.paymentMethod, status: 'pending' });
+    res.status(201).json(order);
+  } catch (error) {
+    await Promise.all(decremented.map(({ productId, units }) => Product.updateOne({ _id: productId }, { $inc: { stockUnits: units } })));
+    if (error?.statusCode) return res.status(error.statusCode).json({ error: error.message });
+    if (error?.code === 11000) return res.status(409).json({ error: 'Order reference collision. Please try again.' });
+    res.status(400).json({ error: error.message });
+  }
+});
+
+const orderStatuses = z.enum(['confirmed', 'packed', 'assigned', 'dispatched', 'delivered', 'cancelled']);
+app.patch('/api/orders/:id/status', auth, allow('admin', 'delivery'), async (req, res) => {
+  try {
+    const status = orderStatuses.parse(req.body?.status);
+    if (req.user.role === 'delivery' && !['dispatched', 'delivered'].includes(status)) return res.status(403).json({ error: 'Delivery staff can only mark orders dispatched or delivered' });
+    const query = req.user.role === 'delivery'
+      ? { _id: req.params.id, deliveryAgent: req.user.sub }
+      : { _id: req.params.id };
+    if (status === 'cancelled') query.status = { $ne: 'cancelled' };
+    const order = await Order.findOneAndUpdate(query, { $set: { status } }, { new: true, runValidators: true });
+    if (!order) return res.status(404).json({ error: 'Order not found, already cancelled, or not assigned to this delivery user' });
+    if (status === 'cancelled') {
+      await Promise.all(order.items.map((item) => Product.updateOne(
+        { _id: item.product },
+        { $inc: { stockUnits: item.conversionUnits * item.quantity } },
+      )));
+    }
+    res.json(order);
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+app.use((error, _, res, next) => {
+  if (res.headersSent) return next(error);
+  res.status(400).json({ error: error.message || 'Invalid request' });
+});
+app.use((_, res) => res.status(404).json({ error: 'Route not found' }));

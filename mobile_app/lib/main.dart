@@ -21,7 +21,7 @@ class ApiException implements Exception {
 
 class Api {
   static String? token;
-  static Map<String, dynamic> _decode(http.Response response) {
+  static dynamic _decode(http.Response response) {
     dynamic data;
     try {
       data = jsonDecode(response.body);
@@ -33,7 +33,7 @@ class Api {
       throw ApiException(
           msg?.toString() ?? 'Request failed (${response.statusCode}).');
     }
-    return data is Map<String, dynamic> ? data : <String, dynamic>{};
+    return data;
   }
 
   static Map<String, String> get headers => {
@@ -58,16 +58,31 @@ class Api {
   static Future<List<dynamic>> products() async {
     final d = _decode(
         await http.get(Uri.parse('$apiRoot/products'), headers: headers));
-    final v = d['products'] ?? d['data'] ?? d;
+    final v = d is Map ? (d['products'] ?? d['data']) : d;
     return v is List ? v : <dynamic>[];
   }
 
   static Future<List<dynamic>> orders() async {
     final d =
         _decode(await http.get(Uri.parse('$apiRoot/orders'), headers: headers));
-    final v = d['orders'] ?? d['data'] ?? d;
+    final v = d is Map ? (d['orders'] ?? d['data']) : d;
     return v is List ? v : <dynamic>[];
   }
+
+  static Future<void> createOrder(List<CartLine> lines) async =>
+      _decode(await http.post(Uri.parse('$apiRoot/orders'),
+          headers: headers,
+          body: jsonEncode({
+            'paymentMethod': 'cod',
+            'items': [
+              for (final line in lines)
+                {
+                  'productId': line.productId,
+                  'packaging': line.packaging,
+                  'quantity': line.quantity
+                }
+            ]
+          })));
 
   static Future<void> updateOrderStatus(String id, String status) async =>
       _decode(await http.patch(Uri.parse('$apiRoot/orders/$id/status'),
@@ -112,7 +127,112 @@ class ShivApp extends StatelessWidget {
               border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(14),
                   borderSide: BorderSide.none))),
-      home: const LoginPage());
+      home: const SplashPage());
+}
+
+class SplashPage extends StatefulWidget {
+  const SplashPage({super.key});
+  @override
+  State<SplashPage> createState() => _SplashPageState();
+}
+
+class _SplashPageState extends State<SplashPage> {
+  @override
+  void initState() {
+    super.initState();
+    _continue();
+  }
+
+  Future<void> _continue() async {
+    await Future<void>.delayed(const Duration(milliseconds: 900));
+    final prefs = await SharedPreferences.getInstance();
+    final savedToken = prefs.getString('auth_token');
+    final savedUser = prefs.getString('auth_user');
+    Widget destination = const LoginPage();
+    if (savedToken != null && savedUser != null) {
+      try {
+        Api.token = savedToken;
+        final user = Map<String, dynamic>.from(jsonDecode(savedUser));
+        final current = await Api.me();
+        user.addAll(Map<String, dynamic>.from(current['user'] ?? current));
+        destination = DashboardPage(user: user);
+      } catch (_) {
+        Api.token = null;
+        await prefs.remove('auth_token');
+        await prefs.remove('auth_user');
+      }
+    }
+    if (!mounted) return;
+    Navigator.of(context)
+        .pushReplacement(MaterialPageRoute<void>(builder: (_) => destination));
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        body: Container(
+          width: double.infinity,
+          decoration: const BoxDecoration(
+              gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [Color(0xFF061B46), Color(0xFF0C3D83), blue])),
+          child: Stack(children: [
+            Positioned(right: -70, top: -100, child: _splashOrb(250)),
+            Positioned(left: -90, bottom: -110, child: _splashOrb(280)),
+            SafeArea(
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 220,
+                      height: 220,
+                      padding: const EdgeInsets.all(7),
+                      decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(36),
+                          boxShadow: const [
+                            BoxShadow(
+                                color: Colors.black38,
+                                blurRadius: 32,
+                                offset: Offset(0, 16))
+                          ]),
+                      child: ClipRRect(
+                          borderRadius: BorderRadius.circular(30),
+                          child: Image.asset(
+                              'assets/images/shiv-special-namkeen-logo.png',
+                              fit: BoxFit.cover)),
+                    ),
+                    const SizedBox(height: 28),
+                    const Text('Shiv Special Namkeen',
+                        style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 25,
+                            fontWeight: FontWeight.w800)),
+                    const SizedBox(height: 7),
+                    Text('Smart Business. Smart App.',
+                        style: TextStyle(
+                            color: Colors.white.withValues(alpha: .82),
+                            fontSize: 15)),
+                    const SizedBox(height: 34),
+                    const SizedBox(
+                        width: 24,
+                        height: 24,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2.5, color: gold))
+                  ],
+                ),
+              ),
+            )
+          ]),
+        ),
+      );
+
+  Widget _splashOrb(double size) => Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+          shape: BoxShape.circle, color: Colors.white.withValues(alpha: .05)));
 }
 
 class LoginPage extends StatefulWidget {
@@ -319,11 +439,9 @@ class _DashboardPageState extends State<DashboardPage> {
   late Map<String, dynamic> user = Map<String, dynamic>.from(widget.user);
   int tab = 0;
   bool busy = false;
-  String? error;
   String get role => (user['role'] ?? '').toString().toLowerCase();
   bool get admin => role == 'admin';
   bool get delivery => role == 'delivery';
-  String get firstName => (user['name'] ?? 'there').toString().split(' ').first;
   Future<void> logout() async {
     setState(() => busy = true);
     try {
@@ -340,41 +458,48 @@ class _DashboardPageState extends State<DashboardPage> {
 
   @override
   Widget build(BuildContext context) {
-    final secondTitle = admin
-        ? 'Products'
+    final destinations = admin
+        ? const ['Home', 'Products', 'Orders', 'Account']
         : delivery
-            ? 'Deliveries'
-            : 'Catalog';
-    final titles = [
-      'Overview',
-      secondTitle,
-      if (!delivery) 'Account',
-      if (delivery) 'Account'
+            ? const ['Home', 'Deliveries', 'Account']
+            : const ['Home', 'Shop', 'Orders', 'Account'];
+    final views = <Widget>[
+      DashboardHome(
+          user: user,
+          admin: admin,
+          onProducts: () => setState(() => tab = 1),
+          onOrders: () => setState(() => tab = delivery ? 1 : 2)),
+      if (admin)
+        const ProductListPage()
+      else if (delivery)
+        const OrdersPage(deliveryMode: true)
+      else
+        const ProductListPage(readOnly: true),
+      if (!delivery) OrdersPage(adminMode: admin),
+      ProfilePage(user: user, onSaved: (v) => setState(() => user = v))
     ];
     return Scaffold(
       appBar: AppBar(
           backgroundColor: navy,
           foregroundColor: Colors.white,
-          title: Text(titles[tab]),
+          title: Row(children: [
+            ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: Image.asset(
+                    'assets/images/shiv-special-namkeen-logo.png',
+                    width: 32,
+                    height: 32,
+                    fit: BoxFit.cover)),
+            const SizedBox(width: 10),
+            Text(destinations[tab])
+          ]),
           actions: [
             IconButton(
                 tooltip: 'Sign out',
                 onPressed: busy ? null : logout,
                 icon: const Icon(Icons.logout_rounded))
           ]),
-      body: IndexedStack(index: tab, children: [
-        OverviewView(
-            user: user,
-            admin: admin,
-            onProducts: () => setState(() => tab = 1),
-            onAccount: () => setState(() => tab = 2)),
-        admin
-            ? const ProductListPage()
-            : delivery
-                ? const OrdersPage(deliveryMode: true)
-                : const ProductListPage(readOnly: true),
-        ProfilePage(user: user, onSaved: (v) => setState(() => user = v))
-      ]),
+      body: IndexedStack(index: tab, children: views),
       bottomNavigationBar: NavigationBar(
           selectedIndex: tab,
           onDestinationSelected: (v) => setState(() => tab = v),
@@ -389,7 +514,10 @@ class _DashboardPageState extends State<DashboardPage> {
                     : delivery
                         ? Icons.local_shipping_outlined
                         : Icons.storefront_outlined),
-                label: secondTitle),
+                label: destinations[1]),
+            if (!delivery)
+              const NavigationDestination(
+                  icon: Icon(Icons.receipt_long_outlined), label: 'Orders'),
             const NavigationDestination(
                 icon: Icon(Icons.person_outline), label: 'Account')
           ]),
@@ -397,81 +525,278 @@ class _DashboardPageState extends State<DashboardPage> {
   }
 }
 
-class OverviewView extends StatelessWidget {
-  const OverviewView(
+class DashboardHome extends StatefulWidget {
+  const DashboardHome(
       {super.key,
       required this.user,
       required this.admin,
       required this.onProducts,
-      required this.onAccount});
+      required this.onOrders});
   final Map<String, dynamic> user;
   final bool admin;
-  final VoidCallback onProducts, onAccount;
+  final VoidCallback onProducts, onOrders;
+  @override
+  State<DashboardHome> createState() => _DashboardHomeState();
+}
+
+class _DashboardHomeState extends State<DashboardHome> {
+  late Future<List<dynamic>> products = Api.products();
+  late Future<List<dynamic>> orders = Api.orders();
+
+  Future<void> refresh() async {
+    setState(() {
+      products = Api.products();
+      orders = Api.orders();
+    });
+    await Future.wait([products, orders]);
+  }
+
   @override
   Widget build(BuildContext context) {
-    final role = (user['role'] ?? '').toString();
-    final name = (user['name'] ?? 'there').toString();
-    final message = admin
-        ? 'Manage your catalogue and keep the store running smoothly.'
-        : role.toLowerCase() == 'delivery'
-            ? 'Your delivery schedule and assigned orders are ready.'
-            : 'Discover products and keep your business moving.';
-    return ListView(padding: const EdgeInsets.all(18), children: [
-      Container(
+    final name = (widget.user['name'] ?? 'there').toString().split(' ').first;
+    final role = (widget.user['role'] ?? '').toString().toUpperCase();
+    return RefreshIndicator(
+      onRefresh: refresh,
+      child: ListView(padding: const EdgeInsets.all(16), children: [
+        Container(
           padding: const EdgeInsets.all(20),
           decoration: BoxDecoration(
-              gradient: const LinearGradient(colors: [navy, blue]),
-              borderRadius: BorderRadius.circular(22)),
+              gradient: const LinearGradient(
+                  colors: [Color(0xFF082D65), Color(0xFF1769AA)]),
+              borderRadius: BorderRadius.circular(24),
+              boxShadow: const [
+                BoxShadow(
+                    color: Color(0x22233C65),
+                    blurRadius: 18,
+                    offset: Offset(0, 8))
+              ]),
           child:
               Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text('Good day, $name',
+            Text('Namaste, $name',
                 style: const TextStyle(
                     color: Colors.white,
                     fontSize: 24,
-                    fontWeight: FontWeight.bold)),
-            const SizedBox(height: 7),
-            Text('${role.toUpperCase()} • $message',
-                style: TextStyle(
-                    color: Colors.white.withValues(alpha: .85), height: 1.4)),
-            const SizedBox(height: 18),
-            const Row(children: [
-              Icon(Icons.verified_user_outlined, color: gold),
-              SizedBox(width: 8),
-              Text('Shiv Special Namkeen',
-                  style: TextStyle(
-                      color: Colors.white, fontWeight: FontWeight.w600))
+                    fontWeight: FontWeight.w800)),
+            const SizedBox(height: 6),
+            Text(widget.admin
+                ? 'Your business, orders and products at a glance.'
+                : widget.user['role'] == 'delivery'
+                    ? 'Your delivery schedule is ready.'
+                    : 'Fresh stock for your shop, ready to order.'),
+            const SizedBox(height: 14),
+            Row(children: [
+              const Icon(Icons.verified_user_outlined, color: gold),
+              const SizedBox(width: 8),
+              Text('SHIV SPECIAL NAMKEEN  •  $role',
+                  style: const TextStyle(
+                      color: Colors.white, fontWeight: FontWeight.w700))
             ])
-          ])),
-      const SizedBox(height: 22),
-      const Text('Your workspace',
-          style: TextStyle(
-              fontWeight: FontWeight.bold, fontSize: 20, color: navy)),
-      const SizedBox(height: 12),
-      if (admin)
-        _actionCard(context, Icons.inventory_2_outlined, 'Product catalogue',
-            'Add, update or deactivate products', onProducts)
-      else
-        _actionCard(context, Icons.receipt_long_outlined, 'My orders',
-            'View your latest order activity', onProducts),
-      const SizedBox(height: 12),
-      _actionCard(context, Icons.manage_accounts_outlined, 'My profile',
-          'Update contact and business details', onAccount)
-    ]);
+          ]),
+        ),
+        const SizedBox(height: 20),
+        if (widget.admin) ...[
+          FutureBuilder<List<dynamic>>(
+              future: products,
+              builder: (context, snapshot) {
+                final list = snapshot.data ?? [];
+                final stock = list.fold<int>(
+                    0,
+                    (sum, p) =>
+                        sum +
+                        ((p is Map
+                                ? int.tryParse('${p['stockUnits']}')
+                                : null) ??
+                            0));
+                return Row(children: [
+                  Expanded(
+                      child: _metric('Products', '${list.length}',
+                          Icons.inventory_2_outlined, const Color(0xFFEAF2FF))),
+                  const SizedBox(width: 10),
+                  Expanded(
+                      child: FutureBuilder<List<dynamic>>(
+                          future: orders,
+                          builder: (context, o) => _metric(
+                              'Orders',
+                              '${o.data?.length ?? 0}',
+                              Icons.shopping_bag_outlined,
+                              const Color(0xFFE8F8F1)))),
+                  const SizedBox(width: 10),
+                  Expanded(
+                      child: _metric('Stock pieces', '$stock',
+                          Icons.warehouse_outlined, const Color(0xFFFFF5DE)))
+                ]);
+              }),
+          const SizedBox(height: 22),
+          Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+            const Text('Your products',
+                style: TextStyle(
+                    fontSize: 20, fontWeight: FontWeight.w800, color: navy)),
+            TextButton(
+                onPressed: widget.onProducts, child: const Text('Manage all'))
+          ]),
+          FutureBuilder<List<dynamic>>(
+              future: products,
+              builder: (context, snapshot) {
+                if (snapshot.hasError)
+                  return const Text(
+                      'Products are unavailable. Pull to refresh.');
+                final list = snapshot.data ?? [];
+                if (list.isEmpty)
+                  return _homeEmpty(
+                      'Add your first namkeen product.', widget.onProducts);
+                return SizedBox(
+                  height: 198,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: list.length.clamp(0, 6),
+                    separatorBuilder: (_, __) => const SizedBox(width: 12),
+                    itemBuilder: (_, i) => _homeProduct(list[i]),
+                  ),
+                );
+              }),
+          const SizedBox(height: 18),
+          _homeAction('New orders', 'Review requests and confirm orders',
+              Icons.receipt_long_outlined, widget.onOrders),
+          const SizedBox(height: 10),
+          FutureBuilder<List<dynamic>>(
+              future: orders,
+              builder: (context, snapshot) {
+                final list = snapshot.data ?? [];
+                if (list.isEmpty) return const SizedBox.shrink();
+                return Column(children: [
+                  for (final order in list.take(3))
+                    Card(
+                      child: ListTile(
+                        leading: const CircleAvatar(
+                            backgroundColor: Color(0xFFEAF2FF),
+                            child: Icon(Icons.receipt_long, color: navy)),
+                        title: Text(
+                            '${order['orderNo'] ?? 'Order'} • ${order['retailer'] is Map ? order['retailer']['name'] ?? 'Retailer' : 'Retailer'}'),
+                        subtitle: Text(
+                            '${order['status'] ?? 'pending'}  •  ${_money(order['totalPaise'])}'),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: widget.onOrders,
+                      ),
+                    )
+                ]);
+              })
+        ] else ...[
+          _homeAction(
+              widget.user['role'] == 'delivery'
+                  ? 'My deliveries'
+                  : 'Browse namkeen',
+              widget.user['role'] == 'delivery'
+                  ? 'Open assigned orders and update delivery status'
+                  : 'Choose bag or packet and place your shop order',
+              widget.user['role'] == 'delivery'
+                  ? Icons.local_shipping_outlined
+                  : Icons.storefront_outlined,
+              widget.onProducts),
+          const SizedBox(height: 12),
+          _homeAction('My orders', 'See confirmation and delivery progress',
+              Icons.receipt_long_outlined, widget.onOrders),
+          const SizedBox(height: 20),
+          if (widget.user['role'] != 'delivery')
+            const Text('Fresh namkeen for your counter',
+                style: TextStyle(
+                    fontSize: 20, fontWeight: FontWeight.w800, color: navy)),
+          if (widget.user['role'] != 'delivery') const SizedBox(height: 10),
+          if (widget.user['role'] != 'delivery')
+            FutureBuilder<List<dynamic>>(
+                future: products,
+                builder: (context, snapshot) {
+                  final list = snapshot.data ?? [];
+                  return SizedBox(
+                    height: 198,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      itemCount: list.length.clamp(0, 6),
+                      separatorBuilder: (_, __) => const SizedBox(width: 12),
+                      itemBuilder: (_, i) => _homeProduct(list[i]),
+                    ),
+                  );
+                })
+        ]
+      ]),
+    );
   }
 
-  Widget _actionCard(BuildContext context, IconData icon, String title,
-          String subtitle, VoidCallback action) =>
+  Widget _metric(String label, String value, IconData icon, Color background) =>
+      Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+            color: background, borderRadius: BorderRadius.circular(18)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Icon(icon, color: navy, size: 21),
+          const SizedBox(height: 10),
+          Text(value,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                  fontSize: 18, fontWeight: FontWeight.w800, color: navy)),
+          Text(label,
+              maxLines: 1,
+              style: const TextStyle(fontSize: 11, color: Colors.black54))
+        ]),
+      );
+
+  Widget _homeProduct(dynamic data) {
+    final p = data is Map ? data : <String, dynamic>{};
+    return SizedBox(
+        width: 156,
+        child: Card(
+          clipBehavior: Clip.antiAlias,
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Expanded(child: ProductPhoto(product: p, fit: BoxFit.contain)),
+            Padding(
+                padding: const EdgeInsets.fromLTRB(10, 2, 10, 10),
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('${p['name'] ?? 'Namkeen'}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w700)),
+                      Text(_startingPrice(p),
+                          style: const TextStyle(
+                              color: navy, fontWeight: FontWeight.w800))
+                    ]))
+          ]),
+        ));
+  }
+
+  Widget _homeAction(
+          String title, String detail, IconData icon, VoidCallback action) =>
       Card(
-          child: ListTile(
-              contentPadding: const EdgeInsets.all(12),
-              leading: CircleAvatar(
-                  backgroundColor: const Color(0xFFE8F1FA),
-                  child: Icon(icon, color: navy)),
-              title: Text(title,
-                  style: const TextStyle(fontWeight: FontWeight.bold)),
-              subtitle: Text(subtitle),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: action));
+        child: ListTile(
+            onTap: action,
+            contentPadding:
+                const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            leading: CircleAvatar(
+                backgroundColor: const Color(0xFFEAF2FF),
+                child: Icon(icon, color: navy)),
+            title: Text(title,
+                style: const TextStyle(fontWeight: FontWeight.w800)),
+            subtitle: Text(detail),
+            trailing: const Icon(Icons.chevron_right)),
+      );
+
+  Widget _homeEmpty(String text, VoidCallback action) => Card(
+      child: ListTile(
+          leading: const Icon(Icons.inventory_2_outlined, color: navy),
+          title: Text(text),
+          trailing: TextButton(onPressed: action, child: const Text('Add'))));
+}
+
+String _money(dynamic paise) =>
+    '₹${((num.tryParse('$paise') ?? 0) / 100).toStringAsFixed(0)}';
+String _startingPrice(dynamic product) {
+  final p = product is Map ? product : <String, dynamic>{};
+  final packs = p['packaging'];
+  if (packs is List && packs.isNotEmpty && packs.first is Map)
+    return 'From ${_money(packs.first['pricePaise'])}';
+  return _money(p['mrpPaise']);
 }
 
 class ProfilePage extends StatefulWidget {
@@ -598,8 +923,10 @@ class _ProfilePageState extends State<ProfilePage> {
 }
 
 class OrdersPage extends StatefulWidget {
-  const OrdersPage({super.key, this.deliveryMode = false});
+  const OrdersPage(
+      {super.key, this.deliveryMode = false, this.adminMode = false});
   final bool deliveryMode;
+  final bool adminMode;
   @override
   State<OrdersPage> createState() => _OrdersPageState();
 }
@@ -640,33 +967,97 @@ class _OrdersPageState extends State<OrdersPage> {
     final totalPaise = num.tryParse('${o['totalPaise'] ?? ''}');
     final totalLabel =
         totalPaise == null ? '' : '₹${(totalPaise / 100).toStringAsFixed(2)}';
+    final customer = o['retailer'] is Map
+        ? '${o['retailer']['name'] ?? 'Retailer'}'
+        : 'Retailer';
+    final items = o['items'] is List ? o['items'] as List : const [];
+    final date = DateTime.tryParse('${o['createdAt'] ?? ''}');
+    final dateLabel = date == null
+        ? ''
+        : '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year}';
+    final menuItems = widget.deliveryMode
+        ? const [
+            PopupMenuItem(value: 'dispatched', child: Text('Out for delivery')),
+            PopupMenuItem(value: 'delivered', child: Text('Mark delivered'))
+          ]
+        : const [
+            PopupMenuItem(value: 'confirmed', child: Text('Confirm order')),
+            PopupMenuItem(value: 'packed', child: Text('Mark packed')),
+            PopupMenuItem(value: 'dispatched', child: Text('Dispatch order')),
+            PopupMenuItem(value: 'delivered', child: Text('Mark delivered')),
+            PopupMenuItem(value: 'cancelled', child: Text('Cancel order'))
+          ];
     return Card(
-        child: ListTile(
-            leading: const CircleAvatar(child: Icon(Icons.receipt_long)),
-            title:
-                Text(id, style: const TextStyle(fontWeight: FontWeight.bold)),
-            subtitle: Text(
-                '$status • ${o['createdAt'] ?? ''}${totalLabel.isEmpty ? '' : ' • $totalLabel'}'),
-            trailing: widget.deliveryMode
-                ? PopupMenuButton<String>(
-                    tooltip: 'Update delivery status',
-                    onSelected: (value) async {
-                      try {
-                        await Api.updateOrderStatus(orderId, value);
-                        await refresh();
-                      } catch (e) {
-                        if (mounted) _snack(context, e.toString());
-                      }
-                    },
-                    itemBuilder: (_) => const [
-                          PopupMenuItem(
-                              value: 'dispatched',
-                              child: Text('Out for delivery')),
-                          PopupMenuItem(
-                              value: 'delivered', child: Text('Delivered')),
-                        ],
-                    child: const Icon(Icons.edit_road_outlined))
-                : Text(totalLabel)));
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            const CircleAvatar(
+                backgroundColor: Color(0xFFEAF2FF),
+                child: Icon(Icons.receipt_long, color: navy)),
+            const SizedBox(width: 10),
+            Expanded(
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                  Text(id,
+                      style: const TextStyle(
+                          fontWeight: FontWeight.w800, color: navy)),
+                  Text(widget.adminMode ? customer : 'Your order',
+                      style:
+                          const TextStyle(fontSize: 12, color: Colors.black54))
+                ])),
+            if ((widget.deliveryMode || widget.adminMode) &&
+                status != 'delivered' &&
+                status != 'cancelled')
+              PopupMenuButton<String>(
+                tooltip: 'Update order status',
+                onSelected: (value) async {
+                  try {
+                    await Api.updateOrderStatus(orderId, value);
+                    await refresh();
+                    if (mounted) _snack(context, 'Order status updated');
+                  } catch (e) {
+                    if (mounted) _snack(context, e.toString());
+                  }
+                },
+                itemBuilder: (_) => menuItems,
+                child: const Icon(Icons.more_vert, color: navy),
+              )
+          ]),
+          const SizedBox(height: 10),
+          Wrap(spacing: 8, runSpacing: 6, children: [
+            Chip(
+                label: Text(status.toUpperCase()),
+                visualDensity: VisualDensity.compact),
+            if (dateLabel.isNotEmpty)
+              Chip(
+                  label: Text(dateLabel), visualDensity: VisualDensity.compact),
+            Chip(
+                label: Text(totalLabel.isEmpty ? '₹0' : totalLabel),
+                visualDensity: VisualDensity.compact,
+                backgroundColor: const Color(0xFFFFF4D5))
+          ]),
+          const Divider(height: 18),
+          for (final item in items)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Row(children: [
+                Expanded(
+                    child: Text(
+                        '${item['name'] ?? 'Namkeen'} • ${item['packaging'] ?? ''} × ${item['quantity'] ?? 1}',
+                        style: const TextStyle(fontSize: 13))),
+                Text(
+                    _money(
+                        (num.tryParse('${item['unitPricePaise'] ?? 0}') ?? 0) *
+                            (num.tryParse('${item['quantity'] ?? 1}') ?? 1)),
+                    style: const TextStyle(fontWeight: FontWeight.w700))
+              ]),
+            )
+        ]),
+      ),
+    );
   }
 }
 
@@ -702,7 +1093,7 @@ class _ProductListPageState extends State<ProductListPage> {
                 ]));
     if (confirmed != true) return;
     try {
-      await Api.deleteProduct('${p['id']}');
+      await Api.deleteProduct('${p['id'] ?? p['_id']}');
       await refresh();
     } catch (e) {
       if (mounted) _snack(context, e.toString());
@@ -724,6 +1115,31 @@ class _ProductListPageState extends State<ProductListPage> {
               },
               icon: const Icon(Icons.add),
               label: const Text('Add product')),
+      bottomNavigationBar: widget.readOnly
+          ? ValueListenableBuilder<List<CartLine>>(
+              valueListenable: CartStore.lines,
+              builder: (context, lines, _) => lines.isEmpty
+                  ? const SizedBox.shrink()
+                  : SafeArea(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 5, 16, 8),
+                        child: FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                              backgroundColor: navy,
+                              padding:
+                                  const EdgeInsets.symmetric(vertical: 14)),
+                          onPressed: () => Navigator.push<void>(
+                              context,
+                              MaterialPageRoute(
+                                  builder: (_) => const CartPage())),
+                          icon: const Icon(Icons.shopping_cart_outlined),
+                          label: Text(
+                              'Review cart  •  ${CartStore.count} packs  •  ${_money(CartStore.totalPaise)}'),
+                        ),
+                      ),
+                    ),
+            )
+          : null,
       body: FutureBuilder<List<dynamic>>(
           future: future,
           builder: (context, snapshot) {
@@ -745,25 +1161,31 @@ class _ProductListPageState extends State<ProductListPage> {
           }));
   Widget _productCard(dynamic item) {
     final p = item is Map ? item : {};
-    final image = p['imageUrl']?.toString();
     return Card(
         margin: const EdgeInsets.only(bottom: 10),
         child: ListTile(
             contentPadding: const EdgeInsets.all(10),
-            leading: image != null && image.isNotEmpty
-                ? ClipRRect(
+            leading: SizedBox(
+                width: 58,
+                height: 62,
+                child: ClipRRect(
                     borderRadius: BorderRadius.circular(10),
-                    child: Image.network(image,
-                        width: 54,
-                        height: 54,
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, __, ___) =>
-                            const Icon(Icons.broken_image)))
-                : const CircleAvatar(child: Icon(Icons.inventory_2_outlined)),
+                    child: ProductPhoto(
+                        product: Map.from(p), fit: BoxFit.contain))),
             title: Text('${p['name'] ?? 'Product'}',
                 style: const TextStyle(fontWeight: FontWeight.bold)),
-            subtitle: Text(
-                '₹${_productPrice(p)} • SKU ${p['sku'] ?? '—'}${widget.readOnly ? '' : ' • Stock ${p['stockUnits'] ?? '—'}'}'),
+            subtitle: Text(widget.readOnly
+                ? ((p['packaging'] is List)
+                    ? (p['packaging'] as List)
+                        .map((x) =>
+                            '${x['name']} (${x['units']} pcs) • ${_money(x['pricePaise'])}')
+                        .join('\n')
+                    : '₹${_productPrice(p)}')
+                : '₹${_productPrice(p)} • SKU ${p['sku'] ?? '—'} • Stock ${p['stockUnits'] ?? '—'}'),
+            isThreeLine: widget.readOnly,
+            onTap: widget.readOnly
+                ? () => _choosePackage(Map<String, dynamic>.from(p))
+                : null,
             trailing: widget.readOnly
                 ? null
                 : PopupMenuButton<String>(
@@ -786,11 +1208,272 @@ class _ProductListPageState extends State<ProductListPage> {
                         ])));
   }
 
+  Future<void> _choosePackage(Map<String, dynamic> product) async {
+    final packs = product['packaging'] is List
+        ? (product['packaging'] as List)
+            .whereType<Map>()
+            .where((p) => p['enabled'] != false)
+            .toList()
+        : <Map>[];
+    if (packs.isEmpty) {
+      _snack(context, 'This product has no order package options.');
+      return;
+    }
+    final selected = await showModalBottomSheet<Map>(
+        context: context,
+        showDragHandle: true,
+        builder: (context) => SafeArea(
+                child: ListView(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.all(18),
+                    children: [
+                  Text('Choose ${product['name'] ?? 'namkeen'} pack',
+                      style: const TextStyle(
+                          fontSize: 19,
+                          fontWeight: FontWeight.w800,
+                          color: navy)),
+                  const SizedBox(height: 10),
+                  for (final pack in packs)
+                    Card(
+                        child: ListTile(
+                      leading: const CircleAvatar(
+                          backgroundColor: Color(0xFFEAF2FF),
+                          child: Icon(Icons.inventory_2_outlined, color: navy)),
+                      title: Text('${pack['name']} • ${pack['units']} pieces'),
+                      subtitle: Text('Price ${_money(pack['pricePaise'])}'),
+                      trailing: const Icon(Icons.add_circle, color: blue),
+                      onTap: () => Navigator.pop(context, pack),
+                    ))
+                ])));
+    if (selected == null || !mounted) return;
+    final id = '${product['id'] ?? product['_id'] ?? ''}';
+    if (id.isEmpty) {
+      _snack(
+          context, 'Product is missing its server ID. Refresh the catalogue.');
+      return;
+    }
+    CartStore.add(CartLine(
+        productId: id,
+        name: '${product['name'] ?? 'Namkeen'}',
+        packaging: '${selected['name']}',
+        piecesPerPack: int.tryParse('${selected['units']}') ?? 1,
+        quantity: 1,
+        unitPricePaise: int.tryParse('${selected['pricePaise']}') ?? 0));
+    _snack(context, 'Added ${selected['name']} to cart');
+  }
+
   String _productPrice(dynamic p) {
     final paise =
         num.tryParse('${p['mrpPaise'] ?? p['wholesalePricePaise'] ?? 0}') ?? 0;
     return (paise / 100).toStringAsFixed(paise % 100 == 0 ? 0 : 2);
   }
+}
+
+class CartLine {
+  const CartLine(
+      {required this.productId,
+      required this.name,
+      required this.packaging,
+      required this.piecesPerPack,
+      required this.quantity,
+      required this.unitPricePaise});
+  final String productId, name, packaging;
+  final int piecesPerPack, quantity, unitPricePaise;
+  CartLine copyWith({int? quantity}) => CartLine(
+      productId: productId,
+      name: name,
+      packaging: packaging,
+      piecesPerPack: piecesPerPack,
+      quantity: quantity ?? this.quantity,
+      unitPricePaise: unitPricePaise);
+}
+
+class CartStore {
+  static final ValueNotifier<List<CartLine>> lines = ValueNotifier([]);
+  static int get count =>
+      lines.value.fold(0, (sum, line) => sum + line.quantity);
+  static int get totalPaise => lines.value
+      .fold(0, (sum, line) => sum + line.quantity * line.unitPricePaise);
+  static void add(CartLine item) {
+    final next = [...lines.value];
+    final i = next.indexWhere((line) =>
+        line.productId == item.productId && line.packaging == item.packaging);
+    if (i >= 0)
+      next[i] = next[i].copyWith(quantity: next[i].quantity + item.quantity);
+    else
+      next.add(item);
+    lines.value = next;
+  }
+
+  static void setQuantity(int index, int quantity) {
+    final next = [...lines.value];
+    if (quantity <= 0)
+      next.removeAt(index);
+    else
+      next[index] = next[index].copyWith(quantity: quantity);
+    lines.value = next;
+  }
+
+  static void clear() => lines.value = [];
+}
+
+class ProductPhoto extends StatelessWidget {
+  const ProductPhoto(
+      {super.key, required this.product, this.fit = BoxFit.cover});
+  final Map product;
+  final BoxFit fit;
+  @override
+  Widget build(BuildContext context) {
+    final url = product['imageUrl']?.toString() ?? '';
+    if (url.startsWith('data:image') && url.contains(',')) {
+      try {
+        return Image.memory(base64Decode(url.split(',').last),
+            fit: fit, errorBuilder: (_, __, ___) => _placeholder());
+      } catch (_) {
+        return _placeholder();
+      }
+    }
+    if (url.startsWith('http'))
+      return Image.network(url,
+          fit: fit, errorBuilder: (_, __, ___) => _fallback());
+    return _fallback();
+  }
+
+  Widget _fallback() {
+    final sku = '${product['sku'] ?? ''}'.toUpperCase();
+    final name = '${product['name'] ?? ''}'.toLowerCase();
+    if (sku == 'NAM-001' || name.contains('mixture'))
+      return Image.asset('assets/images/tasty-mixture.png',
+          fit: fit, errorBuilder: (_, __, ___) => _placeholder());
+    return _placeholder();
+  }
+
+  Widget _placeholder() =>
+      const Center(child: Icon(Icons.fastfood_outlined, size: 36, color: blue));
+}
+
+class CartPage extends StatefulWidget {
+  const CartPage({super.key});
+  @override
+  State<CartPage> createState() => _CartPageState();
+}
+
+class _CartPageState extends State<CartPage> {
+  bool busy = false;
+  Future<void> placeOrder() async {
+    setState(() => busy = true);
+    try {
+      await Api.createOrder(CartStore.lines.value);
+      CartStore.clear();
+      if (mounted) {
+        await showDialog<void>(
+            context: context,
+            builder: (c) => AlertDialog(
+                  icon: const Icon(Icons.check_circle,
+                      color: Colors.green, size: 42),
+                  title: const Text('Order placed'),
+                  content: const Text(
+                      'Your order has been sent to Shiv Special Namkeen. Track confirmation in My Orders.'),
+                  actions: [
+                    FilledButton(
+                        onPressed: () => Navigator.pop(c),
+                        child: const Text('Done'))
+                  ],
+                ));
+        if (mounted) Navigator.pop(context);
+      }
+    } catch (e) {
+      if (mounted) _snack(context, e.toString());
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(title: const Text('Your cart')),
+        body: ValueListenableBuilder<List<CartLine>>(
+          valueListenable: CartStore.lines,
+          builder: (context, lines, _) => lines.isEmpty
+              ? _state('Cart is empty', 'Add a bag or packet from the shop.',
+                  icon: Icons.shopping_cart_outlined)
+              : ListView(padding: const EdgeInsets.all(16), children: [
+                  for (var i = 0; i < lines.length; i++)
+                    Card(
+                        child: Padding(
+                            padding: const EdgeInsets.all(14),
+                            child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(lines[i].name,
+                                      style: const TextStyle(
+                                          fontWeight: FontWeight.w800,
+                                          fontSize: 17)),
+                                  Text(
+                                      '${lines[i].packaging} • ${lines[i].piecesPerPack} pieces per pack'),
+                                  const SizedBox(height: 8),
+                                  Row(children: [
+                                    IconButton(
+                                        onPressed: () => CartStore.setQuantity(
+                                            i, lines[i].quantity - 1),
+                                        icon: const Icon(
+                                            Icons.remove_circle_outline)),
+                                    Text('${lines[i].quantity}',
+                                        style: const TextStyle(
+                                            fontWeight: FontWeight.w800)),
+                                    IconButton(
+                                        onPressed: () => CartStore.setQuantity(
+                                            i, lines[i].quantity + 1),
+                                        icon: const Icon(
+                                            Icons.add_circle_outline)),
+                                    const Spacer(),
+                                    Text(
+                                        _money(lines[i].quantity *
+                                            lines[i].unitPricePaise),
+                                        style: const TextStyle(
+                                            fontWeight: FontWeight.w800,
+                                            color: navy))
+                                  ])
+                                ]))),
+                  const SizedBox(height: 12),
+                  Card(
+                      color: const Color(0xFFEAF2FF),
+                      child: ListTile(
+                          title: const Text('Order total',
+                              style: TextStyle(fontWeight: FontWeight.w800)),
+                          trailing: Text(_money(CartStore.totalPaise),
+                              style: const TextStyle(
+                                  fontSize: 20,
+                                  fontWeight: FontWeight.w900,
+                                  color: navy)))),
+                  const SizedBox(height: 10),
+                  const Text(
+                      'Payment: Cash on delivery • Admin confirmation required',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: Colors.black54))
+                ]),
+        ),
+        bottomNavigationBar: SafeArea(
+            child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: ValueListenableBuilder<List<CartLine>>(
+                  valueListenable: CartStore.lines,
+                  builder: (_, lines, __) => FilledButton(
+                    onPressed: busy || lines.isEmpty ? null : placeOrder,
+                    style: FilledButton.styleFrom(
+                        backgroundColor: navy,
+                        padding: const EdgeInsets.symmetric(vertical: 15)),
+                    child: busy
+                        ? const SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(
+                                strokeWidth: 2, color: Colors.white))
+                        : Text(
+                            'Place order  •  ${_money(CartStore.totalPaise)}'),
+                  ),
+                ))),
+      );
 }
 
 class ProductEditorPage extends StatefulWidget {
@@ -814,12 +1497,33 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
           text: _rupees(widget.product?['wholesalePricePaise'])),
       stock =
           TextEditingController(text: '${widget.product?['stockUnits'] ?? ''}'),
-      packName = TextEditingController(),
-      packUnits = TextEditingController(),
-      packPrice = TextEditingController();
+      packName = TextEditingController(text: _packValue(0, 'name', '1 bag')),
+      packUnits = TextEditingController(text: _packValue(0, 'units', '30')),
+      packPrice = TextEditingController(text: _packRupees(0, '22000')),
+      packName2 =
+          TextEditingController(text: _packValue(1, 'name', '1 packet')),
+      packUnits2 = TextEditingController(text: _packValue(1, 'units', '12')),
+      packPrice2 = TextEditingController(text: _packRupees(1, '733'));
   late String? imageUrl = widget.product?['imageUrl']?.toString();
   bool busy = false;
   String? error;
+  String _packValue(int index, String key, String fallback) {
+    final packs = widget.product?['packaging'];
+    if (packs is List && packs.length > index && packs[index] is Map) {
+      final value = packs[index][key];
+      if (value != null && '$value'.isNotEmpty) return '$value';
+    }
+    return fallback;
+  }
+
+  String _packRupees(int index, String fallback) {
+    final packs = widget.product?['packaging'];
+    if (packs is List && packs.length > index && packs[index] is Map) {
+      return _rupees(packs[index]['pricePaise']);
+    }
+    return fallback;
+  }
+
   String _rupees(dynamic paise) => paise == null
       ? ''
       : (num.tryParse('$paise') ?? 0) / 100 ==
@@ -838,7 +1542,10 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
       stock,
       packName,
       packUnits,
-      packPrice
+      packPrice,
+      packName2,
+      packUnits2,
+      packPrice2
     ]) {
       c.dispose();
     }
@@ -880,24 +1587,25 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
         'stockUnits': int.tryParse(stock.text.trim()) ?? 0
       };
       if (imageUrl != null) body['imageUrl'] = imageUrl;
-      final packs = <Map<String, dynamic>>[];
-      final existing = widget.product?['packaging'];
-      if (existing is List)
-        for (final x in existing) {
-          if (x is Map) packs.add(Map<String, dynamic>.from(x));
-        }
-      if (packName.text.trim().isNotEmpty)
-        packs.add({
+      final packs = [
+        {
           'name': packName.text.trim(),
           'units': int.tryParse(packUnits.text) ?? 0,
           'pricePaise': ((num.tryParse(packPrice.text) ?? 0) * 100).round()
-        });
-      if (packs.isEmpty) {
-        packs.add({
-          'name': 'Standard pack',
-          'units': 1,
-          'pricePaise': ((num.tryParse(mrp.text.trim()) ?? 0) * 100).round()
-        });
+        },
+        {
+          'name': packName2.text.trim(),
+          'units': int.tryParse(packUnits2.text) ?? 0,
+          'pricePaise': ((num.tryParse(packPrice2.text) ?? 0) * 100).round()
+        }
+      ];
+      if (packs.any((p) =>
+          p['name'] == '' ||
+          (p['units'] as int) <= 0 ||
+          (p['pricePaise'] as int) <= 0)) {
+        setState(() => error =
+            'Enter a name, pieces and a price for both package options.');
+        return;
       }
       body['packaging'] = packs;
       await Api.saveProduct(
@@ -931,17 +1639,16 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
                         ? ClipRRect(
                             borderRadius: BorderRadius.circular(18),
                             child: Image.network(imageUrl!,
-                                fit: BoxFit.cover,
-                                errorBuilder: (_, __, ___) => const Center(
-                                    child: Icon(Icons.broken_image, size: 50))))
-                        : const Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                                Icon(Icons.add_photo_alternate_outlined,
-                                    size: 42, color: blue),
-                                SizedBox(height: 8),
-                                Text('Choose product photo')
-                              ]))),
+                                fit: BoxFit.contain,
+                                errorBuilder: (_, __, ___) => ProductPhoto(
+                                        product: {
+                                          'sku': sku.text,
+                                          'name': name.text
+                                        },
+                                        fit: BoxFit.contain)))
+                        : ProductPhoto(
+                            product: {'sku': sku.text, 'name': name.text},
+                            fit: BoxFit.contain))),
             const SizedBox(height: 14),
             _input(name, 'Product name', required: true),
             const SizedBox(height: 10),
@@ -962,15 +1669,31 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
             const SizedBox(height: 10),
             _input(stock, 'Stock units', numeric: true, required: true),
             const SizedBox(height: 18),
-            const Text('Optional package size',
+            const Text('Package options',
                 style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
             const SizedBox(height: 10),
-            _input(packName, 'Package name (e.g. 200 g)'),
+            _input(packName, 'First option (e.g. 1 bag)', required: true),
             const SizedBox(height: 10),
             Row(children: [
-              Expanded(child: _input(packUnits, 'Units', numeric: true)),
+              Expanded(
+                  child: _input(packUnits, 'Pieces in bag',
+                      numeric: true, required: true)),
               const SizedBox(width: 10),
-              Expanded(child: _input(packPrice, 'Price (₹)', numeric: true))
+              Expanded(
+                  child: _input(packPrice, 'Bag price (₹)',
+                      numeric: true, required: true))
+            ]),
+            const SizedBox(height: 12),
+            _input(packName2, 'Second option (e.g. 1 packet)', required: true),
+            const SizedBox(height: 10),
+            Row(children: [
+              Expanded(
+                  child: _input(packUnits2, 'Pieces in packet',
+                      numeric: true, required: true)),
+              const SizedBox(width: 10),
+              Expanded(
+                  child: _input(packPrice2, 'Packet price (₹)',
+                      numeric: true, required: true))
             ]),
             if (error != null)
               Padding(
