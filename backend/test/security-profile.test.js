@@ -1,0 +1,47 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import jwt from 'jsonwebtoken';
+import { profileUpdateSchema, normalizePhone } from '../src/app.js';
+import { token } from '../src/auth.js';
+import { config } from '../src/config.js';
+
+test('profile phone edits normalize formatting and reject invalid values', () => {
+  const parsed = profileUpdateSchema.parse({ phone: ' +1 (415) 555-2671 ' });
+  assert.equal(parsed.phone, '+14155552671');
+  assert.equal(normalizePhone('020 7946-0958'), '02079460958');
+  assert.throws(() => profileUpdateSchema.parse({ phone: 'not a number' }));
+  assert.throws(() => profileUpdateSchema.parse({ phone: '1234567' }));
+});
+
+test('JWT includes current session version for revocation checks', () => {
+  const jwtToken = token({ _id: { toString: () => 'user-123' }, role: 'retailer', sessionVersion: 7 });
+  const payload = jwt.verify(jwtToken, config.jwtSecret);
+  assert.equal(payload.sub, 'user-123');
+  assert.equal(payload.sessionVersion, 7);
+});
+
+test('production config rejects absent and weak JWT secrets without revealing secret values', () => {
+  for (const secret of ['', 'short', 'dev-only-change-me']) {
+    const env = { ...process.env, NODE_ENV: 'production' };
+    delete env.JWT_SECRET;
+    if (secret) env.JWT_SECRET = secret;
+    assert.throws(
+      () => execFileSync(process.execPath, ['--input-type=module', '-e', "import('./src/config.js')"], { cwd: new URL('..', import.meta.url), env, encoding: 'utf8', stdio: 'pipe' }),
+      (error) => {
+        const output = `${error.stdout || ''}${error.stderr || ''}`;
+        assert.match(output, /JWT_SECRET must be configured/);
+        assert.equal(secret ? output.includes(secret) : false, false);
+        return true;
+      },
+    );
+  }
+});
+
+test('production config accepts a sufficiently long secret without logging it', () => {
+  const secret = 'a-strong-production-secret-with-more-than-32-characters';
+  const env = { ...process.env, NODE_ENV: 'production', JWT_SECRET: secret };
+  const output = execFileSync(process.execPath, ['--input-type=module', '-e', "import('./src/config.js')"], { cwd: new URL('..', import.meta.url), env, encoding: 'utf8' });
+  assert.equal(output, '');
+  assert.equal(output.includes(secret), false);
+});
