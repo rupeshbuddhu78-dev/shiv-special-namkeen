@@ -93,9 +93,20 @@ app.post('/api/uploads/image', auth, allow('admin', 'retailer'), (req, res) => {
       return res.json({ url: dataUrl, storage: 'database' });
     }
     cloudinary.config({ cloud_name: config.cloudinary.cloudName, api_key: config.cloudinary.apiKey, api_secret: config.cloudinary.apiSecret });
-    const stream = cloudinary.uploader.upload_stream({ resource_type: 'image' }, (uploadError, result) => {
-      if (uploadError) return res.status(502).json({ error: 'Image upload failed' });
-      res.json({ url: result.secure_url });
+    const dataUrl = `data:${req.file.mimetype};base64,${req.file.buffer.toString('base64')}`;
+    const stream = cloudinary.uploader.upload_stream({
+      resource_type: 'image',
+      folder: 'shiv-special-namkeen/products',
+    }, (uploadError, result) => {
+      if (uploadError || !result?.secure_url) {
+        console.error('Cloudinary upload failed; using database image fallback:', uploadError?.message || 'missing secure URL');
+        return res.json({ url: dataUrl, storage: 'database-fallback' });
+      }
+      res.json({ url: result.secure_url, storage: 'cloudinary' });
+    });
+    stream.on('error', (streamError) => {
+      console.error('Cloudinary upload stream failed; using database image fallback:', streamError.message);
+      if (!res.headersSent) res.json({ url: dataUrl, storage: 'database-fallback' });
     });
     stream.end(req.file.buffer);
   });

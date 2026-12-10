@@ -8,7 +8,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+  await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+  SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
+    statusBarColor: Colors.transparent,
+    statusBarIconBrightness: Brightness.light,
+    systemNavigationBarColor: Color(0xFFF4F6FF),
+    systemNavigationBarIconBrightness: Brightness.dark,
+  ));
   runApp(const ShivApp());
 }
 
@@ -135,7 +141,7 @@ class ShivApp extends StatelessWidget {
               border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(14),
                   borderSide: BorderSide.none))),
-      home: const SplashPage());
+      home: const LoginPage());
 }
 
 class SplashPage extends StatefulWidget {
@@ -181,25 +187,36 @@ class _SplashPageState extends State<SplashPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        backgroundColor: const Color(0xFF0647B7),
-        body: SizedBox.expand(
-          child: ClipRect(
-            child: TweenAnimationBuilder<double>(
-              tween: Tween(begin: 1.08, end: 1),
-              duration: const Duration(milliseconds: 900),
-              curve: Curves.easeOutCubic,
-              builder: (context, scale, child) => Transform.scale(
-                scale: scale,
-                child: child,
+        backgroundColor: const Color(0xFF0B46C1),
+        body: Stack(children: [
+          Positioned(top: -120, right: -80, child: _splashOrb(290)),
+          Positioned(bottom: -150, left: -100, child: _splashOrb(330)),
+          Center(
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              Container(
+                width: 104,
+                height: 104,
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(30),
+                  boxShadow: const [BoxShadow(color: Color(0x44213C96), blurRadius: 26, offset: Offset(0, 12))],
+                ),
+                child: const Icon(Icons.local_dining_rounded, color: Color(0xFF0B46C1), size: 54),
               ),
-              child: Image.asset(
-                'assets/images/welcome-screen.png',
-                key: const ValueKey('welcome-splash-art'),
-                fit: BoxFit.cover,
-              ),
-            ),
+              const SizedBox(height: 24),
+              const Text('SHIV SPECIAL', style: TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w900, letterSpacing: 1.6)),
+              const Text('NAMKEEN', style: TextStyle(color: gold, fontSize: 16, fontWeight: FontWeight.w800, letterSpacing: 3)),
+              const SizedBox(height: 34),
+              const SizedBox(width: 28, height: 28, child: CircularProgressIndicator(strokeWidth: 2.5, color: Colors.white)),
+            ]),
           ),
-        ),
+        ]),
+      );
+
+  Widget _splashOrb(double size) => Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(shape: BoxShape.circle, color: Colors.white.withOpacity(.07)),
       );
 }
 
@@ -304,7 +321,7 @@ class _LoginPageState extends State<LoginPage> {
                     Text('Your business, all in one place',
                         textAlign: TextAlign.center,
                         style: TextStyle(
-                            color: Colors.white.withValues(alpha: .78),
+                            color: Colors.white.withOpacity(.78),
                             fontSize: 15)),
                     const SizedBox(height: 30),
                     Container(
@@ -382,7 +399,7 @@ class _LoginPageState extends State<LoginPage> {
                     Text('Secure access for Shiv Special Namkeen',
                         textAlign: TextAlign.center,
                         style: TextStyle(
-                            color: Colors.white.withValues(alpha: .74),
+                            color: Colors.white.withOpacity(.74),
                             fontSize: 12)),
                   ],
                 )),
@@ -393,7 +410,7 @@ class _LoginPageState extends State<LoginPage> {
       width: size,
       height: size,
       decoration: BoxDecoration(
-          shape: BoxShape.circle, color: Colors.white.withValues(alpha: .045)));
+          shape: BoxShape.circle, color: Colors.white.withOpacity(.045)));
 }
 
 class DashboardPage extends StatefulWidget {
@@ -437,7 +454,8 @@ class _DashboardPageState extends State<DashboardPage> {
           admin: admin,
           onProducts: () => setState(() => tab = 1),
           onOrders: () => setState(() => tab = delivery ? 1 : 2),
-          onFinance: () => setState(() => tab = 3)),
+          onFinance: () => setState(() => tab = 3),
+          onLogout: logout),
       if (admin)
         const ProductListPage()
       else if (delivery)
@@ -449,26 +467,18 @@ class _DashboardPageState extends State<DashboardPage> {
       ProfilePage(user: user, onSaved: (v) => setState(() => user = v))
     ];
     return Scaffold(
-      appBar: AppBar(
-          backgroundColor: navy,
-          foregroundColor: Colors.white,
-          title: Row(children: [
-            ClipRRect(
-                borderRadius: BorderRadius.circular(8),
-                child: Image.asset(
-                    'assets/images/shiv-special-namkeen-logo.png',
-                    width: 32,
-                    height: 32,
-                    fit: BoxFit.cover)),
-            const SizedBox(width: 10),
-            Text(destinations[tab])
-          ]),
-          actions: [
-            IconButton(
-                tooltip: 'Sign out',
-                onPressed: busy ? null : logout,
-                icon: const Icon(Icons.logout_rounded))
-          ]),
+      appBar: tab == 0
+          ? null
+          : AppBar(
+              backgroundColor: navy,
+              foregroundColor: Colors.white,
+              title: Text(destinations[tab]),
+              actions: [
+                IconButton(
+                    tooltip: 'Sign out',
+                    onPressed: busy ? null : logout,
+                    icon: const Icon(Icons.logout_rounded))
+              ]),
       body: IndexedStack(index: tab, children: views),
       bottomNavigationBar: NavigationBar(
           selectedIndex: tab,
@@ -500,16 +510,10 @@ class _DashboardPageState extends State<DashboardPage> {
 }
 
 class DashboardHome extends StatefulWidget {
-  const DashboardHome(
-      {super.key,
-      required this.user,
-      required this.admin,
-      required this.onProducts,
-      required this.onOrders,
-      required this.onFinance});
+  const DashboardHome({super.key, required this.user, required this.admin, required this.onProducts, required this.onOrders, required this.onFinance, required this.onLogout});
   final Map<String, dynamic> user;
   final bool admin;
-  final VoidCallback onProducts, onOrders, onFinance;
+  final VoidCallback onProducts, onOrders, onFinance, onLogout;
   @override
   State<DashboardHome> createState() => _DashboardHomeState();
 }
@@ -519,267 +523,187 @@ class _DashboardHomeState extends State<DashboardHome> {
   late Future<List<dynamic>> orders = Api.orders();
 
   Future<void> refresh() async {
-    setState(() {
-      products = Api.products();
-      orders = Api.orders();
-    });
+    setState(() { products = Api.products(); orders = Api.orders(); });
     await Future.wait([products, orders]);
   }
 
   @override
   Widget build(BuildContext context) {
     final name = (widget.user['name'] ?? 'there').toString().split(' ').first;
-    final role = (widget.user['role'] ?? '').toString().toUpperCase();
+    if (!widget.admin) return _roleHome(name);
     return RefreshIndicator(
+      color: blue,
       onRefresh: refresh,
-      child: ListView(padding: const EdgeInsets.all(16), children: [
-        Container(
-          padding: const EdgeInsets.all(20),
-          decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                  colors: [Color(0xFF082D65), Color(0xFF1769AA)]),
-              borderRadius: BorderRadius.circular(24),
-              boxShadow: const [
-                BoxShadow(
-                    color: Color(0x22233C65),
-                    blurRadius: 18,
-                    offset: Offset(0, 8))
-              ]),
-          child:
-              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text('Namaste, $name',
-                style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 24,
-                    fontWeight: FontWeight.w800)),
-            const SizedBox(height: 6),
-            Text(widget.admin
-                ? 'Your business, orders and products at a glance.'
-                : widget.user['role'] == 'delivery'
-                    ? 'Your delivery schedule is ready.'
-                    : 'Fresh stock for your shop, ready to order.'),
-            const SizedBox(height: 14),
-            Row(children: [
-              const Icon(Icons.verified_user_outlined, color: gold),
-              const SizedBox(width: 8),
-              Expanded(
-                  child: Text('SHIV SPECIAL NAMKEEN  •  $role',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                          color: Colors.white, fontWeight: FontWeight.w700)))
-            ])
-          ]),
-        ),
-        const SizedBox(height: 20),
-        if (widget.admin) ...[
-          FutureBuilder<List<dynamic>>(
-              future: products,
-              builder: (context, snapshot) {
-                final list = snapshot.data ?? [];
-                final stock = list.fold<int>(
-                    0,
-                    (sum, p) =>
-                        sum +
-                        ((p is Map
-                                ? int.tryParse('${p['stockUnits']}')
-                                : null) ??
-                            0));
-                return Row(children: [
-                  Expanded(
-                      child: _metric('Products', '${list.length}',
-                          Icons.inventory_2_outlined, const Color(0xFFEAF2FF))),
-                  const SizedBox(width: 10),
-                  Expanded(
-                      child: FutureBuilder<List<dynamic>>(
-                          future: orders,
-                          builder: (context, o) => _metric(
-                              'Orders',
-                              '${o.data?.length ?? 0}',
-                              Icons.shopping_bag_outlined,
-                              const Color(0xFFE8F8F1)))),
-                  const SizedBox(width: 10),
-                  Expanded(
-                      child: _metric('Stock pieces', '$stock',
-                          Icons.warehouse_outlined, const Color(0xFFFFF5DE)))
-                ]);
-              }),
-          const SizedBox(height: 22),
-          Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-            const Text('Your products',
-                style: TextStyle(
-                    fontSize: 20, fontWeight: FontWeight.w800, color: navy)),
-            TextButton(
-                onPressed: widget.onProducts, child: const Text('Manage all'))
-          ]),
-          FutureBuilder<List<dynamic>>(
-              future: products,
-              builder: (context, snapshot) {
-                if (snapshot.hasError)
-                  return const Text(
-                      'Products are unavailable. Pull to refresh.');
-                final list = snapshot.data ?? [];
-                if (list.isEmpty)
-                  return _homeEmpty(
-                      'Add your first namkeen product.', widget.onProducts);
-                return SizedBox(
-                  height: 198,
-                  child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    itemCount: list.length.clamp(0, 6),
-                    separatorBuilder: (_, __) => const SizedBox(width: 12),
-                    itemBuilder: (_, i) => _homeProduct(list[i]),
-                  ),
-                );
-              }),
+      child: ListView(padding: EdgeInsets.zero, children: [
+        _adminHeader(),
+        Padding(padding: const EdgeInsets.fromLTRB(20, 18, 20, 26), child: Column(children: [
+          _hero(name),
           const SizedBox(height: 18),
-          _homeAction('New orders', 'Review requests and confirm orders',
-              Icons.receipt_long_outlined, widget.onOrders),
+          _metrics(),
+          const SizedBox(height: 24),
+          _sectionTitle('Your Products', 'Manage all', widget.onProducts),
           const SizedBox(height: 10),
-          _homeAction('Finance', 'Delivered sales and cancelled orders',
-              Icons.account_balance_wallet_outlined, widget.onFinance),
+          _productsPreview(),
+          const SizedBox(height: 24),
+          _sectionTitle('Quick Access', null, null),
           const SizedBox(height: 10),
-          FutureBuilder<List<dynamic>>(
-              future: orders,
-              builder: (context, snapshot) {
-                final list = snapshot.data ?? [];
-                if (list.isEmpty) return const SizedBox.shrink();
-                return Column(children: [
-                  for (final order in list.take(3))
-                    Card(
-                      child: ListTile(
-                        leading: const CircleAvatar(
-                            backgroundColor: Color(0xFFEAF2FF),
-                            child: Icon(Icons.receipt_long, color: navy)),
-                        title: Text(
-                            '${order['orderNo'] ?? 'Order'} • ${order['retailer'] is Map ? order['retailer']['name'] ?? 'Retailer' : 'Retailer'}'),
-                        subtitle: Text(
-                            '${order['status'] ?? 'pending'}  •  ${_money(order['totalPaise'])}'),
-                        trailing: const Icon(Icons.chevron_right),
-                        onTap: widget.onOrders,
-                      ),
-                    )
-                ]);
-              })
-        ] else ...[
-          _homeAction(
-              widget.user['role'] == 'delivery'
-                  ? 'My deliveries'
-                  : 'Browse namkeen',
-              widget.user['role'] == 'delivery'
-                  ? 'Open assigned orders and update delivery status'
-                  : 'Choose bag or packet and place your shop order',
-              widget.user['role'] == 'delivery'
-                  ? Icons.local_shipping_outlined
-                  : Icons.storefront_outlined,
-              widget.onProducts),
-          const SizedBox(height: 12),
-          _homeAction('My orders', 'See confirmation and delivery progress',
-              Icons.receipt_long_outlined, widget.onOrders),
-          const SizedBox(height: 20),
-          if (widget.user['role'] != 'delivery')
-            const Text('Fresh namkeen for your counter',
-                style: TextStyle(
-                    fontSize: 20, fontWeight: FontWeight.w800, color: navy)),
-          if (widget.user['role'] != 'delivery') const SizedBox(height: 10),
-          if (widget.user['role'] != 'delivery')
-            FutureBuilder<List<dynamic>>(
-                future: products,
-                builder: (context, snapshot) {
-                  final list = snapshot.data ?? [];
-                  if (snapshot.hasError) {
-                    return const Text(
-                        'Products will appear here when available.');
-                  }
-                  if (snapshot.connectionState == ConnectionState.done &&
-                      list.isEmpty) {
-                    return const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 18),
-                      child: Text(
-                          'No products yet. The admin will add them soon.'),
-                    );
-                  }
-                  return SizedBox(
-                    height: 198,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      itemCount: list.length.clamp(0, 6),
-                      separatorBuilder: (_, __) => const SizedBox(width: 12),
-                      itemBuilder: (_, i) => _homeProduct(list[i]),
-                    ),
-                  );
-                })
-        ]
+          _quickAccess(),
+          const SizedBox(height: 22),
+          _growthBanner(),
+          const SizedBox(height: 8),
+        ])),
       ]),
     );
   }
 
-  Widget _metric(String label, String value, IconData icon, Color background) =>
-      Container(
-        padding: const EdgeInsets.all(12),
+  Widget _adminHeader() => Container(
+    padding: const EdgeInsets.fromLTRB(18, 12, 18, 18),
+    decoration: const BoxDecoration(
+      gradient: LinearGradient(colors: [Color(0xFF0A3DA8), Color(0xFF175BE0)], begin: Alignment.topLeft, end: Alignment.bottomRight),
+      borderRadius: BorderRadius.vertical(bottom: Radius.circular(30)),
+    ),
+    child: SafeArea(bottom: false, child: Row(children: [
+      _headerIcon(Icons.menu_rounded),
+      const SizedBox(width: 10),
+      Container(width: 42, height: 42, decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12)), child: const Icon(Icons.local_dining_rounded, color: blue, size: 27)),
+      const SizedBox(width: 12),
+      const Expanded(child: Text('Home', style: TextStyle(color: Colors.white, fontSize: 27, fontWeight: FontWeight.w900))),
+      _headerIcon(Icons.notifications_none_rounded, badge: '3'),
+      const SizedBox(width: 4),
+      _headerIcon(Icons.logout_rounded, onPressed: widget.onLogout),
+    ]),),
+  );
+
+  Widget _headerIcon(IconData icon, {String? badge, VoidCallback? onPressed}) => Stack(clipBehavior: Clip.none, children: [
+    IconButton(onPressed: onPressed ?? () {}, icon: Icon(icon, color: Colors.white, size: 28), padding: EdgeInsets.zero, constraints: const BoxConstraints(minWidth: 38, minHeight: 38)),
+    if (badge != null) Positioned(right: -1, top: -4, child: Container(width: 19, height: 19, alignment: Alignment.center, decoration: const BoxDecoration(color: Color(0xFFE83D45), shape: BoxShape.circle), child: Text(badge, style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)))),
+  ]);
+
+  Widget _hero(String name) => Container(
+        height: 184,
+        padding: const EdgeInsets.fromLTRB(22, 20, 14, 14),
         decoration: BoxDecoration(
-            color: background, borderRadius: BorderRadius.circular(18)),
+          gradient: const LinearGradient(colors: [Color(0xFF102B82), Color(0xFF0A68E8)], begin: Alignment.topLeft, end: Alignment.bottomRight),
+          borderRadius: BorderRadius.circular(25),
+          boxShadow: const [BoxShadow(color: Color(0x24113270), blurRadius: 14, offset: Offset(0, 7))],
+        ),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Icon(icon, color: navy, size: 21),
-          const SizedBox(height: 10),
-          Text(value,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                  fontSize: 18, fontWeight: FontWeight.w800, color: navy)),
-          Text(label,
-              maxLines: 1,
-              style: const TextStyle(fontSize: 11, color: Colors.black54))
+          Expanded(child: Row(children: [
+            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.center, children: [
+              Text('Namaste, $name', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 25, fontWeight: FontWeight.w900)),
+              const SizedBox(height: 6),
+              const Text('Your business, orders\nand products at a glance.', maxLines: 2, style: TextStyle(color: Color(0xD9FFFFFF), fontSize: 14, height: 1.25)),
+            ])),
+            const SizedBox(width: 8),
+            SizedBox(width: 132, child: _heroArtwork()),
+          ])),
+          const SizedBox(height: 9),
+          Row(children: [const Icon(Icons.verified_user_outlined, color: gold, size: 21), const SizedBox(width: 8), const Flexible(child: Text('SHIV SPECIAL NAMKEEN  •  ADMIN', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w800))), const SizedBox(width: 16), const Icon(Icons.circle, size: 8, color: Colors.white), SizedBox(width: 10), Icon(Icons.circle_outlined, size: 13, color: Color(0xBBFFFFFF)), SizedBox(width: 10), Icon(Icons.circle_outlined, size: 13, color: Color(0xBBFFFFFF))]),
         ]),
       );
 
-  Widget _homeProduct(dynamic data) {
-    final p = data is Map ? data : <String, dynamic>{};
-    return SizedBox(
-        width: 156,
-        child: Card(
-          clipBehavior: Clip.antiAlias,
-          child:
-              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Expanded(child: ProductPhoto(product: p, fit: BoxFit.contain)),
-            Padding(
-                padding: const EdgeInsets.fromLTRB(10, 2, 10, 10),
-                child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('${p['name'] ?? 'Namkeen'}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontWeight: FontWeight.w700)),
-                      Text(_startingPrice(p),
-                          style: const TextStyle(
-                              color: navy, fontWeight: FontWeight.w800))
-                    ]))
-          ]),
-        ));
-  }
+  Widget _heroArtwork() => Stack(alignment: Alignment.center, children: [
+        Container(width: 116, height: 116, decoration: BoxDecoration(shape: BoxShape.circle, color: Colors.white.withOpacity(.10))),
+        Positioned(top: 8, right: 13, child: Container(width: 18, height: 18, decoration: const BoxDecoration(color: gold, shape: BoxShape.circle))),
+        Positioned(top: 20, left: 14, child: Container(width: 10, height: 10, decoration: const BoxDecoration(color: Color(0xFF9BE7FF), shape: BoxShape.circle))),
+        Container(width: 82, height: 52, decoration: BoxDecoration(color: const Color(0xFFB86E38), borderRadius: BorderRadius.circular(42), border: Border.all(color: const Color(0xFFFFD28E), width: 4)), child: const Icon(Icons.fastfood_rounded, color: gold, size: 42)),
+        Positioned(bottom: 8, child: Row(children: [for (int i = 0; i < 4; i++) Padding(padding: const EdgeInsets.symmetric(horizontal: 3), child: Container(width: 10, height: 10, decoration: const BoxDecoration(color: Color(0xFFFFB62D), shape: BoxShape.circle)))])),
+      ]);
 
-  Widget _homeAction(
-          String title, String detail, IconData icon, VoidCallback action) =>
-      Card(
-        child: ListTile(
-            onTap: action,
-            contentPadding:
-                const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            leading: CircleAvatar(
-                backgroundColor: const Color(0xFFEAF2FF),
-                child: Icon(icon, color: navy)),
-            title: Text(title,
-                style: const TextStyle(fontWeight: FontWeight.w800)),
-            subtitle: Text(detail),
-            trailing: const Icon(Icons.chevron_right)),
+  Widget _metrics() => FutureBuilder<List<dynamic>>(
+    future: products,
+    builder: (context, productSnapshot) {
+      final list = productSnapshot.data ?? [];
+      final stock = list.fold<int>(0, (sum, p) => sum + ((p is Map ? int.tryParse('${p['stockUnits']}') : null) ?? 0));
+      return FutureBuilder<List<dynamic>>(future: orders, builder: (context, orderSnapshot) => Row(children: [
+        Expanded(child: _metric('Products', '${list.length}', Icons.inventory_2_rounded, const Color(0xFFE7F0FF))),
+        const SizedBox(width: 10),
+        Expanded(child: _metric('Orders', '${orderSnapshot.data?.length ?? 0}', Icons.shopping_bag_rounded, const Color(0xFFDFF8E9))),
+        const SizedBox(width: 10),
+        Expanded(child: _metric('Stock Pieces', '$stock', Icons.warehouse_rounded, const Color(0xFFFFEFD6))),
+      ]));
+    });
+
+  Widget _metric(String label, String value, IconData icon, Color background) => Container(padding: const EdgeInsets.fromLTRB(12, 15, 8, 13), decoration: BoxDecoration(color: background, borderRadius: BorderRadius.circular(20), border: Border.all(color: Colors.white, width: 1.2)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Icon(icon, color: blue, size: 29), const SizedBox(height: 8), Text(value, style: const TextStyle(color: navy, fontSize: 25, fontWeight: FontWeight.w900)), Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: navy, fontSize: 11, fontWeight: FontWeight.w700)), const SizedBox(height: 7), const Row(children: [Text('View', style: TextStyle(color: blue, fontWeight: FontWeight.w800)), SizedBox(width: 5), Icon(Icons.arrow_forward_rounded, color: blue, size: 17)])]));
+
+  Widget _sectionTitle(String title, String? action, VoidCallback? onTap) => Row(children: [Container(width: 8, height: 35, decoration: BoxDecoration(color: blue, borderRadius: BorderRadius.circular(8))), const SizedBox(width: 10), Expanded(child: Text(title, style: const TextStyle(color: navy, fontSize: 23, fontWeight: FontWeight.w900))), if (action != null) TextButton.icon(onPressed: onTap, icon: const Icon(Icons.arrow_forward_rounded, size: 18), label: Text(action), style: TextButton.styleFrom(foregroundColor: blue, textStyle: const TextStyle(fontWeight: FontWeight.w800))) ]);
+
+  Widget _productsPreview() => FutureBuilder<List<dynamic>>(
+        future: products,
+        builder: (context, snapshot) {
+          final list = snapshot.data ?? [];
+          if (list.isEmpty) {
+            return Container(
+              constraints: const BoxConstraints(minHeight: 126),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+              decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(24), border: Border.all(color: const Color(0xFFD6E3F5)), boxShadow: const [BoxShadow(color: Color(0x120A3D90), blurRadius: 10, offset: Offset(0, 5))]),
+              child: Row(children: [
+                Container(width: 74, height: 74, decoration: BoxDecoration(color: const Color(0xFFE8F1FF), shape: BoxShape.circle), child: const Icon(Icons.add_rounded, color: blue, size: 45)),
+                const SizedBox(width: 12),
+                const Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.center, children: [
+                  Text('Add your first namkeen product', maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(color: navy, fontSize: 16, fontWeight: FontWeight.w900, height: 1.12)),
+                  SizedBox(height: 5),
+                  Text('Grow your business', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: Colors.black54, fontSize: 12)),
+                ])),
+                const SizedBox(width: 8),
+                FilledButton(onPressed: widget.onProducts, style: ButtonStyle(backgroundColor: MaterialStatePropertyAll(blue), padding: MaterialStatePropertyAll(EdgeInsets.symmetric(horizontal: 12, vertical: 13)), shape: MaterialStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(24))))), child: const Text('Add', style: TextStyle(fontWeight: FontWeight.w800))),
+              ]),
+            );
+          }
+          return SizedBox(height: 170, child: ListView.separated(scrollDirection: Axis.horizontal, itemCount: list.length.clamp(0, 6), separatorBuilder: (_, __) => const SizedBox(width: 12), itemBuilder: (_, i) => _homeProduct(list[i])));
+        },
       );
 
-  Widget _homeEmpty(String text, VoidCallback action) => Card(
-      child: ListTile(
-          leading: const Icon(Icons.inventory_2_outlined, color: navy),
-          title: Text(text),
-          trailing: TextButton(onPressed: action, child: const Text('Add'))));
+  Widget _homeProduct(dynamic data) { final p = data is Map ? data : <String, dynamic>{}; return SizedBox(width: 156, child: Card(clipBehavior: Clip.antiAlias, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Expanded(child: ProductPhoto(product: p, fit: BoxFit.contain)), Padding(padding: const EdgeInsets.fromLTRB(10, 2, 10, 10), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('${p['name'] ?? 'Namkeen'}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700)), Text(_startingPrice(p), style: const TextStyle(color: navy, fontWeight: FontWeight.w800))]))]))); }
+
+  Widget _quickAccess() => Row(children: [Expanded(child: _quick('New Orders', 'Review & Confirm', Icons.receipt_long_rounded, const Color(0xFFE5EEFF), widget.onOrders)), const SizedBox(width: 8), Expanded(child: _quick('Finance', 'Check Earnings', Icons.bar_chart_rounded, const Color(0xFFDFF8E9), widget.onFinance)), const SizedBox(width: 8), Expanded(child: _quick('Reports', 'View Reports', Icons.folder_copy_rounded, const Color(0xFFF0E1FF), () {})), const SizedBox(width: 8), Expanded(child: _quick('Settings', 'Manage App', Icons.settings_rounded, const Color(0xFFFFE8D9), () {}))]);
+
+  Widget _quick(String title, String subtitle, IconData icon, Color color, VoidCallback onTap) => InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(18),
+        child: Container(
+          height: 152,
+          padding: const EdgeInsets.fromLTRB(5, 12, 5, 10),
+          decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(18), border: Border.all(color: Colors.white, width: 1.2)),
+          child: Column(mainAxisAlignment: MainAxisAlignment.start, children: [
+            Icon(icon, color: blue, size: 29),
+            const SizedBox(height: 7),
+            Text(title, textAlign: TextAlign.center, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: navy, fontSize: 11.5, height: 1.15, fontWeight: FontWeight.w900)),
+            const SizedBox(height: 5),
+            Text(subtitle, textAlign: TextAlign.center, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.black54, fontSize: 9.5, height: 1.15)),
+          ]),
+        ),
+      );
+
+  Widget _growthBanner() => Container(
+        constraints: const BoxConstraints(minHeight: 104),
+        padding: const EdgeInsets.fromLTRB(16, 13, 14, 13),
+        decoration: BoxDecoration(gradient: const LinearGradient(colors: [Color(0xFF10358D), Color(0xFF0D63DE)]), borderRadius: BorderRadius.circular(24)),
+        child: Row(children: [
+          Container(width: 62, height: 62, decoration: BoxDecoration(color: Colors.white.withOpacity(.12), shape: BoxShape.circle), child: const Icon(Icons.trending_up_rounded, color: gold, size: 39)),
+          const SizedBox(width: 12),
+          const Expanded(child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('Grow Your Business', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w900)),
+            SizedBox(height: 4),
+            Text('Sell more with Shiv Special Namkeen', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: Colors.white70, fontSize: 11)),
+            SizedBox(height: 9),
+            Text('Start Selling  →', style: TextStyle(color: navy, fontSize: 12, fontWeight: FontWeight.w900, backgroundColor: gold)),
+          ])),
+        ]),
+      );
+
+  Widget _roleHome(String name) => RefreshIndicator(
+        onRefresh: refresh,
+        child: ListView(padding: const EdgeInsets.all(20), children: [
+          Text('Namaste, $name', style: const TextStyle(color: navy, fontSize: 26, fontWeight: FontWeight.w900)),
+          const SizedBox(height: 8),
+          _homeAction('Browse namkeen', 'Choose bag or packet and place your shop order', Icons.storefront_outlined, widget.onProducts),
+          const SizedBox(height: 12),
+          _homeAction('My orders', 'See confirmation and delivery progress', Icons.receipt_long_outlined, widget.onOrders),
+        ]),
+      );
+
+  Widget _homeAction(String title, String detail, IconData icon, VoidCallback action) => Card(child: ListTile(onTap: action, contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8), leading: CircleAvatar(backgroundColor: const Color(0xFFEAF2FF), child: Icon(icon, color: navy)), title: Text(title, style: const TextStyle(fontWeight: FontWeight.w800)), subtitle: Text(detail), trailing: const Icon(Icons.chevron_right)));
 }
 
 String _money(dynamic paise) =>
@@ -1840,7 +1764,8 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
       final uploadedUrl = await Api.upload(file);
       if (mounted) setState(() => imageUrl = uploadedUrl);
     } catch (e) {
-      if (mounted) setState(() => error = e.toString());
+      // Keep the chosen image visible, but do not let the editor silently save without it.
+      if (mounted) setState(() => error = 'Image upload failed. Please try the image again before saving.');
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -1853,6 +1778,10 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
       error = null;
     });
     try {
+      if (previewBytes != null && (imageUrl == null || imageUrl!.isEmpty)) {
+        setState(() => error = 'Please wait for the image upload to finish, then save again.');
+        return;
+      }
       final body = <String, dynamic>{
         'name': name.text.trim(),
         'sku': sku.text.trim(),
