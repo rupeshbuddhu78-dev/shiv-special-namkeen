@@ -144,7 +144,7 @@ class _SplashPageState extends State<SplashPage> {
   }
 
   Future<void> _continue() async {
-    await Future<void>.delayed(const Duration(milliseconds: 900));
+    final splashTimer = Stopwatch()..start();
     final prefs = await SharedPreferences.getInstance();
     final savedToken = prefs.getString('auth_token');
     final savedUser = prefs.getString('auth_user');
@@ -161,6 +161,10 @@ class _SplashPageState extends State<SplashPage> {
         await prefs.remove('auth_token');
         await prefs.remove('auth_user');
       }
+    }
+    final remainingSplashMs = 650 - splashTimer.elapsedMilliseconds;
+    if (remainingSplashMs > 0) {
+      await Future<void>.delayed(Duration(milliseconds: remainingSplashMs));
     }
     if (!mounted) return;
     Navigator.of(context)
@@ -181,46 +185,55 @@ class _SplashPageState extends State<SplashPage> {
             Positioned(left: -90, bottom: -110, child: _splashOrb(280)),
             SafeArea(
               child: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 220,
-                      height: 220,
-                      padding: const EdgeInsets.all(7),
-                      decoration: BoxDecoration(
-                          color: Colors.white,
-                          borderRadius: BorderRadius.circular(36),
-                          boxShadow: const [
-                            BoxShadow(
-                                color: Colors.black38,
-                                blurRadius: 32,
-                                offset: Offset(0, 16))
-                          ]),
-                      child: ClipRRect(
-                          borderRadius: BorderRadius.circular(30),
-                          child: Image.asset(
-                              'assets/images/shiv-special-namkeen-logo.png',
-                              fit: BoxFit.cover)),
-                    ),
-                    const SizedBox(height: 28),
-                    const Text('Shiv Special Namkeen',
-                        style: TextStyle(
+                child: TweenAnimationBuilder<double>(
+                  tween: Tween(begin: 0.82, end: 1),
+                  duration: const Duration(milliseconds: 650),
+                  curve: Curves.easeOutBack,
+                  builder: (context, scale, child) => Opacity(
+                    opacity: ((scale - 0.82) / 0.18).clamp(0.0, 1.0),
+                    child: Transform.scale(scale: scale, child: child),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 220,
+                        height: 220,
+                        padding: const EdgeInsets.all(7),
+                        decoration: BoxDecoration(
                             color: Colors.white,
-                            fontSize: 25,
-                            fontWeight: FontWeight.w800)),
-                    const SizedBox(height: 7),
-                    Text('Smart Business. Smart App.',
-                        style: TextStyle(
-                            color: Colors.white.withValues(alpha: .82),
-                            fontSize: 15)),
-                    const SizedBox(height: 34),
-                    const SizedBox(
-                        width: 24,
-                        height: 24,
-                        child: CircularProgressIndicator(
-                            strokeWidth: 2.5, color: gold))
-                  ],
+                            borderRadius: BorderRadius.circular(36),
+                            boxShadow: const [
+                              BoxShadow(
+                                  color: Colors.black38,
+                                  blurRadius: 32,
+                                  offset: Offset(0, 16))
+                            ]),
+                        child: ClipRRect(
+                            borderRadius: BorderRadius.circular(30),
+                            child: Image.asset(
+                                'assets/images/shiv-special-namkeen-logo.png',
+                                fit: BoxFit.cover)),
+                      ),
+                      const SizedBox(height: 28),
+                      const Text('Shiv Special Namkeen',
+                          style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 25,
+                              fontWeight: FontWeight.w800)),
+                      const SizedBox(height: 7),
+                      Text('Smart Business. Smart App.',
+                          style: TextStyle(
+                              color: Colors.white.withValues(alpha: .82),
+                              fontSize: 15)),
+                      const SizedBox(height: 34),
+                      const SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: CircularProgressIndicator(
+                              strokeWidth: 2.5, color: gold))
+                    ],
+                  ),
                 ),
               ),
             )
