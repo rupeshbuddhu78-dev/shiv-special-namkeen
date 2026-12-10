@@ -18,7 +18,7 @@ app.use(express.json({ limit: '8mb' }));
 app.use(rateLimit({ windowMs: 60_000, limit: 120 }));
 
 app.get('/', (_, res) => res.json({ ok: true, name: 'Shiv Special Namkeen API', message: 'API is running', health: '/health', version: '1.1.0' }));
-app.get('/health', (_, res) => res.json({ ok: true, name: 'Shiv Special Namkeen API' }));
+app.get('/health', (_, res) => res.json({ ok: true, name: 'Shiv Special Namkeen API', imageStorage: config.cloudinary.cloudName && config.cloudinary.apiKey && config.cloudinary.apiSecret ? 'cloudinary' : 'database-fallback' }));
 
 const profile = (user) => ({
   id: user._id.toString(),

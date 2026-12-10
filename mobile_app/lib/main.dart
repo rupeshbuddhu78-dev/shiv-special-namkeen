@@ -1764,8 +1764,13 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
       final uploadedUrl = await Api.upload(file);
       if (mounted) setState(() => imageUrl = uploadedUrl);
     } catch (e) {
-      // Keep the chosen image visible, but do not let the editor silently save without it.
-      if (mounted) setState(() => error = 'Image upload failed. Please try the image again before saving.');
+      // Keep the image usable even when the deployed server has not received Cloudinary credentials yet.
+      if (mounted && previewBytes != null) {
+        setState(() {
+          imageUrl = 'data:image/jpeg;base64,${base64Encode(previewBytes!)}';
+          error = 'Cloud upload unavailable; the image will be saved with this product.';
+        });
+      }
     } finally {
       if (mounted) setState(() => busy = false);
     }
