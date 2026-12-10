@@ -116,6 +116,7 @@ const productSchema = z.object({
   mrpPaise: z.number().int().nonnegative(),
   wholesalePricePaise: z.number().int().nonnegative().optional(),
   stockUnits: z.number().int().nonnegative().default(0),
+  inStock: z.boolean().default(true),
   packaging: z.array(packageSchema).min(1),
 });
 
@@ -143,7 +144,7 @@ app.patch('/api/products/:id', auth, allow('admin'), async (req, res) => {
   }
 });
 app.delete('/api/products/:id', auth, allow('admin'), async (req, res) => {
-  const product = await Product.findOneAndUpdate({ _id: req.params.id, active: true }, { $set: { active: false } }, { new: true });
+  const product = await Product.findByIdAndDelete(req.params.id);
   if (!product) return res.status(404).json({ error: 'Product not found' });
   res.json({ ok: true, product });
 });
@@ -179,6 +180,7 @@ app.post('/api/orders', auth, allow('retailer'), async (req, res) => {
     let totalPaise = 0;
     for (const requestItem of body.items) {
       const product = products.find((candidate) => candidate._id.toString() === requestItem.productId);
+      if (product?.inStock === false) return res.status(409).json({ error: `${product.name} is currently marked out of stock.` });
       const pack = product?.packaging.find((candidate) => candidate.name === requestItem.packaging && candidate.enabled !== false);
       if (!product || !pack) return res.status(400).json({ error: 'Invalid product or package option' });
       const units = pack.units * requestItem.quantity;
@@ -189,7 +191,7 @@ app.post('/api/orders', auth, allow('retailer'), async (req, res) => {
 
     for (const [productId, units] of stockDemand) {
       const product = products.find((candidate) => candidate._id.toString() === productId);
-      const result = await Product.updateOne({ _id: productId, active: true, stockUnits: { $gte: units } }, { $inc: { stockUnits: -units } });
+      const result = await Product.updateOne({ _id: productId, active: true, inStock: { $ne: false }, stockUnits: { $gte: units } }, { $inc: { stockUnits: -units } });
       if (result.modifiedCount !== 1) throw Object.assign(new Error(`Not enough stock for ${product.name}. Refresh the catalog and try again.`), { statusCode: 409 });
       decremented.push({ productId, units });
     }

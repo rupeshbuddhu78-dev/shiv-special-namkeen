@@ -1,11 +1,16 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
-void main() => runApp(const ShivApp());
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+  runApp(const ShivApp());
+}
 
 const navy = Color(0xFF092F66);
 const blue = Color(0xFF1769AA);
@@ -97,6 +102,9 @@ class Api {
               headers: headers, body: jsonEncode(body))));
   static Future<void> deleteProduct(String id) async => _decode(
       await http.delete(Uri.parse('$apiRoot/products/$id'), headers: headers));
+  static Future<void> setProductStock(String id, bool inStock) async =>
+      _decode(await http.patch(Uri.parse('$apiRoot/products/$id'),
+          headers: headers, body: jsonEncode({'inStock': inStock})));
   static Future<String> upload(XFile file) async {
     final request =
         http.MultipartRequest('POST', Uri.parse('$apiRoot/uploads/image'));
@@ -162,7 +170,7 @@ class _SplashPageState extends State<SplashPage> {
         await prefs.remove('auth_user');
       }
     }
-    final remainingSplashMs = 650 - splashTimer.elapsedMilliseconds;
+    final remainingSplashMs = 1400 - splashTimer.elapsedMilliseconds;
     if (remainingSplashMs > 0) {
       await Future<void>.delayed(Duration(milliseconds: remainingSplashMs));
     }
@@ -173,79 +181,26 @@ class _SplashPageState extends State<SplashPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        body: Container(
-          width: double.infinity,
-          decoration: const BoxDecoration(
-              gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [Color(0xFF061B46), Color(0xFF0C3D83), blue])),
-          child: Stack(children: [
-            Positioned(right: -70, top: -100, child: _splashOrb(250)),
-            Positioned(left: -90, bottom: -110, child: _splashOrb(280)),
-            SafeArea(
-              child: Center(
-                child: TweenAnimationBuilder<double>(
-                  tween: Tween(begin: 0.82, end: 1),
-                  duration: const Duration(milliseconds: 650),
-                  curve: Curves.easeOutBack,
-                  builder: (context, scale, child) => Opacity(
-                    opacity: ((scale - 0.82) / 0.18).clamp(0.0, 1.0),
-                    child: Transform.scale(scale: scale, child: child),
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        width: 220,
-                        height: 220,
-                        padding: const EdgeInsets.all(7),
-                        decoration: BoxDecoration(
-                            color: Colors.white,
-                            borderRadius: BorderRadius.circular(36),
-                            boxShadow: const [
-                              BoxShadow(
-                                  color: Colors.black38,
-                                  blurRadius: 32,
-                                  offset: Offset(0, 16))
-                            ]),
-                        child: ClipRRect(
-                            borderRadius: BorderRadius.circular(30),
-                            child: Image.asset(
-                                'assets/images/shiv-special-namkeen-logo.png',
-                                fit: BoxFit.cover)),
-                      ),
-                      const SizedBox(height: 28),
-                      const Text('Shiv Special Namkeen',
-                          style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 25,
-                              fontWeight: FontWeight.w800)),
-                      const SizedBox(height: 7),
-                      Text('Smart Business. Smart App.',
-                          style: TextStyle(
-                              color: Colors.white.withValues(alpha: .82),
-                              fontSize: 15)),
-                      const SizedBox(height: 34),
-                      const SizedBox(
-                          width: 24,
-                          height: 24,
-                          child: CircularProgressIndicator(
-                              strokeWidth: 2.5, color: gold))
-                    ],
-                  ),
-                ),
+        backgroundColor: const Color(0xFF0647B7),
+        body: SizedBox.expand(
+          child: ClipRect(
+            child: TweenAnimationBuilder<double>(
+              tween: Tween(begin: 1.08, end: 1),
+              duration: const Duration(milliseconds: 900),
+              curve: Curves.easeOutCubic,
+              builder: (context, scale, child) => Transform.scale(
+                scale: scale,
+                child: child,
               ),
-            )
-          ]),
+              child: Image.asset(
+                'assets/images/welcome-screen.png',
+                key: const ValueKey('welcome-splash-art'),
+                fit: BoxFit.fill,
+              ),
+            ),
+          ),
         ),
       );
-
-  Widget _splashOrb(double size) => Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-          shape: BoxShape.circle, color: Colors.white.withValues(alpha: .05)));
 }
 
 class LoginPage extends StatefulWidget {
@@ -719,6 +674,18 @@ class _DashboardHomeState extends State<DashboardHome> {
                 future: products,
                 builder: (context, snapshot) {
                   final list = snapshot.data ?? [];
+                  if (snapshot.hasError) {
+                    return const Text(
+                        'Products will appear here when available.');
+                  }
+                  if (snapshot.connectionState == ConnectionState.done &&
+                      list.isEmpty) {
+                    return const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 18),
+                      child: Text(
+                          'No products yet. The admin will add them soon.'),
+                    );
+                  }
                   return SizedBox(
                     height: 198,
                     child: ListView.separated(
@@ -1083,26 +1050,29 @@ class ProductListPage extends StatefulWidget {
 
 class _ProductListPageState extends State<ProductListPage> {
   late Future<List<dynamic>> future = Api.products();
+  final Set<String> changingStock = {};
   Future<void> refresh() async {
     setState(() => future = Api.products());
     await future;
   }
 
-  Future<void> deactivateProduct(dynamic item) async {
+  Future<void> deleteProduct(dynamic item) async {
     final p = item is Map ? item : {};
     final confirmed = await showDialog<bool>(
         context: context,
         builder: (c) => AlertDialog(
-                title: const Text('Deactivate product?'),
+                title: const Text('Delete product permanently?'),
                 content: Text(
-                    '“${p['name'] ?? 'This product'}” will be removed from the active catalogue.'),
+                    '“${p['name'] ?? 'This product'}” will be permanently removed from the database and catalogue.'),
                 actions: [
                   TextButton(
                       onPressed: () => Navigator.pop(c, false),
                       child: const Text('Cancel')),
                   FilledButton(
                       onPressed: () => Navigator.pop(c, true),
-                      child: const Text('Deactivate'))
+                      style: FilledButton.styleFrom(
+                          backgroundColor: Colors.red.shade700),
+                      child: const Text('Delete'))
                 ]));
     if (confirmed != true) return;
     try {
@@ -1110,6 +1080,21 @@ class _ProductListPageState extends State<ProductListPage> {
       await refresh();
     } catch (e) {
       if (mounted) _snack(context, e.toString());
+    }
+  }
+
+  Future<void> setStock(dynamic item, bool inStock) async {
+    final p = item is Map ? item : {};
+    final id = '${p['id'] ?? p['_id'] ?? ''}';
+    if (id.isEmpty) return;
+    setState(() => changingStock.add(id));
+    try {
+      await Api.setProductStock(id, inStock);
+      await refresh();
+    } catch (e) {
+      if (mounted) _snack(context, e.toString());
+    } finally {
+      if (mounted) setState(() => changingStock.remove(id));
     }
   }
 
@@ -1174,51 +1159,92 @@ class _ProductListPageState extends State<ProductListPage> {
           }));
   Widget _productCard(dynamic item) {
     final p = item is Map ? item : {};
+    final inStock = p['inStock'] != false;
+    final id = '${p['id'] ?? p['_id'] ?? ''}';
     return Card(
-        margin: const EdgeInsets.only(bottom: 10),
-        child: ListTile(
-            contentPadding: const EdgeInsets.all(10),
-            leading: SizedBox(
-                width: 58,
-                height: 62,
-                child: ClipRRect(
-                    borderRadius: BorderRadius.circular(10),
-                    child: ProductPhoto(
-                        product: Map.from(p), fit: BoxFit.contain))),
-            title: Text('${p['name'] ?? 'Product'}',
-                style: const TextStyle(fontWeight: FontWeight.bold)),
-            subtitle: Text(widget.readOnly
-                ? ((p['packaging'] is List)
-                    ? (p['packaging'] as List)
-                        .map((x) =>
-                            '${x['name']} (${x['units']} pcs) • ${_money(x['pricePaise'])}')
-                        .join('\n')
-                    : '₹${_productPrice(p)}')
-                : '₹${_productPrice(p)} • SKU ${p['sku'] ?? '—'} • Stock ${p['stockUnits'] ?? '—'}'),
-            isThreeLine: widget.readOnly,
-            onTap: widget.readOnly
-                ? () => _choosePackage(Map<String, dynamic>.from(p))
-                : null,
-            trailing: widget.readOnly
-                ? null
-                : PopupMenuButton<String>(
-                    onSelected: (v) async {
-                      if (v == 'edit') {
-                        final saved = await Navigator.push<bool>(
-                            context,
-                            MaterialPageRoute(
-                                builder: (_) => ProductEditorPage(
-                                    product: Map<String, dynamic>.from(p))));
-                        if (saved == true) refresh();
-                      } else {
-                        deactivateProduct(p);
-                      }
-                    },
-                    itemBuilder: (_) => const [
-                          PopupMenuItem(value: 'edit', child: Text('Edit')),
-                          PopupMenuItem(
-                              value: 'deactivate', child: Text('Deactivate'))
-                        ])));
+      margin: const EdgeInsets.only(bottom: 10),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(children: [
+          Row(children: [
+            SizedBox(
+              width: 64,
+              height: 68,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: ProductPhoto(product: Map.from(p), fit: BoxFit.contain),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: InkWell(
+                onTap: widget.readOnly && inStock
+                    ? () => _choosePackage(Map<String, dynamic>.from(p))
+                    : null,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 5),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('${p['name'] ?? 'Product'}',
+                          style: const TextStyle(
+                              fontWeight: FontWeight.bold, fontSize: 16)),
+                      const SizedBox(height: 4),
+                      if (widget.readOnly && p['packaging'] is List)
+                        for (final x in (p['packaging'] as List))
+                          Text(
+                              '${x['name']} (${x['units']} pcs) • ${_money(x['pricePaise'])}',
+                              style: const TextStyle(fontSize: 12)),
+                      if (!widget.readOnly)
+                        Text(
+                            '₹${_productPrice(p)} • SKU ${p['sku'] ?? '—'} • ${p['stockUnits'] ?? 0} pieces',
+                            style: const TextStyle(fontSize: 12)),
+                      if (widget.readOnly && !inStock)
+                        const Text('Currently out of stock',
+                            style: TextStyle(
+                                color: Colors.red,
+                                fontWeight: FontWeight.w600)),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            if (!widget.readOnly) ...[
+              IconButton(
+                tooltip: 'Edit product',
+                onPressed: () async {
+                  final saved = await Navigator.push<bool>(
+                      context,
+                      MaterialPageRoute(
+                          builder: (_) => ProductEditorPage(
+                              product: Map<String, dynamic>.from(p))));
+                  if (saved == true) refresh();
+                },
+                icon: const Icon(Icons.edit_outlined, color: navy),
+              ),
+              IconButton(
+                tooltip: 'Delete product from database',
+                onPressed: () => deleteProduct(p),
+                icon: const Icon(Icons.delete_outline, color: Colors.red),
+              ),
+            ],
+          ]),
+          if (!widget.readOnly)
+            Row(children: [
+              Icon(inStock ? Icons.check_circle : Icons.remove_circle_outline,
+                  size: 19, color: inStock ? Colors.green : Colors.red),
+              const SizedBox(width: 8),
+              Expanded(child: Text(inStock ? 'In stock' : 'Out of stock')),
+              Switch.adaptive(
+                value: inStock,
+                onChanged: changingStock.contains(id)
+                    ? null
+                    : (value) => setStock(p, value),
+              ),
+            ]),
+        ]),
+      ),
+    );
   }
 
   Future<void> _choosePackage(Map<String, dynamic> product) async {
@@ -1348,15 +1374,6 @@ class ProductPhoto extends StatelessWidget {
     }
     if (url.startsWith('http'))
       return Image.network(url,
-          fit: fit, errorBuilder: (_, __, ___) => _fallback());
-    return _fallback();
-  }
-
-  Widget _fallback() {
-    final sku = '${product['sku'] ?? ''}'.toUpperCase();
-    final name = '${product['name'] ?? ''}'.toLowerCase();
-    if (sku == 'NAM-001' || name.contains('mixture'))
-      return Image.asset('assets/images/tasty-mixture.png',
           fit: fit, errorBuilder: (_, __, ___) => _placeholder());
     return _placeholder();
   }
