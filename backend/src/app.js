@@ -1,5 +1,6 @@
 import express from 'express'; import helmet from 'helmet'; import cors from 'cors'; import rateLimit from 'express-rate-limit'; import {z} from 'zod'; import {User,Product,Order} from './models.js'; import {auth,allow,hash,compare,token} from './auth.js';
 export const app=express(); app.use(helmet()); app.use(cors()); app.use(express.json({limit:'1mb'})); app.use(rateLimit({windowMs:60000,limit:120}));
+app.get('/',(_,res)=>res.json({ok:true,name:'Shiv Special Namkeen API',message:'API is running',health:'/health',version:'1.0.0'}));
 app.get('/health',(_,res)=>res.json({ok:true,name:'Shiv Special Namkeen API'}));
 app.post('/api/auth/register',async(req,res)=>{try{const b=z.object({name:z.string().min(2),phone:z.string().min(8),password:z.string().min(6),role:z.literal('retailer').default('retailer')}).parse(req.body); const u=await User.create({...b,passwordHash:await hash(b.password)});res.status(201).json({token:token(u),user:{id:u._id,name:u.name,role:u.role}})}catch(e){res.status(400).json({error:e.message})}});
 app.post('/api/auth/login',async(req,res)=>{const {phone,password}=req.body||{};const u=await User.findOne({phone});if(!u||!(await compare(password||'',u.passwordHash||'')))return res.status(401).json({error:'Invalid credentials'});res.json({token:token(u),user:{id:u._id,name:u.name,role:u.role}})});
