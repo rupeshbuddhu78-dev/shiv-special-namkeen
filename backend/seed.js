@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import mongoose from 'mongoose';
-import { User, Product } from './src/models.js';
+import { User } from './src/models.js';
 import { hash } from './src/auth.js';
 
 const required = ['MONGODB_URI', 'SEED_ADMIN_PASSWORD', 'SEED_RETAILER_PASSWORD', 'SEED_DELIVERY_PASSWORD'];
@@ -43,8 +43,7 @@ try {
     console.log(`Seeded ${account.role} account: ${account.phone}`);
   }
 
-  const removed = await Product.deleteMany({ sku: { $in: ['NAM-001', 'NAM-002', 'NAM-003'] } });
-  console.log(`Removed ${removed.deletedCount} legacy demo products. New products can be added from the admin app.`);
+  console.log('Product identifiers are managed internally; no SKU values are required. Add products from the admin app.');
   console.log('Seed complete. Password values were read from environment variables and were not printed.');
 } finally {
   await mongoose.disconnect();

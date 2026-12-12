@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "951646187752",
+    "project_id": "shiv-special-namkeen",
+    "storage_bucket": "shiv-special-namkeen.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:951646187752:android:6c5bb124f16ff2a18e995d",
+        "android_client_info": {
+          "package_name": "com.shivspecialnamkeen.shiv_special_namkeen"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAc6YuTVb1ACqUbn6b5n_Ph6HKs3yJGFDw"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

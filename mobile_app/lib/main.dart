@@ -1,5 +1,9 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
@@ -8,6 +12,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  if (Platform.isAndroid) {
+    await Firebase.initializeApp();
+    FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
+  }
   await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
     statusBarColor: Colors.transparent,
@@ -22,6 +30,7 @@ const navy = Color(0xFF092F66);
 const blue = Color(0xFF1769AA);
 const gold = Color(0xFFFFC857);
 const apiRoot = 'https://shiv-special-namkeen.onrender.com/api';
+final appScaffoldMessengerKey = GlobalKey<ScaffoldMessengerState>();
 
 class ApiException implements Exception {
   ApiException(this.message);
@@ -59,6 +68,13 @@ class Api {
   static Future<void> logout() async {
     await http.post(Uri.parse('$apiRoot/auth/logout'), headers: headers);
   }
+
+  static Future<void> registerPushToken(String deviceToken) async =>
+      _decode(await http.put(Uri.parse('$apiRoot/notifications/token'),
+          headers: headers, body: jsonEncode({'token': deviceToken})));
+  static Future<void> removePushToken(String deviceToken) async =>
+      _decode(await http.delete(Uri.parse('$apiRoot/notifications/token'),
+          headers: headers, body: jsonEncode({'token': deviceToken})));
 
   static Future<Map<String, dynamic>> me() async =>
       _decode(await http.get(Uri.parse('$apiRoot/users/me'), headers: headers));
@@ -130,12 +146,68 @@ class Api {
   }
 }
 
+@pragma('vm:entry-point')
+Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
+  await Firebase.initializeApp();
+}
+
+class AdminPushNotifications {
+  static bool _initialized = false;
+  static String? _deviceToken;
+
+  static Future<void> initialize() async {
+    if (!Platform.isAndroid) return;
+    try {
+      if (!_initialized) {
+        FirebaseMessaging.onMessage.listen((message) {
+          final notification = message.notification;
+          if (notification == null) return;
+          appScaffoldMessengerKey.currentState?.showSnackBar(SnackBar(
+            content: Text(
+              '${notification.title ?? 'New order placed'}\n${notification.body ?? 'A retailer placed a new order.'}',
+            ),
+            duration: const Duration(seconds: 8),
+            backgroundColor: navy,
+          ));
+        });
+        FirebaseMessaging.instance.onTokenRefresh.listen((freshToken) {
+          _deviceToken = freshToken;
+          unawaited(Api.registerPushToken(freshToken).catchError((_) {}));
+        });
+        _initialized = true;
+      }
+      await FirebaseMessaging.instance.requestPermission(
+        alert: true,
+        badge: true,
+        sound: true,
+      );
+      final deviceToken = await FirebaseMessaging.instance.getToken();
+      if (deviceToken != null) {
+        _deviceToken = deviceToken;
+        await Api.registerPushToken(deviceToken);
+      }
+    } catch (error) {
+      debugPrint('Admin push setup failed: $error');
+    }
+  }
+
+  static Future<void> unregister() async {
+    if (!Platform.isAndroid) return;
+    try {
+      final deviceToken =
+          _deviceToken ?? await FirebaseMessaging.instance.getToken();
+      if (deviceToken != null) await Api.removePushToken(deviceToken);
+    } catch (_) {}
+  }
+}
+
 class ShivApp extends StatelessWidget {
   const ShivApp({super.key});
   @override
   Widget build(BuildContext context) => MaterialApp(
       title: 'Shiv Special Namkeen',
       debugShowCheckedModeBanner: false,
+      scaffoldMessengerKey: appScaffoldMessengerKey,
       theme: ThemeData(
           useMaterial3: true,
           colorScheme: ColorScheme.fromSeed(seedColor: blue),
@@ -427,9 +499,16 @@ class _DashboardPageState extends State<DashboardPage> {
   String get role => (user['role'] ?? '').toString().toLowerCase();
   bool get admin => role == 'admin';
   bool get delivery => role == 'delivery';
+  @override
+  void initState() {
+    super.initState();
+    if (admin) unawaited(AdminPushNotifications.initialize());
+  }
+
   Future<void> logout() async {
     setState(() => busy = true);
     try {
+      if (admin) await AdminPushNotifications.unregister();
       await Api.logout();
     } catch (_) {/* local logout still works when server is unavailable */}
     final prefs = await SharedPreferences.getInstance();
@@ -575,12 +654,10 @@ class _DashboardHomeState extends State<DashboardHome> {
       borderRadius: BorderRadius.vertical(bottom: Radius.circular(30)),
     ),
     child: SafeArea(bottom: false, child: Row(children: [
-      _headerIcon(Icons.menu_rounded),
-      const SizedBox(width: 10),
-      Container(width: 46, height: 46, decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(13)), child: ClipRRect(borderRadius: BorderRadius.circular(13), child: Image.asset('assets/images/shiv-special-namkeen-logo.png', fit: BoxFit.cover))),
+      Container(width: 48, height: 48, decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(14)), child: ClipRRect(borderRadius: BorderRadius.circular(14), child: Image.asset('assets/images/shiv-special-namkeen-logo.png', fit: BoxFit.cover))),
       const SizedBox(width: 12),
       const Expanded(child: Text('Home', style: TextStyle(color: Colors.white, fontSize: 27, fontWeight: FontWeight.w900))),
-      _headerIcon(Icons.notifications_none_rounded, badge: '3', onPressed: widget.onNotifications),
+      _headerIcon(Icons.notifications_none_rounded, onPressed: widget.onNotifications),
       const SizedBox(width: 4),
       _headerIcon(Icons.logout_rounded, onPressed: widget.onLogout),
     ]),),
@@ -745,7 +822,7 @@ class _DashboardHomeState extends State<DashboardHome> {
             const SizedBox(height: 20),
             const Text('Why retailers choose us', style: TextStyle(color: navy, fontSize: 21, fontWeight: FontWeight.w900)),
             const SizedBox(height: 12),
-            Row(children: [Expanded(child: _benefit(Icons.verified_outlined, 'Fresh stock')), const SizedBox(width: 10), Expanded(child: _benefit(Icons.local_shipping_outlined, 'Reliable delivery')), const SizedBox(width: 10), Expanded(child: _benefit(Icons.assignment_return_outlined, '7-day returns'))]),
+            Row(children: [Expanded(child: _benefit(Icons.verified_outlined, 'Fresh stock')), const SizedBox(width: 10), Expanded(child: _benefit(Icons.local_shipping_outlined, 'Reliable delivery'))]),
           ]),)
         ]));
 
@@ -1153,14 +1230,14 @@ class _OrdersPageState extends State<OrdersPage> {
               Row(crossAxisAlignment: CrossAxisAlignment.start, children: [const Icon(Icons.location_on_outlined, size: 18, color: blue), const SizedBox(width: 6), Expanded(child: Text('${o['retailer']['address']}'))]),
             ],
             const SizedBox(height: 7),
-            Wrap(spacing: 7, children: [Chip(avatar: const Icon(Icons.payments_outlined, size: 16), label: Text('${o['paymentMethod'] == 'upi' ? 'Online payment' : 'Cash on delivery'}'), visualDensity: VisualDensity.compact), const Chip(avatar: Icon(Icons.assignment_return_outlined, size: 16), label: Text('7-day return'), visualDensity: VisualDensity.compact)]),
+            Chip(avatar: const Icon(Icons.payments_outlined, size: 16), label: Text('${o['paymentMethod'] == 'upi' ? 'Online payment' : 'Cash on delivery'}'), visualDensity: VisualDensity.compact),
             const Divider(height: 18),
           ],
           for (final item in items)
             Padding(
               padding: const EdgeInsets.only(bottom: 7),
               child: Row(children: [
-                SizedBox(width: 42, height: 42, child: ClipRRect(borderRadius: BorderRadius.circular(8), child: ProductPhoto(product: item is Map && item['product'] is Map ? Map.from(item['product']) : <String, dynamic>{}, fit: BoxFit.cover))),
+                SizedBox(width: 56, height: 56, child: ClipRRect(borderRadius: BorderRadius.circular(10), child: ProductPhoto(product: item is Map ? {'imageUrl': item['imageUrl'] ?? (item['product'] is Map ? item['product']['imageUrl'] : null)} : <String, dynamic>{}, fit: BoxFit.cover))),
                 const SizedBox(width: 9),
                 Expanded(
                     child: Text(
@@ -1352,6 +1429,11 @@ class _ProductListPageState extends State<ProductListPage> {
                     padding: const EdgeInsets.fromLTRB(16, 16, 16, 90),
                     children: [for (final p in products) _productCard(p)]));
           }));
+  Future<void> _editProduct(Map<String, dynamic> product) async {
+    final saved = await Navigator.push<bool>(context, MaterialPageRoute(builder: (_) => ProductEditorPage(product: product)));
+    if (saved == true) refresh();
+  }
+
   Widget _productCard(dynamic item) {
     final p = item is Map ? item : {};
     final inStock = p['inStock'] != false;
@@ -1368,15 +1450,15 @@ class _ProductListPageState extends State<ProductListPage> {
               height: 68,
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(10),
-                child: ProductPhoto(product: Map.from(p), fit: BoxFit.contain),
+                child: GestureDetector(onTap: widget.readOnly ? null : () => _editProduct(Map<String, dynamic>.from(p)), child: ProductPhoto(product: Map.from(p), fit: BoxFit.contain)),
               ),
             ),
             const SizedBox(width: 10),
             Expanded(
               child: InkWell(
-                onTap: widget.readOnly && inStock
-                    ? () => _choosePackage(Map<String, dynamic>.from(p))
-                    : null,
+                onTap: widget.readOnly
+                    ? (inStock ? () => _choosePackage(Map<String, dynamic>.from(p)) : null)
+                    : () => _editProduct(Map<String, dynamic>.from(p)),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(vertical: 5),
                   child: Column(
@@ -1393,7 +1475,7 @@ class _ProductListPageState extends State<ProductListPage> {
                               style: const TextStyle(fontSize: 12)),
                       if (!widget.readOnly)
                         Text(
-                            '₹${_productPrice(p)} • SKU ${p['sku'] ?? '—'} • ${p['stockUnits'] ?? 0} pieces',
+                            '₹${_productPrice(p)} • ${p['stockUnits'] ?? 0} pieces',
                             style: const TextStyle(fontSize: 12)),
                       if (widget.readOnly && !inStock)
                         const Text('Currently out of stock',
@@ -1408,14 +1490,7 @@ class _ProductListPageState extends State<ProductListPage> {
             if (!widget.readOnly) ...[
               IconButton(
                 tooltip: 'Edit product',
-                onPressed: () async {
-                  final saved = await Navigator.push<bool>(
-                      context,
-                      MaterialPageRoute(
-                          builder: (_) => ProductEditorPage(
-                              product: Map<String, dynamic>.from(p))));
-                  if (saved == true) refresh();
-                },
+                onPressed: () => _editProduct(Map<String, dynamic>.from(p)),
                 icon: const Icon(Icons.edit_outlined, color: navy),
               ),
               IconButton(
@@ -1795,7 +1870,6 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
   final form = GlobalKey<FormState>();
   late final name =
           TextEditingController(text: '${widget.product?['name'] ?? ''}'),
-      sku = TextEditingController(text: '${widget.product?['sku'] ?? ''}'),
       category =
           TextEditingController(text: '${widget.product?['category'] ?? ''}'),
       description = TextEditingController(
@@ -1844,7 +1918,6 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
   void dispose() {
     for (final c in [
       name,
-      sku,
       category,
       description,
       mrp,
@@ -1897,7 +1970,6 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
       }
       final body = <String, dynamic>{
         'name': name.text.trim(),
-        'sku': sku.text.trim(),
         'category': category.text.trim(),
         'description': description.text.trim(),
         'mrpPaise': ((num.tryParse(mrp.text.trim()) ?? 0) * 100).round(),
@@ -1966,12 +2038,12 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
                                     fit: BoxFit.contain,
                                     errorBuilder: (_, __, ___) => ProductPhoto(
                                             product: {
-                                              'sku': sku.text,
+                                              'imageUrl': imageUrl,
                                               'name': name.text
                                             },
                                             fit: BoxFit.contain)))
                             : ProductPhoto(
-                                product: {'sku': sku.text, 'name': name.text},
+                                product: {'imageUrl': imageUrl, 'name': name.text},
                                 fit: BoxFit.contain))),
             if (busy && previewBytes != null) ...[
               const SizedBox(height: 8),
@@ -1981,8 +2053,6 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
             ],
             const SizedBox(height: 14),
             _input(name, 'Product name', required: true),
-            const SizedBox(height: 10),
-            _input(sku, 'SKU', required: true),
             const SizedBox(height: 10),
             _input(category, 'Category', required: true),
             const SizedBox(height: 10),

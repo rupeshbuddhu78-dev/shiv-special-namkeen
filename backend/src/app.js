@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { User, Product, Order } from './models.js';
 import { auth, allow, hash, compare, token } from './auth.js';
 import { config } from './config.js';
+import { notifyAdminsOfNewOrder, registerAdminDevice, unregisterAdminDevice } from './notifications.js';
 
 export const app = express();
 app.set('trust proxy', 1);
@@ -20,13 +21,20 @@ app.use(rateLimit({ windowMs: 60_000, limit: 120 }));
 const cloudinaryConfigured = () => Boolean(
   config.cloudinary.cloudName && config.cloudinary.apiKey && config.cloudinary.apiSecret,
 );
+if (cloudinaryConfigured()) {
+  cloudinary.config({
+    cloud_name: config.cloudinary.cloudName,
+    api_key: config.cloudinary.apiKey,
+    api_secret: config.cloudinary.apiSecret,
+  });
+}
 const cloudinaryUrl = z.string().url().refine(
   (value) => value.startsWith('https://res.cloudinary.com/'),
   'image must be a Cloudinary URL',
 );
 
-app.get('/', (_, res) => res.json({ ok: true, name: 'Shiv Special Namkeen API', message: 'API is running', health: '/health', version: '1.1.0' }));
-app.get('/health', (_, res) => res.json({ ok: true, name: 'Shiv Special Namkeen API', imageStorage: cloudinaryConfigured() ? 'cloudinary' : 'not-configured', cashfree: config.cashfree.appId && config.cashfree.secretKey ? 'configured' : 'not-configured' }));
+app.get('/', (_, res) => res.json({ ok: true, name: 'Shiv Special Namkeen API', message: 'API is running', health: '/health', version: '1.2.0' }));
+app.get('/health', (_, res) => res.json({ ok: true, name: 'Shiv Special Namkeen API', version: '1.2.0', imageStorage: cloudinaryConfigured() ? 'cloudinary' : 'not-configured', cashfree: config.cashfree.appId && config.cashfree.secretKey ? 'configured' : 'not-configured' }));
 app.get('/api/payments/config', auth, allow('retailer'), (_, res) => res.json({ enabled: Boolean(config.cashfree.appId && config.cashfree.secretKey), environment: config.cashfree.environment }));
 
 const profile = (user) => ({
@@ -75,6 +83,24 @@ app.post('/api/auth/logout', auth, async (req, res) => {
   await User.updateOne({ _id: req.user.sub }, { $inc: { sessionVersion: 1 } });
   res.json({ ok: true });
 });
+app.put('/api/notifications/token', auth, allow('admin'), async (req, res) => {
+  try {
+    const deviceToken = z.string().trim().min(20).max(8192).parse(req.body?.token);
+    await registerAdminDevice(req.user.sub, deviceToken);
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+app.delete('/api/notifications/token', auth, allow('admin'), async (req, res) => {
+  try {
+    const deviceToken = z.string().trim().min(20).max(8192).parse(req.body?.token);
+    await unregisterAdminDevice(req.user.sub, deviceToken);
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
 app.get('/api/users/me', auth, (req, res) => res.json(profile(req.account)));
 app.patch('/api/users/me', auth, async (req, res) => {
   try {
@@ -98,22 +124,43 @@ app.post('/api/uploads/image', auth, allow('admin', 'retailer'), (req, res) => {
     if (error) return res.status(error.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({ error: error.code === 'LIMIT_FILE_SIZE' ? 'Image must be 5MB or smaller' : 'Upload exactly one JPEG, PNG, or WebP image' });
     if (!req.file) return res.status(400).json({ error: 'A JPEG, PNG, or WebP image is required' });
     if (!cloudinaryConfigured()) return res.status(503).json({ error: 'Cloudinary image storage is not configured on the server' });
-    cloudinary.config({ cloud_name: config.cloudinary.cloudName, api_key: config.cloudinary.apiKey, api_secret: config.cloudinary.apiSecret });
     const folder = req.body?.folder === 'profiles' ? 'profiles' : 'products';
+    let settled = false;
+    const failUpload = (uploadError) => {
+      if (settled) return;
+      settled = true;
+      const status = Number(uploadError?.http_code);
+      const detail = `${uploadError?.name || ''} ${uploadError?.message || ''}`.toLowerCase();
+      let code = 'CLOUDINARY_UPLOAD_FAILED';
+      let message = 'Cloudinary image upload failed. Please try again.';
+      if (status === 401 || /invalid signature|invalid api key|authentication failed/.test(detail)) {
+        code = 'CLOUDINARY_AUTH_FAILED';
+        message = 'Cloudinary authentication failed. The server administrator must check the Cloudinary credentials.';
+      } else if (status === 404 || /unknown cloud|cloud name/.test(detail)) {
+        code = 'CLOUDINARY_CONFIG_INVALID';
+        message = 'Cloudinary configuration is invalid. The server administrator must check the cloud name.';
+      } else if (status === 429) {
+        code = 'CLOUDINARY_RATE_LIMITED';
+        message = 'Cloudinary is temporarily rate-limiting uploads. Please try again later.';
+      } else if (status === 400) {
+        code = 'CLOUDINARY_IMAGE_REJECTED';
+        message = 'Cloudinary rejected this image. Please try a JPEG, PNG, or WebP image under 5 MB.';
+      }
+      console.error('Cloudinary image upload failed:', { code, httpCode: Number.isFinite(status) ? status : null });
+      if (!res.headersSent) res.status(502).json({ error: message, code });
+    };
     const stream = cloudinary.uploader.upload_stream({
       resource_type: 'image',
       folder: `shiv-special-namkeen/${folder}`,
     }, (uploadError, result) => {
+      if (settled) return;
       if (uploadError || !result?.secure_url) {
-        console.error('Cloudinary upload failed:', uploadError?.message || 'missing secure URL');
-        return res.status(502).json({ error: 'Cloudinary image upload failed. The image was not saved.' });
+        return failUpload(uploadError || new Error('missing secure URL'));
       }
+      settled = true;
       res.json({ url: result.secure_url, storage: 'cloudinary' });
     });
-    stream.on('error', (streamError) => {
-      console.error('Cloudinary upload stream failed:', streamError.message);
-      if (!res.headersSent) res.status(502).json({ error: 'Cloudinary image upload failed. The image was not saved.' });
-    });
+    stream.on('error', failUpload);
     stream.end(req.file.buffer);
   });
 });
@@ -126,7 +173,6 @@ const packageSchema = z.object({
 });
 const productSchema = z.object({
   name: z.string().trim().min(1),
-  sku: z.string().trim().min(1),
   category: z.string().optional(),
   description: z.string().optional(),
   imageUrl: cloudinaryUrl.optional(),
@@ -145,7 +191,6 @@ app.post('/api/products', auth, allow('admin'), async (req, res) => {
     const product = await Product.create(productSchema.parse(req.body));
     res.status(201).json(product);
   } catch (error) {
-    if (error?.code === 11000) return res.status(409).json({ error: 'A product with this SKU already exists' });
     res.status(400).json({ error: error.message });
   }
 });
@@ -156,7 +201,6 @@ app.patch('/api/products/:id', auth, allow('admin'), async (req, res) => {
     if (!product) return res.status(404).json({ error: 'Product not found' });
     res.json(product);
   } catch (error) {
-    if (error?.code === 11000) return res.status(409).json({ error: 'A product with this SKU already exists' });
     res.status(400).json({ error: error.message });
   }
 });
@@ -173,7 +217,7 @@ app.get('/api/orders', auth, async (req, res) => {
   const orders = await Order.find(query)
     .populate('retailer', 'name phone email address')
     .populate('deliveryAgent', 'name phone')
-    .populate('items.product', 'name imageUrl sku')
+    .populate('items.product', 'name imageUrl')
     .sort({ createdAt: -1 })
     .lean();
   res.json(orders);
@@ -204,7 +248,7 @@ app.post('/api/orders', auth, allow('retailer'), async (req, res) => {
       const units = pack.units * requestItem.quantity;
       stockDemand.set(product._id.toString(), (stockDemand.get(product._id.toString()) || 0) + units);
       totalPaise += pack.pricePaise * requestItem.quantity;
-      snapshots.push({ product: product._id, name: product.name, packaging: pack.name, quantity: requestItem.quantity, unitPricePaise: pack.pricePaise, conversionUnits: pack.units });
+      snapshots.push({ product: product._id, name: product.name, imageUrl: product.imageUrl || '', packaging: pack.name, quantity: requestItem.quantity, unitPricePaise: pack.pricePaise, conversionUnits: pack.units });
     }
 
     for (const [productId, units] of stockDemand) {
@@ -216,6 +260,9 @@ app.post('/api/orders', auth, allow('retailer'), async (req, res) => {
 
     const orderNo = `SHIV-${new Date().getFullYear()}-${Date.now().toString().slice(-8)}-${randomBytes(2).toString('hex').toUpperCase()}`;
     const order = await Order.create({ orderNo, retailer: req.user.sub, items: snapshots, totalPaise, paymentMethod: body.paymentMethod, status: 'pending' });
+    void notifyAdminsOfNewOrder(order, req.account.name).then((result) => {
+      if (!result.sent && result.reason) console.warn(`Order push not sent: ${result.reason}`);
+    }).catch((error) => console.error('Order push failed:', error.message));
     res.status(201).json(order);
   } catch (error) {
     await Promise.all(decremented.map(({ productId, units }) => Product.updateOne({ _id: productId }, { $inc: { stockUnits: units } })));

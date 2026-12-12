@@ -19,7 +19,7 @@ npm run seed
 npm run dev
 ```
 
-Set `MONGODB_URI` and a random `JWT_SECRET` of at least 32 characters for production. Product image uploads use Cloudinary when configured; otherwise images up to 5 MB are stored as data URLs in MongoDB. The product editor shows upload progress and the admin order view displays product images plus retailer contact/address, payment method and 7-day return information. Cashfree sandbox configuration is supported through the optional CASHFREE_* environment variables; credentials must be added in Render before enabling a live sandbox checkout. The backend exposes `/health`, `/api/auth`, `/api/products` and `/api/orders`, with role checks on protected endpoints.
+Set `MONGODB_URI` and a random `JWT_SECRET` of at least 32 characters for production. Product image uploads use Cloudinary when configured; otherwise images up to 5 MB are stored as data URLs in MongoDB. The product editor shows upload progress and the admin order view displays product images plus retailer contact/address, payment method and order product images. Cashfree sandbox configuration is supported through the optional CASHFREE_* environment variables; credentials must be added in Render before enabling a live sandbox checkout. The backend exposes `/health`, `/api/auth`, `/api/products` and `/api/orders`, with role checks on protected endpoints.
 
 ## Run or build the mobile app
 
@@ -34,4 +34,4 @@ The app targets Flutter 3.22 or newer. Configure a private production signing ke
 
 ## Scope
 
-This is an MVP ordering and stock workflow. Razorpay, Firebase notifications, Google Maps, reporting exports and full accounting are not included. No production secrets are committed.
+This is an MVP ordering and stock workflow. Firebase notifications, Google Maps, reporting exports and full accounting are not included. No production secrets are committed.

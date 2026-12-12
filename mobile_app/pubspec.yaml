@@ -1,6 +1,7 @@
 name: shiv_special_namkeen
 description: Single Flutter app for admin, retailer and delivery roles.
 publish_to: none
+version: 1.1.0+2
 environment: {sdk: '>=3.3.0 <4.0.0'}
 dependencies:
   flutter: {sdk: flutter}
@@ -8,6 +9,8 @@ dependencies:
   shared_preferences: ^2.2.3
   cupertino_icons: ^1.0.6
   image_picker: ^1.1.2
+  firebase_core: ^5.2.0
+  firebase_messaging: ^17.1.0
 dev_dependencies:
   flutter_test: {sdk: flutter}
   flutter_lints: ^4.0.0
