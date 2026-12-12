@@ -117,11 +117,16 @@ app.patch('/api/users/me', auth, async (req, res) => {
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024, files: 1 },
-  fileFilter: (_, file, callback) => callback(null, ['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)),
+  fileFilter: (_, file, callback) => {
+    if (['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)) return callback(null, true);
+    const error = new Error('Upload exactly one JPEG, PNG, or WebP image');
+    error.code = 'INVALID_IMAGE_TYPE';
+    return callback(error);
+  },
 });
 app.post('/api/uploads/image', auth, allow('admin', 'retailer'), (req, res) => {
   upload.single('image')(req, res, (error) => {
-    if (error) return res.status(error.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({ error: error.code === 'LIMIT_FILE_SIZE' ? 'Image must be 5MB or smaller' : 'Upload exactly one JPEG, PNG, or WebP image' });
+    if (error) return res.status(error.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({ error: error.code === 'LIMIT_FILE_SIZE' ? 'Image must be 5MB or smaller' : error.message || 'Upload exactly one JPEG, PNG, or WebP image', code: error.code || 'UPLOAD_INVALID' });
     if (!req.file) return res.status(400).json({ error: 'A JPEG, PNG, or WebP image is required' });
     if (!cloudinaryConfigured()) return res.status(503).json({ error: 'Cloudinary image storage is not configured on the server' });
     const folder = req.body?.folder === 'profiles' ? 'profiles' : 'products';

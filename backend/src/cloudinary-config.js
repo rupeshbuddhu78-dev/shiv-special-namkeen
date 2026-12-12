@@ -1,4 +1,12 @@
-const clean = (value) => (typeof value === 'string' ? value.trim() : '');
+const clean = (value) => {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  // Hosting dashboards sometimes preserve quotes copied from an .env file.
+  if (trimmed.length >= 2 && ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'")))) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+};
 
 export function parseCloudinaryUrl(value) {
   const input = clean(value);
@@ -8,10 +16,14 @@ export function parseCloudinaryUrl(value) {
     const parsed = new URL(input);
     if (parsed.protocol !== 'cloudinary:' || !parsed.hostname || !parsed.username || !parsed.password) return null;
 
+    const apiKey = decodeURIComponent(parsed.username);
+    const apiSecret = decodeURIComponent(parsed.password);
+    if (!apiKey || !apiSecret) return null;
+
     return {
       cloudName: parsed.hostname,
-      apiKey: decodeURIComponent(parsed.username),
-      apiSecret: decodeURIComponent(parsed.password),
+      apiKey,
+      apiSecret,
     };
   } catch {
     return null;

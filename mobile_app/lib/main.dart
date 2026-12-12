@@ -1951,7 +1951,7 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
       final uploadedUrl = await Api.upload(file, folder: 'products', onProgress: (value) { if (mounted) setState(() => uploadProgress = value); });
       if (mounted) setState(() => imageUrl = uploadedUrl);
     } catch (e) {
-      if (mounted) setState(() => error = 'Cloudinary upload failed. Image was not saved.');
+      if (mounted) setState(() => error = 'Image upload failed: $e');
     } finally {
       if (mounted) setState(() => busy = false);
     }
