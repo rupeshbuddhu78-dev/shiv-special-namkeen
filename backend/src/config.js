@@ -9,6 +9,10 @@ export const config = {
   jwtSecret: process.env.JWT_SECRET || 'development-only-change-me',
   corsOrigin: process.env.CORS_ORIGIN || '*',
   cloudinary: resolveCloudinaryCredentials(process.env),
-  cashfree: { appId: process.env.CASHFREE_APP_ID || '', secretKey: process.env.CASHFREE_SECRET_KEY || '', environment: process.env.CASHFREE_ENVIRONMENT || 'sandbox' },
+  cashfree: {
+    appId: (process.env.CASHFREE_APP_ID || '').trim(),
+    secretKey: (process.env.CASHFREE_SECRET_KEY || '').trim(),
+    environment: (process.env.CASHFREE_ENVIRONMENT || 'sandbox').trim().toLowerCase(),
+  },
   firebaseServiceAccountJson: process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '',
 };

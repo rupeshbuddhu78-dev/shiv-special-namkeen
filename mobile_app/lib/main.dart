@@ -589,6 +589,44 @@ class _DashboardPageState extends State<DashboardPage> {
               foregroundColor: Colors.white,
               title: Text(destinations[tab]),
               actions: [
+                if (!admin && !delivery && tab == 1)
+                  ValueListenableBuilder<List<CartLine>>(
+                    valueListenable: CartStore.lines,
+                    builder: (_, lines, __) => Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        IconButton(
+                          tooltip: 'Open cart',
+                          onPressed: lines.isEmpty
+                              ? null
+                              : () => Navigator.push<void>(
+                                    context,
+                                    MaterialPageRoute(
+                                        builder: (_) => const CartPage()),
+                                  ),
+                          icon: const Icon(Icons.shopping_cart_outlined),
+                        ),
+                        if (lines.isNotEmpty)
+                          Positioned(
+                            right: 3,
+                            top: 5,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 5, vertical: 2),
+                              decoration: const BoxDecoration(
+                                  color: gold, shape: BoxShape.circle),
+                              child: Text(
+                                '${CartStore.count}',
+                                style: const TextStyle(
+                                    color: navy,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w900),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
                 IconButton(
                     tooltip: 'Sign out',
                     onPressed: busy ? null : logout,
@@ -1665,7 +1703,6 @@ class _ProductListPageState extends State<ProductListPage> {
         quantity: 1,
         unitPricePaise: int.tryParse('${pack['pricePaise']}') ?? 0,
         imageUrl: '${product['imageUrl'] ?? ''}'));
-    _snack(context, 'Added ${pack['name']} to cart');
   }
 
   Future<void> _choosePackage(Map<String, dynamic> product) async {
@@ -1720,7 +1757,6 @@ class _ProductListPageState extends State<ProductListPage> {
         quantity: 1,
         unitPricePaise: int.tryParse('${selected['pricePaise']}') ?? 0,
         imageUrl: '${product['imageUrl'] ?? ''}'));
-    _snack(context, 'Added ${selected['name']} to cart');
   }
 
   String _productPrice(dynamic p) {

@@ -297,7 +297,13 @@ app.post('/api/payments/cashfree/session', auth, allow('retailer'), async (req, 
       body: JSON.stringify({ order_id: order.orderNo, order_amount: Number((order.totalPaise / 100).toFixed(2)), order_currency: 'INR', customer_details: { customer_id: req.user.sub, customer_name: req.account.name, customer_phone: req.account.phone, customer_email: req.account.email || undefined }, order_meta: req.body?.returnUrl ? { return_url: req.body.returnUrl } : undefined }),
     });
     const data = await response.json();
-    if (!response.ok || !data.payment_session_id) return res.status(502).json({ error: data.message || 'Cashfree could not create a payment session' });
+    if (!response.ok || !data.payment_session_id) {
+      if ([401, 403].includes(response.status)) {
+        console.error('Cashfree session authentication rejected by provider', { status: response.status, environment: config.cashfree.environment });
+        return res.status(502).json({ error: `Cashfree ${config.cashfree.environment} credentials were rejected. Check that the App ID and Secret Key are a matching pair for this environment.` });
+      }
+      return res.status(502).json({ error: data.message || 'Cashfree could not create a payment session' });
+    }
     res.json({ paymentSessionId: data.payment_session_id, orderId: order.orderNo, environment: config.cashfree.environment });
   } catch (error) {
     res.status(400).json({ error: error.message || 'Unable to create Cashfree session' });
@@ -315,7 +321,13 @@ app.post('/api/payments/cashfree/verify', auth, allow('retailer'), async (req, r
       headers: { 'x-api-version': '2023-08-01', 'x-client-id': config.cashfree.appId, 'x-client-secret': config.cashfree.secretKey },
     });
     const data = await response.json();
-    if (!response.ok) return res.status(502).json({ error: data.message || 'Unable to verify Cashfree payment' });
+    if (!response.ok) {
+      if ([401, 403].includes(response.status)) {
+        console.error('Cashfree verification authentication rejected by provider', { status: response.status, environment: config.cashfree.environment });
+        return res.status(502).json({ error: `Cashfree ${config.cashfree.environment} credentials were rejected. Check that the App ID and Secret Key are a matching pair for this environment.` });
+      }
+      return res.status(502).json({ error: data.message || 'Unable to verify Cashfree payment' });
+    }
     if (data.order_status !== 'PAID') return res.status(409).json({ error: `Payment is not completed yet (${data.order_status || 'unknown'}).` });
     order.status = 'pending';
     await order.save();
