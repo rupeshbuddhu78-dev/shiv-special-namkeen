@@ -1192,7 +1192,41 @@ class _NotificationsPageState extends State<NotificationsPage> {
       else for (final order in orders) _notification(order),
     ]));
   });
-  Widget _notification(dynamic data) { final o = data is Map ? data : {}; final items = o['items'] is List ? o['items'] as List : const []; final image = items.isNotEmpty && items.first is Map && items.first['product'] is Map ? '${items.first['product']['imageUrl'] ?? ''}' : ''; final name = items.isNotEmpty && items.first is Map ? '${items.first['name'] ?? 'Namkeen'}' : 'Namkeen'; final more = items.length > 1 ? ' +${items.length - 1} more' : ''; return Card(margin: const EdgeInsets.only(bottom: 10), child: ListTile(contentPadding: const EdgeInsets.all(12), leading: SizedBox(width: 58, height: 58, child: ClipRRect(borderRadius: BorderRadius.circular(12), child: ProductPhoto(product: {'imageUrl': image}, fit: BoxFit.cover))), title: Text('New order ${o['orderNo'] ?? ''}', style: const TextStyle(fontWeight: FontWeight.w800, color: navy)), subtitle: Text('$name$more • ${o['status'] ?? 'pending'}'), trailing: Text(_money(o['totalPaise'] ?? 0), style: const TextStyle(fontWeight: FontWeight.w800, color: navy))); }
+  Widget _notification(dynamic data) {
+    final o = data is Map ? data : <dynamic, dynamic>{};
+    final items = o['items'] is List ? o['items'] as List : const [];
+    final image = items.isNotEmpty && items.first is Map && items.first['product'] is Map
+        ? '${items.first['product']['imageUrl'] ?? ''}'
+        : '';
+    final name = items.isNotEmpty && items.first is Map
+        ? '${items.first['name'] ?? 'Namkeen'}'
+        : 'Namkeen';
+    final more = items.length > 1 ? ' +${items.length - 1} more' : '';
+    return Card(
+      margin: const EdgeInsets.only(bottom: 10),
+      child: ListTile(
+        contentPadding: const EdgeInsets.all(12),
+        leading: SizedBox(
+          width: 58,
+          height: 58,
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: ProductPhoto(product: {'imageUrl': image}, fit: BoxFit.cover),
+          ),
+        ),
+        title: Text(
+          'New order ${o['orderNo'] ?? ''}',
+          style: const TextStyle(fontWeight: FontWeight.w800, color: navy),
+        ),
+        subtitle: Text('$name$more • ${o['status'] ?? 'pending'}'),
+        trailing: Text(
+          _money(o['totalPaise'] ?? 0),
+          style: const TextStyle(fontWeight: FontWeight.w800, color: navy),
+        ),
+      ),
+    );
+  }
+
 }
 
 class ProductListPage extends StatefulWidget {
