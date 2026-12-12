@@ -192,8 +192,10 @@ const productSchema = z.object({
   packaging: z.array(packageSchema).min(1),
 });
 
-app.get('/api/products', auth, allow('admin', 'retailer'), async (_, res) => {
-  res.json(await Product.find({ active: true }).sort({ name: 1 }).lean());
+app.get('/api/products', auth, allow('admin', 'retailer'), async (req, res) => {
+  const query = Product.find({ active: true }).sort({ name: 1 });
+  if (req.user.role === 'retailer') query.select('-stockUnits -wholesalePricePaise');
+  res.json(await query.lean());
 });
 app.post('/api/products', auth, allow('admin'), async (req, res) => {
   try {
@@ -221,8 +223,8 @@ app.delete('/api/products/:id', auth, allow('admin'), async (req, res) => {
 
 app.get('/api/orders', auth, async (req, res) => {
   const query = req.user.role === 'retailer'
-    ? { retailer: req.user.sub }
-    : req.user.role === 'delivery' ? { deliveryAgent: req.user.sub } : {};
+    ? { retailer: req.user.sub, status: { $ne: 'payment_pending' } }
+    : req.user.role === 'delivery' ? { deliveryAgent: req.user.sub, status: { $ne: 'payment_pending' } } : { status: { $ne: 'payment_pending' } };
   const orders = await Order.find(query)
     .populate('retailer', 'name phone email address')
     .populate('deliveryAgent', 'name phone')
@@ -268,8 +270,8 @@ app.post('/api/orders', auth, allow('retailer'), async (req, res) => {
     }
 
     const orderNo = `SHIV-${new Date().getFullYear()}-${Date.now().toString().slice(-8)}-${randomBytes(2).toString('hex').toUpperCase()}`;
-    const order = await Order.create({ orderNo, retailer: req.user.sub, items: snapshots, totalPaise, paymentMethod: body.paymentMethod, status: 'pending' });
-    void notifyAdminsOfNewOrder(order, req.account.name).then((result) => {
+    const order = await Order.create({ orderNo, retailer: req.user.sub, items: snapshots, totalPaise, paymentMethod: body.paymentMethod, status: body.paymentMethod === 'upi' ? 'payment_pending' : 'pending' });
+    if (body.paymentMethod === 'cod') await notifyAdminsOfNewOrder(order, req.account.name).then((result) => {
       if (!result.sent && result.reason) console.warn(`Order push not sent: ${result.reason}`);
     }).catch((error) => console.error('Order push failed:', error.message));
     res.status(201).json(order);
@@ -299,6 +301,42 @@ app.post('/api/payments/cashfree/session', auth, allow('retailer'), async (req, 
     res.json({ paymentSessionId: data.payment_session_id, orderId: order.orderNo, environment: config.cashfree.environment });
   } catch (error) {
     res.status(400).json({ error: error.message || 'Unable to create Cashfree session' });
+  }
+});
+
+app.post('/api/payments/cashfree/verify', auth, allow('retailer'), async (req, res) => {
+  try {
+    if (!config.cashfree.appId || !config.cashfree.secretKey) return res.status(503).json({ error: 'Cashfree sandbox is not configured on the server' });
+    const orderId = z.string().regex(/^[a-f\d]{24}$/i).parse(req.body?.orderId);
+    const order = await Order.findOne({ _id: orderId, retailer: req.user.sub, paymentMethod: 'upi', status: 'payment_pending' });
+    if (!order) return res.status(404).json({ error: 'Payment order not found or already processed' });
+    const baseUrl = config.cashfree.environment === 'production' ? 'https://api.cashfree.com/pg' : 'https://sandbox.cashfree.com/pg';
+    const response = await fetch(`${baseUrl}/orders/${encodeURIComponent(order.orderNo)}`, {
+      headers: { 'x-api-version': '2023-08-01', 'x-client-id': config.cashfree.appId, 'x-client-secret': config.cashfree.secretKey },
+    });
+    const data = await response.json();
+    if (!response.ok) return res.status(502).json({ error: data.message || 'Unable to verify Cashfree payment' });
+    if (data.order_status !== 'PAID') return res.status(409).json({ error: `Payment is not completed yet (${data.order_status || 'unknown'}).` });
+    order.status = 'pending';
+    await order.save();
+    await notifyAdminsOfNewOrder(order, req.account.name).then((result) => {
+      if (!result.sent && result.reason) console.warn(`Order push not sent: ${result.reason}`);
+    }).catch((error) => console.error('Order push failed:', error.message));
+    res.json(order);
+  } catch (error) {
+    res.status(400).json({ error: error.message || 'Unable to verify payment' });
+  }
+});
+
+app.post('/api/payments/cashfree/cancel', auth, allow('retailer'), async (req, res) => {
+  try {
+    const orderId = z.string().regex(/^[a-f\d]{24}$/i).parse(req.body?.orderId);
+    const order = await Order.findOneAndUpdate({ _id: orderId, retailer: req.user.sub, paymentMethod: 'upi', status: 'payment_pending' }, { $set: { status: 'cancelled' } }, { new: true });
+    if (!order) return res.json({ ok: true });
+    await Promise.all(order.items.map((item) => Product.updateOne({ _id: item.product }, { $inc: { stockUnits: item.conversionUnits * item.quantity } })));
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(400).json({ error: error.message || 'Unable to cancel payment' });
   }
 });
 

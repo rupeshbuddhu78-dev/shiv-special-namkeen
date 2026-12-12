@@ -6,19 +6,24 @@ import { config } from './config.js';
 let firebaseInitialized = false;
 
 function messagingClient() {
-  if (!firebaseInitialized) {
-    if (getApps().length === 0) {
-      if (config.firebaseServiceAccountJson) {
-        initializeApp({ credential: cert(JSON.parse(config.firebaseServiceAccountJson)) });
-      } else if (process.env.GOOGLE_APPLICATION_CREDENTIALS) {
-        initializeApp({ credential: applicationDefault() });
-      } else {
-        return null;
+  try {
+    if (!firebaseInitialized) {
+      if (getApps().length === 0) {
+        if (config.firebaseServiceAccountJson) {
+          initializeApp({ credential: cert(JSON.parse(config.firebaseServiceAccountJson)) });
+        } else if (process.env.GOOGLE_APPLICATION_CREDENTIALS) {
+          initializeApp({ credential: applicationDefault() });
+        } else {
+          return null;
+        }
       }
+      firebaseInitialized = true;
     }
-    firebaseInitialized = true;
+    return getMessaging(getApps()[0]);
+  } catch (error) {
+    console.error('Firebase messaging setup failed:', error.message);
+    return null;
   }
-  return getMessaging(getApps()[0]);
 }
 
 export async function registerAdminDevice(userId, token) {
@@ -40,15 +45,21 @@ export async function notifyAdminsOfNewOrder(order, retailerName) {
   let sent = 0;
   for (let i = 0; i < devices.length; i += 500) {
     const batch = devices.slice(i, i + 500);
-    const result = await messaging.sendEachForMulticast({
-      tokens: batch.map(({ token }) => token),
-      notification: {
-        title: 'New order placed',
-        body: `${retailerName || 'A retailer'} placed order ${order.orderNo}`,
-      },
-      data: { type: 'new_order', orderId: order._id.toString(), orderNo: order.orderNo },
-      android: { priority: 'high', notification: { sound: 'default' } },
-    });
+    let result;
+    try {
+      result = await messaging.sendEachForMulticast({
+        tokens: batch.map(({ token }) => token),
+        notification: {
+          title: 'New order placed',
+          body: `${retailerName || 'A retailer'} placed order ${order.orderNo}`,
+        },
+        data: { type: 'new_order', orderId: order._id.toString(), orderNo: order.orderNo },
+        android: { priority: 'high', notification: { sound: 'default' } },
+      });
+    } catch (error) {
+      console.error('Firebase notification send failed:', error.message);
+      return { sent, reason: 'firebase-send-failed' };
+    }
     sent += result.successCount;
     const staleByUser = new Map();
     result.responses.forEach((response, index) => {

@@ -125,6 +125,16 @@ class Api {
           Uri.parse('$apiRoot/payments/cashfree/session'),
           headers: headers,
           body: jsonEncode({'orderId': orderId}))));
+  static Future<Map<String, dynamic>> verifyCashfreePayment(String orderId) async =>
+      Map<String, dynamic>.from(_decode(await http.post(
+          Uri.parse('$apiRoot/payments/cashfree/verify'),
+          headers: headers,
+          body: jsonEncode({'orderId': orderId}))));
+  static Future<void> cancelCashfreePayment(String orderId) async =>
+      _decode(await http.post(
+          Uri.parse('$apiRoot/payments/cashfree/cancel'),
+          headers: headers,
+          body: jsonEncode({'orderId': orderId})));
 
   static Future<void> updateOrderStatus(String id, String status) async =>
       _decode(await http.patch(Uri.parse('$apiRoot/orders/$id/status'),
@@ -845,13 +855,8 @@ class _DashboardHomeState extends State<DashboardHome> {
               const SizedBox(height: 17),
               FutureBuilder<List<dynamic>>(future: orders, builder: (_, snap) {
                 final list = snap.data ?? const [];
-                final sales = list.fold<num>(0, (sum, o) => sum + (num.tryParse('${o['totalPaise'] ?? 0}') ?? 0));
                 return Row(children: [
-                  Expanded(child: _retailerMetric('Total Orders', '${list.length}', Icons.receipt_long_rounded)),
-                  const SizedBox(width: 9),
-                  Expanded(child: FutureBuilder<List<dynamic>>(future: products, builder: (_, ps) => _retailerMetric('Stock Units', '${(ps.data ?? const []).fold<int>(0, (n, p) => n + (int.tryParse('${p['stockUnits'] ?? 0}') ?? 0))}', Icons.inventory_2_rounded))),
-                  const SizedBox(width: 9),
-                  Expanded(child: _retailerMetric('Total Sales', _money(sales), Icons.currency_rupee_rounded)),
+                  Expanded(child: _retailerMetric('Orders Placed', '${list.length}', Icons.receipt_long_rounded)),
                 ]);
               }),
             ])),
@@ -859,9 +864,9 @@ class _DashboardHomeState extends State<DashboardHome> {
           Padding(padding: const EdgeInsets.fromLTRB(20, 22, 20, 30), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             _sectionTitle('Quick Actions', null, null),
             const SizedBox(height: 12),
-            Row(children: [Expanded(child: _quick('Add Stock', 'Browse products', Icons.add_box_rounded, const Color(0xFFE6F0FF), widget.onProducts)), const SizedBox(width: 10), Expanded(child: _quick('Track Orders', 'View status', Icons.local_shipping_rounded, const Color(0xFFE5F8EF), widget.onOrders))]),
+            Row(children: [Expanded(child: _quick('Place Order', 'Browse products', Icons.add_box_rounded, const Color(0xFFE6F0FF), widget.onProducts)), const SizedBox(width: 10), Expanded(child: _quick('Track Orders', 'View status', Icons.local_shipping_rounded, const Color(0xFFE5F8EF), widget.onOrders))]),
             const SizedBox(height: 10),
-            Row(children: [Expanded(child: _quick('Sales Report', 'View earnings', Icons.bar_chart_rounded, const Color(0xFFFFF1DA), widget.onOrders)), const SizedBox(width: 10), Expanded(child: _quick('Manage Shop', 'Edit profile', Icons.store_rounded, const Color(0xFFF0E7FF), widget.onOrders))]),
+            Row(children: [Expanded(child: _quick('Order History', 'View past orders', Icons.bar_chart_rounded, const Color(0xFFFFF1DA), widget.onOrders)), const SizedBox(width: 10), Expanded(child: _quick('Manage Shop', 'Edit profile', Icons.store_rounded, const Color(0xFFF0E7FF), widget.onOrders))]),
             const SizedBox(height: 25),
             Row(children: [Expanded(child: _sectionTitle('Shop Products', null, null)), TextButton(onPressed: widget.onProducts, child: const Text('View all'))]),
             const SizedBox(height: 11),
@@ -1822,7 +1827,7 @@ class _CartPageState extends State<CartPage> {
 
   Future<void> _startCashfree(Map<String, dynamic> order) async {
     final mongoId = '${order['_id'] ?? order['id'] ?? ''}';
-    if (mongoId.isEmpty) throw ApiException('Order was created but its payment reference is missing.');
+    if (mongoId.isEmpty) throw ApiException('Payment reference is missing.');
     final sessionData = await Api.cashfreeSession(mongoId);
     final environment = '${sessionData['environment']}'.toLowerCase() == 'production' ? CFEnvironment.PRODUCTION : CFEnvironment.SANDBOX;
     final session = CFSessionBuilder()
@@ -1830,9 +1835,16 @@ class _CartPageState extends State<CartPage> {
         .setOrderId('${sessionData['orderId']}')
         .setPaymentSessionId('${sessionData['paymentSessionId']}')
         .build();
-    _cashfree.setCallback((orderId) {
-      if (mounted) _finishOrder('Payment submitted', 'Cashfree payment was submitted for order $orderId. Your order will be confirmed after payment verification.');
+    _cashfree.setCallback((orderId) async {
+      try {
+        await Api.verifyCashfreePayment(mongoId);
+        if (mounted) await _finishOrder('Payment successful', 'Your online payment was verified and the order was sent to Shiv Special Namkeen.');
+      } catch (error) {
+        await Api.cancelCashfreePayment(mongoId).catchError((_) {});
+        if (mounted) _snack(context, error.toString());
+      }
     }, (CFErrorResponse error, String data) {
+      unawaited(Api.cancelCashfreePayment(mongoId).catchError((_) {}));
       if (mounted) _snack(context, 'Payment cancelled or failed: ${error.getMessage()}');
     });
     final components = <CFPaymentModes>[CFPaymentModes.UPI];
