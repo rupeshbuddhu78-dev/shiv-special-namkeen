@@ -134,11 +134,11 @@ class Api {
           Uri.parse('$apiRoot/payments/cashfree/verify'),
           headers: headers,
           body: jsonEncode({'orderId': orderId}))));
-  static Future<void> cancelCashfreePayment(String orderId) async =>
-      _decode(await http.post(
+  static Future<Map<String, dynamic>> cancelCashfreePayment(String orderId) async =>
+      Map<String, dynamic>.from(_decode(await http.post(
           Uri.parse('$apiRoot/payments/cashfree/cancel'),
           headers: headers,
-          body: jsonEncode({'orderId': orderId})));
+          body: jsonEncode({'orderId': orderId}))));
 
   static Future<void> updateOrderStatus(String id, String status) async =>
       _decode(await http.patch(Uri.parse('$apiRoot/orders/$id/status'),
@@ -579,7 +579,7 @@ class _DashboardPageState extends State<DashboardPage> {
       else if (delivery)
         const OrdersPage(deliveryMode: true)
       else
-        const ProductListPage(readOnly: true),
+        ProductListPage(readOnly: true, onOrderCompleted: () => setState(() => tab = 2)),
       if (!delivery) OrdersPage(adminMode: admin),
       if (admin) const NotificationsPage(),
       if (admin) const FinancePage(),
@@ -707,8 +707,16 @@ class _DashboardHomeState extends State<DashboardHome> {
   }
 
   Future<void> refresh() async {
-    setState(() { products = Api.products(); orders = Api.orders(); });
-    await Future.wait([products, orders]);
+    try {
+      final result = await Future.wait<dynamic>([Api.products(), Api.orders()]);
+      if (!mounted) return;
+      setState(() {
+        products = Future.value(result[0] as List<dynamic>);
+        orders = Future.value(result[1] as List<dynamic>);
+      });
+    } catch (_) {
+      // Keep the last successful dashboard data during a brief network gap.
+    }
   }
 
   @override
@@ -961,6 +969,22 @@ String _dateTimeLabel(dynamic value) {
   final hour = date.hour % 12 == 0 ? 12 : date.hour % 12;
   final minute = '${date.minute}'.padLeft(2, '0');
   return '$day/$month/${date.year}  $hour:$minute ${date.hour >= 12 ? 'PM' : 'AM'}';
+}
+Color _orderStatusColor(String status) {
+  switch (status.toLowerCase()) {
+    case 'confirmed':
+    case 'delivered':
+      return Colors.green.shade700;
+    case 'packed':
+    case 'dispatched':
+      return blue;
+    case 'payment_pending':
+      return Colors.orange.shade800;
+    case 'cancelled':
+      return Colors.red.shade700;
+    default:
+      return Colors.amber.shade800;
+  }
 }
 String _startingPrice(dynamic product) {
   final p = product is Map ? product : <String, dynamic>{};
@@ -1319,6 +1343,7 @@ class InvoiceService {
 class _OrdersPageState extends State<OrdersPage> {
   late Future<List<dynamic>> future = Api.orders();
   Timer? _refreshTimer;
+  bool _refreshing = false;
 
   @override
   void initState() {
@@ -1334,19 +1359,25 @@ class _OrdersPageState extends State<OrdersPage> {
     super.dispose();
   }
   Future<void> refresh() async {
-    setState(() {
-      future = Api.orders();
-    });
-    await future;
+    if (_refreshing) return;
+    _refreshing = true;
+    try {
+      final latest = await Api.orders();
+      if (mounted) setState(() => future = Future.value(latest));
+    } catch (_) {
+      // Keep showing the last successful list during a brief network gap.
+    } finally {
+      _refreshing = false;
+    }
   }
 
   @override
   Widget build(BuildContext context) => FutureBuilder<List<dynamic>>(
       future: future,
       builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting)
+        if (snapshot.connectionState == ConnectionState.waiting && !snapshot.hasData)
           return const Center(child: CircularProgressIndicator());
-        if (snapshot.hasError)
+        if (snapshot.hasError && !snapshot.hasData)
           return _state('Could not load orders', snapshot.error.toString(),
               onRetry: refresh);
         final list = snapshot.data ?? [];
@@ -1428,7 +1459,8 @@ class _OrdersPageState extends State<OrdersPage> {
           const SizedBox(height: 10),
           Wrap(spacing: 8, runSpacing: 6, children: [
             Chip(
-                label: Text(status.toUpperCase()),
+                label: Text(status == 'payment_pending' ? 'PAYMENT VERIFYING' : status.toUpperCase(), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800)),
+                backgroundColor: _orderStatusColor(status),
                 visualDensity: VisualDensity.compact),
             if (dateLabel.isNotEmpty)
               Chip(
@@ -1547,8 +1579,9 @@ class _NotificationsPageState extends State<NotificationsPage> {
 }
 
 class ProductListPage extends StatefulWidget {
-  const ProductListPage({super.key, this.readOnly = false});
+  const ProductListPage({super.key, this.readOnly = false, this.onOrderCompleted});
   final bool readOnly;
+  final VoidCallback? onOrderCompleted;
   @override
   State<ProductListPage> createState() => _ProductListPageState();
 }
@@ -1636,7 +1669,7 @@ class _ProductListPageState extends State<ProductListPage> {
                           onPressed: () => Navigator.push<void>(
                               context,
                               MaterialPageRoute(
-                                  builder: (_) => const CartPage())),
+                                  builder: (_) => CartPage(onOrderCompleted: widget.onOrderCompleted))),
                           icon: const Icon(Icons.shopping_cart_outlined),
                           label: Text(
                               'Review cart  •  ${CartStore.count} packs  •  ${_money(CartStore.totalPaise)}'),
@@ -1997,7 +2030,7 @@ class _CartPageState extends State<CartPage> {
     } catch (e) {
       final orderId = createdOrder?['_id']?.toString();
       if (paymentMethod == 'upi' && orderId != null && orderId.isNotEmpty) {
-        await Api.cancelCashfreePayment(orderId).catchError((_) {});
+        await _cancelOrKeepPending(orderId);
       }
       if (mounted) _snack(context, e.toString());
     } finally {
@@ -2020,12 +2053,15 @@ class _CartPageState extends State<CartPage> {
         await Api.verifyCashfreePayment(mongoId);
         if (mounted) await _finishOrder('Payment successful', 'Your online payment was verified and the order was sent to Shiv Special Namkeen.');
       } catch (error) {
-        await Api.cancelCashfreePayment(mongoId).catchError((_) {});
+        final keptPending = await _cancelOrKeepPending(mongoId);
+        if (keptPending) return;
         if (mounted) _snack(context, error.toString());
       }
     }, (CFErrorResponse error, String data) {
-      unawaited(Api.cancelCashfreePayment(mongoId).catchError((_) {}));
-      if (mounted) _snack(context, 'Payment cancelled or failed: ${error.getMessage()}');
+      unawaited(() async {
+        final keptPending = await _cancelOrKeepPending(mongoId);
+        if (mounted && !keptPending) _snack(context, 'Payment cancelled or failed: ${error.getMessage()}');
+      }());
     });
     final components = <CFPaymentModes>[CFPaymentModes.UPI];
     final component = CFPaymentComponentBuilder().setComponents(components).build();
@@ -2039,6 +2075,17 @@ class _CartPageState extends State<CartPage> {
         .setTheme(theme)
         .build();
     _cashfree.doPayment(payment);
+  }
+
+  Future<bool> _cancelOrKeepPending(String orderId) async {
+    try {
+      final result = await Api.cancelCashfreePayment(orderId);
+      if (result['paymentPending'] == true) {
+        if (mounted) _snack(context, 'Payment is still being verified. Amount debited ho sakta hai—please dobara payment na karein.');
+        return true;
+      }
+    } catch (_) {}
+    return false;
   }
 
   Future<void> _finishOrder(String title, String message) async {

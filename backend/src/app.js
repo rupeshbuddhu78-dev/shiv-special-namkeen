@@ -225,7 +225,7 @@ app.delete('/api/products/:id', auth, allow('admin'), async (req, res) => {
 
 app.get('/api/orders', auth, async (req, res) => {
   const query = req.user.role === 'retailer'
-    ? { retailer: req.user.sub, status: { $ne: 'payment_pending' } }
+    ? { retailer: req.user.sub }
     : req.user.role === 'delivery' ? { deliveryAgent: req.user.sub, status: { $ne: 'payment_pending' } } : { status: { $ne: 'payment_pending' } };
   const orders = await Order.find(query)
     .populate('retailer', 'name phone email address')
@@ -355,7 +355,32 @@ app.post('/api/payments/cashfree/cancel', auth, allow('retailer'), async (req, r
     // A checkout that never reaches PAID is not a real order. Delete the
     // payment placeholder and release its reserved stock instead of exposing
     // a cancelled order in retailer history or the admin queue.
-    const order = await Order.findOneAndDelete({ _id: orderId, retailer: req.user.sub, paymentMethod: 'upi', status: 'payment_pending' });
+    const pending = await Order.findOne({ _id: orderId, retailer: req.user.sub, paymentMethod: 'upi', status: 'payment_pending' });
+    if (!pending) return res.json({ ok: true });
+    // Never delete a payment placeholder while Cashfree is still processing:
+    // the customer's bank may already have debited them. Keep it hidden from
+    // admin until PAID, but return it to the retailer as verification_pending.
+    if (cashfreeConfigured()) {
+      const response = await fetch(`${cashfreeBaseUrl}/orders/${encodeURIComponent(pending.orderNo)}`, {
+        headers: { 'x-api-version': '2023-08-01', 'x-client-id': config.cashfree.appId, 'x-client-secret': config.cashfree.secretKey },
+      });
+      if (!response.ok && response.status !== 404) return res.json({ ok: false, paymentPending: true, message: 'Payment is still being verified. Please do not pay again.' });
+      if (response.status !== 404) {
+        const data = await response.json();
+        if (data.order_status === 'PAID') {
+          const paidOrder = await Order.findOneAndUpdate(
+            { _id: pending._id, retailer: req.user.sub, status: 'payment_pending' },
+            { $set: { status: 'pending' } }, { new: true },
+          );
+          if (paidOrder) await notifyAdminsOfNewOrder(paidOrder, req.account.name).catch((error) => console.error('Order push failed:', error.message));
+          return res.json({ ok: true, paid: true, order: paidOrder });
+        }
+        if (!['FAILED', 'EXPIRED', 'CANCELLED'].includes(data.order_status)) {
+          return res.json({ ok: false, paymentPending: true, message: `Payment is still being verified (${data.order_status || 'pending'}). Please do not pay again.` });
+        }
+      }
+    }
+    const order = await Order.findOneAndDelete({ _id: pending._id, retailer: req.user.sub, paymentMethod: 'upi', status: 'payment_pending' });
     if (!order) return res.json({ ok: true });
     await Promise.all(order.items.map((item) => Product.updateOne({ _id: item.product }, { $inc: { stockUnits: item.conversionUnits * item.quantity } })));
     res.json({ ok: true });
