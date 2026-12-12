@@ -602,7 +602,9 @@ class _DashboardPageState extends State<DashboardPage> {
                               : () => Navigator.push<void>(
                                     context,
                                     MaterialPageRoute(
-                                        builder: (_) => const CartPage()),
+                                        builder: (_) => CartPage(
+                                              onOrderCompleted: () => setState(() => tab = 2),
+                                            )),
                                   ),
                           icon: const Icon(Icons.shopping_cart_outlined),
                         ),
@@ -684,6 +686,21 @@ class DashboardHome extends StatefulWidget {
 class _DashboardHomeState extends State<DashboardHome> {
   late Future<List<dynamic>> products = Api.products();
   late Future<List<dynamic>> orders = Api.orders();
+  Timer? _refreshTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshTimer = Timer.periodic(const Duration(seconds: 20), (_) {
+      if (mounted) unawaited(refresh());
+    });
+  }
+
+  @override
+  void dispose() {
+    _refreshTimer?.cancel();
+    super.dispose();
+  }
 
   Future<void> refresh() async {
     setState(() { products = Api.products(); orders = Api.orders(); });
@@ -932,6 +949,15 @@ class _DashboardHomeState extends State<DashboardHome> {
 
 String _money(dynamic paise) =>
     '₹${((num.tryParse('$paise') ?? 0) / 100).toStringAsFixed(0)}';
+String _dateTimeLabel(dynamic value) {
+  final date = DateTime.tryParse('$value')?.toLocal();
+  if (date == null) return '';
+  final day = '${date.day}'.padLeft(2, '0');
+  final month = '${date.month}'.padLeft(2, '0');
+  final hour = date.hour % 12 == 0 ? 12 : date.hour % 12;
+  final minute = '${date.minute}'.padLeft(2, '0');
+  return '$day/$month/${date.year}  $hour:$minute ${date.hour >= 12 ? 'PM' : 'AM'}';
+}
 String _startingPrice(dynamic product) {
   final p = product is Map ? product : <String, dynamic>{};
   final packs = p['packaging'];
@@ -1208,6 +1234,21 @@ class OrdersPage extends StatefulWidget {
 
 class _OrdersPageState extends State<OrdersPage> {
   late Future<List<dynamic>> future = Api.orders();
+  Timer? _refreshTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshTimer = Timer.periodic(const Duration(seconds: 12), (_) {
+      if (mounted) unawaited(refresh());
+    });
+  }
+
+  @override
+  void dispose() {
+    _refreshTimer?.cancel();
+    super.dispose();
+  }
   Future<void> refresh() async {
     setState(() {
       future = Api.orders();
@@ -1248,10 +1289,7 @@ class _OrdersPageState extends State<OrdersPage> {
         ? '${o['retailer']['name'] ?? 'Retailer'}'
         : 'Retailer';
     final items = o['items'] is List ? o['items'] as List : const [];
-    final date = DateTime.tryParse('${o['createdAt'] ?? ''}');
-    final dateLabel = date == null
-        ? ''
-        : '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year}';
+    final dateLabel = _dateTimeLabel(o['createdAt']);
     final menuItems = widget.deliveryMode
         ? const [
             PopupMenuItem(value: 'dispatched', child: Text('Out for delivery')),
@@ -1327,7 +1365,7 @@ class _OrdersPageState extends State<OrdersPage> {
               Row(crossAxisAlignment: CrossAxisAlignment.start, children: [const Icon(Icons.location_on_outlined, size: 18, color: blue), const SizedBox(width: 6), Expanded(child: Text('${o['retailer']['address']}'))]),
             ],
             const SizedBox(height: 7),
-            Chip(avatar: const Icon(Icons.payments_outlined, size: 16), label: Text('${o['paymentMethod'] == 'upi' ? 'Online payment' : 'Cash on delivery'}'), visualDensity: VisualDensity.compact),
+            Chip(avatar: const Icon(Icons.payments_outlined, size: 16), label: Text('${o['paymentMethod'] == 'upi' ? 'Online payment' : 'Cash on delivery'} • ${status.toUpperCase()}'), visualDensity: VisualDensity.compact),
             const Divider(height: 18),
           ],
           for (final item in items)
@@ -1338,7 +1376,7 @@ class _OrdersPageState extends State<OrdersPage> {
                 const SizedBox(width: 9),
                 Expanded(
                     child: Text(
-                        '${item['name'] ?? 'Namkeen'} • ${item['packaging'] ?? ''} × ${item['quantity'] ?? 1}',
+                        '${item['name'] ?? 'Namkeen'} • ${item['packaging'] ?? ''}\nQty: ${item['quantity'] ?? 1}  •  Unit: ${_money(item['unitPricePaise'] ?? 0)}',
                         style: const TextStyle(fontSize: 13))),
                 Text(
                     _money(
@@ -1835,7 +1873,8 @@ class ProductPhoto extends StatelessWidget {
 }
 
 class CartPage extends StatefulWidget {
-  const CartPage({super.key});
+  const CartPage({super.key, this.onOrderCompleted});
+  final VoidCallback? onOrderCompleted;
   @override
   State<CartPage> createState() => _CartPageState();
 }
@@ -1911,7 +1950,10 @@ class _CartPageState extends State<CartPage> {
       content: Text(message),
       actions: [FilledButton(onPressed: () => Navigator.pop(c), child: const Text('Done'))],
     ));
-    if (mounted) Navigator.pop(context);
+    if (mounted) {
+      widget.onOrderCompleted?.call();
+      Navigator.pop(context);
+    }
   }
 
   @override

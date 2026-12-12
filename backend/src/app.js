@@ -352,7 +352,10 @@ app.post('/api/payments/cashfree/verify', auth, allow('retailer'), async (req, r
 app.post('/api/payments/cashfree/cancel', auth, allow('retailer'), async (req, res) => {
   try {
     const orderId = z.string().regex(/^[a-f\d]{24}$/i).parse(req.body?.orderId);
-    const order = await Order.findOneAndUpdate({ _id: orderId, retailer: req.user.sub, paymentMethod: 'upi', status: 'payment_pending' }, { $set: { status: 'cancelled' } }, { new: true });
+    // A checkout that never reaches PAID is not a real order. Delete the
+    // payment placeholder and release its reserved stock instead of exposing
+    // a cancelled order in retailer history or the admin queue.
+    const order = await Order.findOneAndDelete({ _id: orderId, retailer: req.user.sub, paymentMethod: 'upi', status: 'payment_pending' });
     if (!order) return res.json({ ok: true });
     await Promise.all(order.items.map((item) => Product.updateOne({ _id: item.product }, { $inc: { stockUnits: item.conversionUnits * item.quantity } })));
     res.json({ ok: true });
