@@ -1384,7 +1384,7 @@ class InvoiceService {
 }
 
 class _OrdersPageState extends State<OrdersPage> {
-  late Future<List<dynamic>> future = Api.orders();
+  late Future<List<dynamic>> future = _loadOrders();
   Timer? _refreshTimer;
   bool _refreshing = false;
   final Set<String> _expandedOrders = <String>{};
@@ -1406,13 +1406,31 @@ class _OrdersPageState extends State<OrdersPage> {
     if (_refreshing) return;
     _refreshing = true;
     try {
-      final latest = await Api.orders();
+      final latest = await _loadOrders();
       if (mounted) setState(() => future = Future.value(latest));
     } catch (_) {
       // Keep showing the last successful list during a brief network gap.
     } finally {
       _refreshing = false;
     }
+  }
+
+  Future<List<dynamic>> _loadOrders() async {
+    var latest = await Api.orders();
+    if (!widget.adminMode && !widget.deliveryMode) {
+      final pending = latest.where((o) => o is Map && '${o['status']}' == 'payment_pending').toList();
+      for (final order in pending) {
+        final id = '${order['_id'] ?? order['id'] ?? ''}';
+        if (id.isEmpty) continue;
+        try {
+          await Api.verifyCashfreePayment(id);
+        } catch (_) {
+          // Cashfree may still be processing; keep the safe pending order visible.
+        }
+      }
+      if (pending.isNotEmpty) latest = await Api.orders();
+    }
+    return latest;
   }
 
   @override
@@ -1594,7 +1612,14 @@ class _OrdersPageState extends State<OrdersPage> {
   }
 
   Widget _statusTimeline(Map o) {
-    final events = o['statusHistory'] is List ? o['statusHistory'] as List : const [];
+    final stored = o['statusHistory'] is List ? o['statusHistory'] as List : const [];
+    final events = stored.isNotEmpty
+        ? stored
+        : <dynamic>[
+            {'status': 'pending', 'note': 'Order placed', 'at': o['createdAt']},
+            if ('${o['status'] ?? 'pending'}' != 'pending')
+              {'status': o['status'], 'note': 'Current order status', 'at': o['updatedAt'] ?? o['createdAt']},
+          ];
     if (events.isEmpty) return const SizedBox.shrink();
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       const Text('Order tracking', style: TextStyle(color: navy, fontWeight: FontWeight.w900, fontSize: 16)),
@@ -2107,6 +2132,7 @@ class CartPage extends StatefulWidget {
 
 class _CartPageState extends State<CartPage> {
   bool busy = false;
+  bool _orderFinished = false;
   String paymentMethod = 'cod';
   final CFPaymentGatewayService _cashfree = CFPaymentGatewayService();
 
@@ -2144,16 +2170,15 @@ class _CartPageState extends State<CartPage> {
     _cashfree.setCallback((orderId) async {
       try {
         await Api.verifyCashfreePayment(mongoId);
-        if (mounted) await _finishOrder('Payment successful', 'Your online payment was verified and the order was sent to Shiv Special Namkeen.');
+        if (mounted && !_orderFinished) await _finishOrder('Payment successful', 'Your online payment was verified and the order was sent to Shiv Special Namkeen.');
       } catch (error) {
-        final keptPending = await _cancelOrKeepPending(mongoId);
-        if (keptPending) return;
-        if (mounted) _snack(context, error.toString());
+        unawaited(_reconcilePayment(mongoId));
+        if (mounted) _snack(context, 'Payment is being verified. Please do not pay again.');
       }
     }, (CFErrorResponse error, String data) {
       unawaited(() async {
-        final keptPending = await _cancelOrKeepPending(mongoId);
-        if (mounted && !keptPending) _snack(context, 'Payment cancelled or failed: ${error.getMessage()}');
+        await _reconcilePayment(mongoId);
+        if (mounted && !_orderFinished) _snack(context, 'Payment is being verified. Please do not pay again.');
       }());
     });
     final components = <CFPaymentModes>[CFPaymentModes.UPI];
@@ -2168,6 +2193,28 @@ class _CartPageState extends State<CartPage> {
         .setTheme(theme)
         .build();
     _cashfree.doPayment(payment);
+    unawaited(_reconcilePayment(mongoId));
+  }
+
+  Future<void> _reconcilePayment(String orderId) async {
+    for (var attempt = 0; attempt < 24 && !_orderFinished; attempt++) {
+      try {
+        await Api.verifyCashfreePayment(orderId);
+        if (mounted && !_orderFinished) {
+          await _finishOrder('Payment successful', 'Your online payment was verified and the order was sent to Shiv Special Namkeen.');
+        }
+        return;
+      } on ApiException catch (error) {
+        final message = error.toString().toLowerCase();
+        if (message.contains('already processed') || message.contains('not found')) return;
+        if (!message.contains('not completed') && !message.contains('pending') && !message.contains('processing')) {
+          if (attempt >= 3) return;
+        }
+      } catch (_) {
+        if (attempt >= 3) return;
+      }
+      await Future<void>.delayed(const Duration(seconds: 5));
+    }
   }
 
   Future<bool> _cancelOrKeepPending(String orderId) async {
@@ -2182,6 +2229,8 @@ class _CartPageState extends State<CartPage> {
   }
 
   Future<void> _finishOrder(String title, String message) async {
+    if (_orderFinished) return;
+    _orderFinished = true;
     CartStore.clear();
     if (!mounted) return;
     await showDialog<void>(context: context, builder: (c) => AlertDialog(
