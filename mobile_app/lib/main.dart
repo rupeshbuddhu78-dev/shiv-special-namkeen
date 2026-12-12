@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:http/http.dart' as http;
+import 'package:http_parser/http_parser.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 Future<void> main() async {
@@ -133,7 +134,16 @@ class Api {
         http.MultipartRequest('POST', Uri.parse('$apiRoot/uploads/image'));
     if (token != null) request.headers['Authorization'] = 'Bearer $token';
     request.fields['folder'] = folder;
-    request.files.add(await http.MultipartFile.fromPath('image', file.path));
+    final filename = file.name.toLowerCase();
+    final contentType = filename.endsWith('.jpg') || filename.endsWith('.jpeg')
+        ? MediaType('image', 'jpeg')
+        : filename.endsWith('.png')
+            ? MediaType('image', 'png')
+            : filename.endsWith('.webp')
+                ? MediaType('image', 'webp')
+                : null;
+    request.files.add(await http.MultipartFile.fromPath('image', file.path,
+        contentType: contentType));
     onProgress?.call(.35);
     final response = await http.Response.fromStream(await request.send());
     onProgress?.call(.92);
