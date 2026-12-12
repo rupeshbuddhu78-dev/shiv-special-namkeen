@@ -861,7 +861,7 @@ class _DashboardHomeState extends State<DashboardHome> {
             const SizedBox(height: 12),
             Row(children: [Expanded(child: _quick('Add Stock', 'Browse products', Icons.add_box_rounded, const Color(0xFFE6F0FF), widget.onProducts)), const SizedBox(width: 10), Expanded(child: _quick('Track Orders', 'View status', Icons.local_shipping_rounded, const Color(0xFFE5F8EF), widget.onOrders))]),
             const SizedBox(height: 10),
-            Row(children: [Expanded(child: _quick('Sales Report', 'View earnings', Icons.bar_chart_rounded, const Color(0xFFFFF1DA), widget.onOrders)), const SizedBox(width: 10), Expanded(child: _quick('Manage Shop', 'Edit profile', Icons.store_rounded, widget.onOrders))]),
+            Row(children: [Expanded(child: _quick('Sales Report', 'View earnings', Icons.bar_chart_rounded, const Color(0xFFFFF1DA), widget.onOrders)), const SizedBox(width: 10), Expanded(child: _quick('Manage Shop', 'Edit profile', Icons.store_rounded, const Color(0xFFF0E7FF), widget.onOrders))]),
             const SizedBox(height: 25),
             Row(children: [Expanded(child: _sectionTitle('Shop Products', null, null)), TextButton(onPressed: widget.onProducts, child: const Text('View all'))]),
             const SizedBox(height: 11),
