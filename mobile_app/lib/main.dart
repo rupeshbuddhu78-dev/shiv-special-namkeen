@@ -486,7 +486,12 @@ class _DashboardPageState extends State<DashboardPage> {
                     icon: const Icon(Icons.logout_rounded))
               ]),
       body: IndexedStack(index: tab, children: views),
-      bottomNavigationBar: NavigationBar(
+      bottomNavigationBar: NavigationBarTheme(
+          data: NavigationBarThemeData(
+            height: 76,
+            labelTextStyle: MaterialStatePropertyAll(TextStyle(fontSize: 10, fontWeight: FontWeight.w700)),
+          ),
+          child: NavigationBar(
           selectedIndex: tab,
           onDestinationSelected: (v) => setState(() => tab = v),
           destinations: [
@@ -500,14 +505,14 @@ class _DashboardPageState extends State<DashboardPage> {
                     : delivery
                         ? Icons.local_shipping_outlined
                         : Icons.storefront_outlined),
-                label: destinations[1]),
+                label: admin ? 'Product' : delivery ? 'Deliveries' : 'Shop'),
             if (!delivery)
               const NavigationDestination(
                   icon: Icon(Icons.receipt_long_outlined), label: 'Orders'),
             if (admin) ...[
               const NavigationDestination(
                   icon: Icon(Icons.notifications_none_outlined),
-                  label: 'Notifications'),
+                  label: 'Alerts'),
               const NavigationDestination(
                   icon: Icon(Icons.account_balance_wallet_outlined),
                   label: 'Finance'),
@@ -515,6 +520,7 @@ class _DashboardPageState extends State<DashboardPage> {
             const NavigationDestination(
                 icon: Icon(Icons.person_outline), label: 'Account')
           ]),
+          ),
     );
   }
 }
@@ -575,7 +581,7 @@ class _DashboardHomeState extends State<DashboardHome> {
     child: SafeArea(bottom: false, child: Row(children: [
       _headerIcon(Icons.menu_rounded),
       const SizedBox(width: 10),
-      Container(width: 42, height: 42, decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12)), child: const Icon(Icons.local_dining_rounded, color: blue, size: 27)),
+      Container(width: 46, height: 46, decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(13)), child: ClipRRect(borderRadius: BorderRadius.circular(13), child: Image.asset('assets/images/shiv-special-namkeen-logo.png', fit: BoxFit.cover))),
       const SizedBox(width: 12),
       const Expanded(child: Text('Home', style: TextStyle(color: Colors.white, fontSize: 27, fontWeight: FontWeight.w900))),
       _headerIcon(Icons.notifications_none_rounded, badge: '3', onPressed: widget.onNotifications),
@@ -626,15 +632,18 @@ class _DashboardHomeState extends State<DashboardHome> {
       final list = productSnapshot.data ?? [];
       final stock = list.fold<int>(0, (sum, p) => sum + ((p is Map ? int.tryParse('${p['stockUnits']}') : null) ?? 0));
       return FutureBuilder<List<dynamic>>(future: orders, builder: (context, orderSnapshot) => Row(children: [
-        Expanded(child: _metric('Products', '${list.length}', Icons.inventory_2_rounded, const Color(0xFFE7F0FF))),
+        Expanded(child: _metric('Products', '${list.length}', Icons.inventory_2_rounded, const Color(0xFFE7F0FF), widget.onProducts)),
         const SizedBox(width: 10),
-        Expanded(child: _metric('Orders', '${orderSnapshot.data?.length ?? 0}', Icons.shopping_bag_rounded, const Color(0xFFDFF8E9))),
+        Expanded(child: _metric('Orders', '${orderSnapshot.data?.length ?? 0}', Icons.shopping_bag_rounded, const Color(0xFFDFF8E9), widget.onOrders)),
         const SizedBox(width: 10),
-        Expanded(child: _metric('Stock Pieces', '$stock', Icons.warehouse_rounded, const Color(0xFFFFEFD6))),
+        Expanded(child: _metric('Stock Pieces', '$stock', Icons.warehouse_rounded, const Color(0xFFFFEFD6), widget.onProducts)),
       ]));
     });
 
-  Widget _metric(String label, String value, IconData icon, Color background) => Container(padding: const EdgeInsets.fromLTRB(12, 15, 8, 13), decoration: BoxDecoration(color: background, borderRadius: BorderRadius.circular(20), border: Border.all(color: Colors.white, width: 1.2)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Icon(icon, color: blue, size: 29), const SizedBox(height: 8), Text(value, style: const TextStyle(color: navy, fontSize: 25, fontWeight: FontWeight.w900)), Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: navy, fontSize: 11, fontWeight: FontWeight.w700)), const SizedBox(height: 7), const Row(children: [Text('View', style: TextStyle(color: blue, fontWeight: FontWeight.w800)), SizedBox(width: 5), Icon(Icons.arrow_forward_rounded, color: blue, size: 17)])]));
+  Widget _metric(String label, String value, IconData icon, Color background, VoidCallback onTap) => InkWell(
+    onTap: onTap,
+    borderRadius: BorderRadius.circular(20),
+    child: Container(padding: const EdgeInsets.fromLTRB(12, 15, 8, 13), decoration: BoxDecoration(color: background, borderRadius: BorderRadius.circular(20), border: Border.all(color: Colors.white, width: 1.2)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Icon(icon, color: blue, size: 29), const SizedBox(height: 8), Text(value, style: const TextStyle(color: navy, fontSize: 25, fontWeight: FontWeight.w900)), Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: navy, fontSize: 11, fontWeight: FontWeight.w700)), const SizedBox(height: 7), const Row(children: [Text('View', style: TextStyle(color: blue, fontWeight: FontWeight.w800)), SizedBox(width: 5), Icon(Icons.arrow_forward_rounded, color: blue, size: 17)])])));
 
   Widget _sectionTitle(String title, String? action, VoidCallback? onTap) => Row(children: [Container(width: 8, height: 35, decoration: BoxDecoration(color: blue, borderRadius: BorderRadius.circular(8))), const SizedBox(width: 10), Expanded(child: Text(title, style: const TextStyle(color: navy, fontSize: 23, fontWeight: FontWeight.w900))), if (action != null) TextButton.icon(onPressed: onTap, icon: const Icon(Icons.arrow_forward_rounded, size: 18), label: Text(action), style: TextButton.styleFrom(foregroundColor: blue, textStyle: const TextStyle(fontWeight: FontWeight.w800))) ]);
 
@@ -664,7 +673,7 @@ class _DashboardHomeState extends State<DashboardHome> {
         },
       );
 
-  Widget _homeProduct(dynamic data) { final p = data is Map ? data : <String, dynamic>{}; return SizedBox(width: 156, child: InkWell(onTap: widget.admin ? () async { final saved = await Navigator.push<bool>(context, MaterialPageRoute(builder: (_) => ProductEditorPage(product: Map<String, dynamic>.from(p)))); if (saved == true) refresh(); } : null, borderRadius: BorderRadius.circular(12), child: Card(clipBehavior: Clip.antiAlias, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Expanded(child: ProductPhoto(product: p, fit: BoxFit.contain)), Padding(padding: const EdgeInsets.fromLTRB(10, 2, 10, 10), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('${p['name'] ?? 'Namkeen'}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700)), Text(_startingPrice(p), style: const TextStyle(color: navy, fontWeight: FontWeight.w800))]))])))); }
+  Widget _homeProduct(dynamic data) { final p = data is Map ? data : <String, dynamic>{}; return SizedBox(width: 156, child: InkWell(onTap: widget.admin ? widget.onProducts : null, borderRadius: BorderRadius.circular(12), child: Card(clipBehavior: Clip.antiAlias, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Expanded(child: ProductPhoto(product: p, fit: BoxFit.contain)), Padding(padding: const EdgeInsets.fromLTRB(10, 2, 10, 10), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('${p['name'] ?? 'Namkeen'}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700)), Text(_startingPrice(p), style: const TextStyle(color: navy, fontWeight: FontWeight.w800))]))])))); }
 
   Widget _quickAccess() => Row(children: [Expanded(child: _quick('New Orders', 'Review & Confirm', Icons.receipt_long_rounded, const Color(0xFFE5EEFF), widget.onOrders)), const SizedBox(width: 8), Expanded(child: _quick('Finance', 'Check Earnings', Icons.bar_chart_rounded, const Color(0xFFDFF8E9), widget.onFinance)), const SizedBox(width: 8), Expanded(child: _quick('Reports', 'View Reports', Icons.folder_copy_rounded, const Color(0xFFF0E1FF), () {})), const SizedBox(width: 8), Expanded(child: _quick('Settings', 'Manage App', Icons.settings_rounded, const Color(0xFFFFE8D9), () {}))]);
 
