@@ -1,0 +1,6 @@
+Cashfree Flutter integration research (2026-12-12):
+- Official docs: https://www.cashfree.com/docs/payments/online/mobile/flutter
+- Pub package: https://pub.dev/packages/flutter_cashfree_pg_sdk
+- Package API docs: https://pub.dev/documentation/flutter_cashfree_pg_sdk/latest/
+- GitHub SDK repo: https://github.com/cashfree/flutter-cashfree-pg-sdk
+Search result reported current SDK package line v2.7.0+55. Existing backend already exposes POST /api/payments/cashfree/session and GET /api/payments/config; Flutter app did not yet invoke Cashfree SDK.
