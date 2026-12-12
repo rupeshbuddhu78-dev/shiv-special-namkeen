@@ -17,6 +17,10 @@ import 'package:flutter_cashfree_pg_sdk/utils/cfenums.dart';
 import 'package:flutter_cashfree_pg_sdk/api/cfpaymentcomponents/cfpaymentcomponent.dart';
 import 'package:flutter_cashfree_pg_sdk/api/cftheme/cftheme.dart';
 import 'package:flutter_cashfree_pg_sdk/api/cfpayment/cfdropcheckoutpayment.dart';
+import 'package:pdf/pdf.dart' as pdf;
+import 'package:pdf/widgets.dart' as pw;
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -1232,6 +1236,86 @@ class OrdersPage extends StatefulWidget {
   State<OrdersPage> createState() => _OrdersPageState();
 }
 
+class InvoiceService {
+  static Future<void> download(Map order) async {
+    final invoiceNo = '${order['orderNo'] ?? order['orderNumber'] ?? order['id'] ?? order['_id'] ?? 'ORDER'}';
+    final items = order['items'] is List ? order['items'] as List : const [];
+    final retailer = order['retailer'] is Map ? order['retailer'] as Map : const {};
+    final created = _dateTimeLabel(order['createdAt']);
+    final totalPaise = num.tryParse('${order['totalPaise'] ?? 0}') ?? 0;
+    final document = pw.Document();
+    final navyPdf = pdf.PdfColor.fromInt(0xFF092F66);
+    final bluePdf = pdf.PdfColor.fromInt(0xFF1769AA);
+    String money(dynamic paise) => '₹${((num.tryParse('$paise') ?? 0) / 100).toStringAsFixed(2)}';
+    document.addPage(pw.MultiPage(
+      pageFormat: pdf.PdfPageFormat.a4,
+      margin: const pw.EdgeInsets.all(34),
+      build: (context) => [
+        pw.Container(
+          padding: const pw.EdgeInsets.all(18),
+          decoration: pw.BoxDecoration(color: navyPdf, borderRadius: pw.BorderRadius.circular(8)),
+          child: pw.Row(mainAxisAlignment: pw.MainAxisAlignment.spaceBetween, children: [
+            pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.start, children: [
+              pw.Text('SHIV SPECIAL NAMKEEN', style: pw.TextStyle(color: pdf.PdfColors.white, fontSize: 19, fontWeight: pw.FontWeight.bold)),
+              pw.SizedBox(height: 5),
+              pw.Text('Wholesale Namkeen & Snacks', style: pw.TextStyle(color: pdf.PdfColors.white, fontSize: 9)),
+            ]),
+            pw.Text('INVOICE', style: pw.TextStyle(color: pdf.PdfColors.white, fontSize: 24, fontWeight: pw.FontWeight.bold)),
+          ]),
+        ),
+        pw.SizedBox(height: 20),
+        pw.Row(crossAxisAlignment: pw.CrossAxisAlignment.start, mainAxisAlignment: pw.MainAxisAlignment.spaceBetween, children: [
+          pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.start, children: [
+            pw.Text('BILL TO', style: pw.TextStyle(color: bluePdf, fontSize: 9, fontWeight: pw.FontWeight.bold)),
+            pw.SizedBox(height: 5),
+            pw.Text('${retailer['name'] ?? 'Retailer'}', style: pw.TextStyle(fontSize: 13, fontWeight: pw.FontWeight.bold)),
+            if ('${retailer['phone'] ?? ''}'.trim().isNotEmpty) pw.Text('${retailer['phone']}'),
+            if ('${retailer['address'] ?? ''}'.trim().isNotEmpty) pw.SizedBox(width: 230, child: pw.Text('${retailer['address']}')),
+          ]),
+          pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.end, children: [
+            pw.Text('Invoice No: $invoiceNo', style: pw.TextStyle(fontWeight: pw.FontWeight.bold)),
+            pw.SizedBox(height: 4),
+            pw.Text('Date & Time: ${created.isEmpty ? '—' : created}'),
+            pw.Text('Payment: ${order['paymentMethod'] == 'upi' ? 'Online payment' : 'Cash on delivery'}'),
+            pw.Text('Status: ${'${order['status'] ?? 'pending'}'.toUpperCase()}'),
+          ]),
+        ]),
+        pw.SizedBox(height: 22),
+        pw.Table.fromTextArray(
+          headers: const ['#', 'Item description', 'Packaging', 'Qty', 'Unit price', 'Amount'],
+          data: [
+            for (var i = 0; i < items.length; i++)
+              (() {
+                final item = items[i] is Map ? items[i] as Map : const {};
+                final qty = num.tryParse('${item['quantity'] ?? 1}') ?? 1;
+                final unit = num.tryParse('${item['unitPricePaise'] ?? 0}') ?? 0;
+                return ['${i + 1}', '${item['name'] ?? 'Namkeen'}', '${item['packaging'] ?? '—'}', '$qty', money(unit), money(unit * qty)];
+              })(),
+          ],
+          headerStyle: pw.TextStyle(color: pdf.PdfColors.white, fontWeight: pw.FontWeight.bold, fontSize: 9),
+          headerDecoration: pw.BoxDecoration(color: bluePdf),
+          cellStyle: const pw.TextStyle(fontSize: 9),
+          cellPadding: const pw.EdgeInsets.symmetric(horizontal: 7, vertical: 8),
+          border: pw.TableBorder.all(color: pdf.PdfColors.grey300, width: .5),
+        ),
+        pw.SizedBox(height: 18),
+        pw.Align(alignment: pw.Alignment.centerRight, child: pw.Container(width: 230, padding: const pw.EdgeInsets.all(12), decoration: pw.BoxDecoration(color: pdf.PdfColors.grey100, borderRadius: pw.BorderRadius.circular(6)), child: pw.Column(children: [
+          pw.Row(mainAxisAlignment: pw.MainAxisAlignment.spaceBetween, children: [pw.Text('Subtotal'), pw.Text(money(totalPaise))]),
+          pw.Divider(),
+          pw.Row(mainAxisAlignment: pw.MainAxisAlignment.spaceBetween, children: [pw.Text('TOTAL', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, color: navyPdf)), pw.Text(money(totalPaise), style: pw.TextStyle(fontWeight: pw.FontWeight.bold, color: navyPdf, fontSize: 15))]),
+        ]))),
+        pw.SizedBox(height: 30),
+        pw.Divider(color: pdf.PdfColors.grey400),
+        pw.Center(child: pw.Text('Thank you for your business • This is a computer-generated invoice.', style: pw.TextStyle(color: pdf.PdfColors.grey700, fontSize: 8))),
+      ],
+    ));
+    final directory = await getApplicationDocumentsDirectory();
+    final file = File('${directory.path}/Invoice-$invoiceNo.pdf');
+    await file.writeAsBytes(await document.save());
+    await Share.shareXFiles([XFile(file.path)], text: 'Shiv Special Namkeen invoice $invoiceNo');
+  }
+}
+
 class _OrdersPageState extends State<OrdersPage> {
   late Future<List<dynamic>> future = Api.orders();
   Timer? _refreshTimer;
@@ -1384,7 +1468,23 @@ class _OrdersPageState extends State<OrdersPage> {
                             (num.tryParse('${item['quantity'] ?? 1}') ?? 1)),
                     style: const TextStyle(fontWeight: FontWeight.w700))
               ]),
-            )
+            ),
+          const SizedBox(height: 5),
+          Align(
+            alignment: Alignment.centerRight,
+            child: OutlinedButton.icon(
+              icon: const Icon(Icons.download_rounded, size: 18),
+              label: const Text('Download Bill'),
+              onPressed: () async {
+                try {
+                  await InvoiceService.download(o);
+                  if (mounted) _snack(context, 'Invoice ready to save or share');
+                } catch (e) {
+                  if (mounted) _snack(context, 'Could not create invoice: $e');
+                }
+              },
+            ),
+          )
         ]),
       ),
     );
