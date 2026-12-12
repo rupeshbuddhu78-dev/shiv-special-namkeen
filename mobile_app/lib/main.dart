@@ -111,11 +111,12 @@ class Api {
   static Future<void> setProductStock(String id, bool inStock) async =>
       _decode(await http.patch(Uri.parse('$apiRoot/products/$id'),
           headers: headers, body: jsonEncode({'inStock': inStock})));
-  static Future<String> upload(XFile file, {void Function(double progress)? onProgress}) async {
+  static Future<String> upload(XFile file, {String folder = 'products', void Function(double progress)? onProgress}) async {
     onProgress?.call(.08);
     final request =
         http.MultipartRequest('POST', Uri.parse('$apiRoot/uploads/image'));
     if (token != null) request.headers['Authorization'] = 'Bearer $token';
+    request.fields['folder'] = folder;
     request.files.add(await http.MultipartFile.fromPath('image', file.path));
     onProgress?.call(.35);
     final response = await http.Response.fromStream(await request.send());
@@ -145,7 +146,7 @@ class ShivApp extends StatelessWidget {
               border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(14),
                   borderSide: BorderSide.none))),
-      home: const LoginPage());
+      home: const SplashPage());
 }
 
 class SplashPage extends StatefulWidget {
@@ -162,7 +163,6 @@ class _SplashPageState extends State<SplashPage> {
   }
 
   Future<void> _continue() async {
-    final splashTimer = Stopwatch()..start();
     final prefs = await SharedPreferences.getInstance();
     final savedToken = prefs.getString('auth_token');
     final savedUser = prefs.getString('auth_user');
@@ -179,10 +179,6 @@ class _SplashPageState extends State<SplashPage> {
         await prefs.remove('auth_token');
         await prefs.remove('auth_user');
       }
-    }
-    final remainingSplashMs = 1400 - splashTimer.elapsedMilliseconds;
-    if (remainingSplashMs > 0) {
-      await Future<void>.delayed(Duration(milliseconds: remainingSplashMs));
     }
     if (!mounted) return;
     Navigator.of(context)
@@ -830,7 +826,7 @@ class _ProfilePageState extends State<ProfilePage> {
           .pickImage(source: ImageSource.gallery, imageQuality: 82);
       if (file == null) return;
       setState(() => saving = true);
-      avatar = await Api.upload(file);
+      avatar = await Api.upload(file, folder: 'profiles');
       if (mounted) setState(() {});
     } catch (e) {
       if (mounted) setState(() => error = e.toString());
@@ -1654,14 +1650,6 @@ class ProductPhoto extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final url = product['imageUrl']?.toString() ?? '';
-    if (url.startsWith('data:image') && url.contains(',')) {
-      try {
-        return Image.memory(base64Decode(url.split(',').last),
-            fit: fit, errorBuilder: (_, __, ___) => _placeholder());
-      } catch (_) {
-        return _placeholder();
-      }
-    }
     if (url.startsWith('http'))
       return Image.network(url,
           fit: fit, errorBuilder: (_, __, ___) => _placeholder());
@@ -1887,16 +1875,10 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
         uploadProgress = 0;
         error = null;
       });
-      final uploadedUrl = await Api.upload(file, onProgress: (value) { if (mounted) setState(() => uploadProgress = value); });
+      final uploadedUrl = await Api.upload(file, folder: 'products', onProgress: (value) { if (mounted) setState(() => uploadProgress = value); });
       if (mounted) setState(() => imageUrl = uploadedUrl);
     } catch (e) {
-      // Keep the image usable even when the deployed server has not received Cloudinary credentials yet.
-      if (mounted && previewBytes != null) {
-        setState(() {
-          imageUrl = 'data:image/jpeg;base64,${base64Encode(previewBytes!)}';
-          error = 'Cloud upload unavailable; the image will be saved with this product.';
-        });
-      }
+      if (mounted) setState(() => error = 'Cloudinary upload failed. Image was not saved.');
     } finally {
       if (mounted) setState(() => busy = false);
     }

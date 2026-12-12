@@ -17,8 +17,16 @@ app.use(cors({ origin: config.corsOrigin === '*' ? true : config.corsOrigin }));
 app.use(express.json({ limit: '8mb' }));
 app.use(rateLimit({ windowMs: 60_000, limit: 120 }));
 
+const cloudinaryConfigured = () => Boolean(
+  config.cloudinary.cloudName && config.cloudinary.apiKey && config.cloudinary.apiSecret,
+);
+const cloudinaryUrl = z.string().url().refine(
+  (value) => value.startsWith('https://res.cloudinary.com/'),
+  'image must be a Cloudinary URL',
+);
+
 app.get('/', (_, res) => res.json({ ok: true, name: 'Shiv Special Namkeen API', message: 'API is running', health: '/health', version: '1.1.0' }));
-app.get('/health', (_, res) => res.json({ ok: true, name: 'Shiv Special Namkeen API', imageStorage: config.cloudinary.cloudName && config.cloudinary.apiKey && config.cloudinary.apiSecret ? 'cloudinary' : 'database-fallback', cashfree: config.cashfree.appId && config.cashfree.secretKey ? 'configured' : 'not-configured' }));
+app.get('/health', (_, res) => res.json({ ok: true, name: 'Shiv Special Namkeen API', imageStorage: cloudinaryConfigured() ? 'cloudinary' : 'not-configured', cashfree: config.cashfree.appId && config.cashfree.secretKey ? 'configured' : 'not-configured' }));
 app.get('/api/payments/config', auth, allow('retailer'), (_, res) => res.json({ enabled: Boolean(config.cashfree.appId && config.cashfree.secretKey), environment: config.cashfree.environment }));
 
 const profile = (user) => ({
@@ -39,7 +47,7 @@ export const profileUpdateSchema = z.object({
   phone: phoneSchema.optional(),
   email: z.string().email().or(z.literal('')).optional(),
   address: z.string().max(1000).optional(),
-  avatarUrl: z.string().url().or(z.literal('')).optional(),
+  avatarUrl: cloudinaryUrl.or(z.literal('')).optional(),
 }).strict();
 
 app.post('/api/auth/register', async (req, res) => {
@@ -89,25 +97,22 @@ app.post('/api/uploads/image', auth, allow('admin', 'retailer'), (req, res) => {
   upload.single('image')(req, res, (error) => {
     if (error) return res.status(error.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({ error: error.code === 'LIMIT_FILE_SIZE' ? 'Image must be 5MB or smaller' : 'Upload exactly one JPEG, PNG, or WebP image' });
     if (!req.file) return res.status(400).json({ error: 'A JPEG, PNG, or WebP image is required' });
-    if (!config.cloudinary.cloudName || !config.cloudinary.apiKey || !config.cloudinary.apiSecret) {
-      const dataUrl = `data:${req.file.mimetype};base64,${req.file.buffer.toString('base64')}`;
-      return res.json({ url: dataUrl, storage: 'database' });
-    }
+    if (!cloudinaryConfigured()) return res.status(503).json({ error: 'Cloudinary image storage is not configured on the server' });
     cloudinary.config({ cloud_name: config.cloudinary.cloudName, api_key: config.cloudinary.apiKey, api_secret: config.cloudinary.apiSecret });
-    const dataUrl = `data:${req.file.mimetype};base64,${req.file.buffer.toString('base64')}`;
+    const folder = req.body?.folder === 'profiles' ? 'profiles' : 'products';
     const stream = cloudinary.uploader.upload_stream({
       resource_type: 'image',
-      folder: 'shiv-special-namkeen/products',
+      folder: `shiv-special-namkeen/${folder}`,
     }, (uploadError, result) => {
       if (uploadError || !result?.secure_url) {
-        console.error('Cloudinary upload failed; using database image fallback:', uploadError?.message || 'missing secure URL');
-        return res.json({ url: dataUrl, storage: 'database-fallback' });
+        console.error('Cloudinary upload failed:', uploadError?.message || 'missing secure URL');
+        return res.status(502).json({ error: 'Cloudinary image upload failed. The image was not saved.' });
       }
       res.json({ url: result.secure_url, storage: 'cloudinary' });
     });
     stream.on('error', (streamError) => {
-      console.error('Cloudinary upload stream failed; using database image fallback:', streamError.message);
-      if (!res.headersSent) res.json({ url: dataUrl, storage: 'database-fallback' });
+      console.error('Cloudinary upload stream failed:', streamError.message);
+      if (!res.headersSent) res.status(502).json({ error: 'Cloudinary image upload failed. The image was not saved.' });
     });
     stream.end(req.file.buffer);
   });
@@ -124,7 +129,7 @@ const productSchema = z.object({
   sku: z.string().trim().min(1),
   category: z.string().optional(),
   description: z.string().optional(),
-  imageUrl: z.string().optional(),
+  imageUrl: cloudinaryUrl.optional(),
   mrpPaise: z.number().int().nonnegative(),
   wholesalePricePaise: z.number().int().nonnegative().optional(),
   stockUnits: z.number().int().nonnegative().default(0),
