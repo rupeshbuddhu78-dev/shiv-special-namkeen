@@ -12,6 +12,12 @@ import { config } from './config.js';
 import { notifyAdminsOfNewOrder, registerAdminDevice, unregisterAdminDevice } from './notifications.js';
 
 export const app = express();
+export const SAMASTIPUR_SERVICE_AREAS = Object.freeze([
+  'Samastipur', 'Kalyanpur', 'Warisnagar', 'Khanpur', 'Pusa', 'Tajpur', 'Morwa', 'Patori', 'Mohiuddinagar', 'Vidyapatinagar',
+  'Dalsinghsarai', 'Ujiarpur', 'Bibhutipur', 'Rosera', 'Singhia', 'Shivajinagar', 'Hasanpur', 'Bithan', 'Sarairanjan', 'Musri Gharari',
+]);
+export const SERVICE_AREAS = SAMASTIPUR_SERVICE_AREAS;
+const serviceAreaSchema = z.string().trim().refine((value) => SAMASTIPUR_SERVICE_AREAS.includes(value), 'Address is outside the Samastipur service area');
 app.set('trust proxy', 1);
 app.use(helmet());
 app.use(cors({ origin: config.corsOrigin === '*' ? true : config.corsOrigin }));
@@ -47,11 +53,24 @@ const profile = (user) => ({
   address: user.address || '',
   avatarUrl: user.avatarUrl || '',
   role: user.role,
+  area: user.area || '',
+  latitude: user.latitude ?? null,
+  longitude: user.longitude ?? null,
+  locationUpdatedAt: user.locationUpdatedAt || null,
+  approvalStatus: user.approvalStatus || (user.role === 'delivery' ? 'pending' : 'approved'),
+  deliveryStats: user.deliveryStats || { ordersDelivered: 0 },
 });
 
 export const normalizePhone = (value) => value.replace(/[\s().-]/g, '');
 export const phoneSchema = z.string().transform(normalizePhone)
   .refine((value) => /^\+?[1-9]\d{7,14}$/.test(value), 'phone must be a valid international number');
+const locationSchema = z.object({ latitude: z.number().finite().min(-90).max(90), longitude: z.number().finite().min(-180).max(180) });
+const registrationSchema = z.object({
+  name: z.string().trim().min(2), phone: phoneSchema, email: z.string().email().or(z.literal('')).optional(), address: z.string().max(1000).optional(),
+  password: z.string().min(6), avatarUrl: cloudinaryUrl.or(z.literal('')).optional(), area: serviceAreaSchema,
+  latitude: z.number().finite().min(-90).max(90).optional(), longitude: z.number().finite().min(-180).max(180).optional(),
+  location: locationSchema.optional(), role: z.enum(['retailer', 'delivery']).default('retailer'),
+}).superRefine((value, ctx) => { if ((value.latitude === undefined) !== (value.longitude === undefined) && !value.location) ctx.addIssue({ code: 'custom', message: 'latitude and longitude must be provided together', path: ['location'] }); });
 export const profileUpdateSchema = z.object({
   name: z.string().min(2).optional(),
   phone: phoneSchema.optional(),
@@ -62,8 +81,9 @@ export const profileUpdateSchema = z.object({
 
 app.post('/api/auth/register', async (req, res) => {
   try {
-    const body = z.object({ name: z.string().min(2), phone: phoneSchema, password: z.string().min(6), role: z.literal('retailer').default('retailer') }).parse(req.body);
-    const user = await User.create({ ...body, passwordHash: await hash(body.password) });
+    const body = registrationSchema.parse(req.body);
+    const location = body.location || (body.latitude !== undefined ? { latitude: body.latitude, longitude: body.longitude } : {});
+    const user = await User.create({ ...body, ...location, passwordHash: await hash(body.password), approvalStatus: body.role === 'delivery' ? 'pending' : 'approved', locationUpdatedAt: location.latitude !== undefined ? new Date() : undefined });
     res.status(201).json({ token: token(user), user: profile(user) });
   } catch (error) {
     if (error?.code === 11000) return res.status(409).json({ error: 'Phone number is already in use' });
@@ -78,8 +98,26 @@ app.post('/api/auth/login', async (req, res) => {
   try { normalizedPhone = phoneSchema.parse(phone); } catch { return res.status(400).json({ error: 'phone must be a valid international number' }); }
   const user = await User.findOne({ phone: normalizedPhone });
   if (!user || !(await compare(password, user.passwordHash || ''))) return res.status(401).json({ error: 'Invalid credentials' });
-  res.json({ token: token(user), user: profile(user) });
+  res.json({ token: token(user), user: profile(user), pending: user.role === 'delivery' && user.approvalStatus !== 'approved', message: user.role === 'delivery' && user.approvalStatus !== 'approved' ? 'Your delivery account is awaiting admin approval.' : undefined });
 });
+
+async function proxyOtp(req, res) {
+  if (!config.otpScriptUrl || !config.otpApiSecret) return res.status(503).json({ error: 'OTP service is not configured on the server' });
+  try {
+    const response = await fetch(config.otpScriptUrl, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-secret': config.otpApiSecret, 'x-api-key': config.otpApiSecret, Authorization: `Bearer ${config.otpApiSecret}` }, body: JSON.stringify({ ...(req.body || {}), apiKey: config.otpApiSecret }) });
+    const text = await response.text();
+    let data; try { data = text ? JSON.parse(text) : {}; } catch { data = { error: 'OTP provider returned an invalid response' }; }
+    if (!response.ok) return res.status(502).json({ error: data?.error || data?.message || 'OTP service request failed' });
+    return res.status(200).json(data);
+  } catch (error) { console.error('OTP proxy request failed:', error.message); return res.status(502).json({ error: 'OTP service is temporarily unavailable' }); }
+}
+app.post('/api/auth/otp/send', proxyOtp);
+app.post('/api/auth/otp/verify', proxyOtp);
+
+const approvedDelivery = (req, res, next) => {
+  if (req.user.role === 'delivery' && req.account.approvalStatus !== 'approved') return res.status(403).json({ error: 'Your delivery account is awaiting admin approval', approvalStatus: req.account.approvalStatus });
+  next();
+};
 
 app.post('/api/auth/logout', auth, async (req, res) => {
   await User.updateOne({ _id: req.user.sub }, { $inc: { sessionVersion: 1 } });
@@ -115,6 +153,27 @@ app.patch('/api/users/me', auth, async (req, res) => {
     res.status(400).json({ error: error.message });
   }
 });
+
+const deliveryProjection = '-passwordHash -fcmTokens';
+app.get('/api/admin/delivery-accounts', auth, allow('admin'), async (_, res) => {
+  const accounts = await User.find({ role: 'delivery' }).select(deliveryProjection).sort({ createdAt: -1 }).lean();
+  res.json(accounts);
+});
+app.get('/api/admin/delivery-accounts/stats', auth, allow('admin'), async (_, res) => {
+  const [counts, delivered] = await Promise.all([
+    User.aggregate([{ $match: { role: 'delivery' } }, { $group: { _id: '$approvalStatus', count: { $sum: 1 } } }]),
+    User.aggregate([{ $match: { role: 'delivery' } }, { $group: { _id: null, ordersDelivered: { $sum: { $ifNull: ['$deliveryStats.ordersDelivered', 0] } } } }]),
+  ]);
+  const statusCounts = Object.fromEntries(counts.map((item) => [item._id, item.count]));
+  res.json({ total: Object.values(statusCounts).reduce((sum, count) => sum + count, 0), approved: statusCounts.approved || 0, pending: statusCounts.pending || 0, rejected: statusCounts.rejected || 0, ordersDelivered: delivered[0]?.ordersDelivered || 0 });
+});
+for (const [action, approvalStatus] of [['approve', 'approved'], ['reject', 'rejected']]) {
+  app.patch(`/api/admin/delivery-accounts/:id/${action}`, auth, allow('admin'), async (req, res) => {
+    const account = await User.findOneAndUpdate({ _id: req.params.id, role: 'delivery' }, { $set: { approvalStatus } }, { new: true });
+    if (!account) return res.status(404).json({ error: 'Delivery account not found' });
+    res.json(profile(account));
+  });
+}
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -223,7 +282,7 @@ app.delete('/api/products/:id', auth, allow('admin'), async (req, res) => {
   res.json({ ok: true, product });
 });
 
-app.get('/api/orders', auth, async (req, res) => {
+app.get('/api/orders', auth, approvedDelivery, async (req, res) => {
   const query = req.user.role === 'retailer'
     ? { retailer: req.user.sub }
     : req.user.role === 'delivery' ? { status: { $in: ['confirmed', 'packed', 'assigned', 'dispatched'] }, $or: [{ deliveryAgent: req.user.sub }, { deliveryAgent: null }] } : { status: { $ne: 'payment_pending' } };
@@ -390,7 +449,7 @@ app.post('/api/payments/cashfree/cancel', auth, allow('retailer'), async (req, r
   }
 });
 
-app.patch('/api/orders/:id/status', auth, allow('admin', 'delivery'), async (req, res) => {
+app.patch('/api/orders/:id/status', auth, allow('admin', 'delivery'), approvedDelivery, async (req, res) => {
   try {
     const status = orderStatuses.parse(req.body?.status);
     const note = z.string().trim().max(300).optional().parse(req.body?.note) || '';
@@ -402,6 +461,7 @@ app.patch('/api/orders/:id/status', auth, allow('admin', 'delivery'), async (req
     const update = { $set: { status, ...(req.user.role === 'delivery' ? { deliveryAgent: req.user.sub } : {}) }, $push: { statusHistory: { status, note, changedBy: req.user.sub, at: new Date() } } };
     const order = await Order.findOneAndUpdate(query, update, { new: true, runValidators: true });
     if (!order) return res.status(404).json({ error: 'Order not found, already cancelled, or not assigned to this delivery user' });
+    if (status === 'delivered' && req.user.role === 'delivery') await User.updateOne({ _id: req.user.sub }, { $inc: { 'deliveryStats.ordersDelivered': 1 } });
     if (status === 'cancelled') {
       await Promise.all(order.items.map((item) => Product.updateOne(
         { _id: item.product },

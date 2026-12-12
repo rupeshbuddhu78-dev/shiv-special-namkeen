@@ -7,6 +7,7 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -42,6 +43,12 @@ const navy = Color(0xFF092F66);
 const blue = Color(0xFF1769AA);
 const gold = Color(0xFFFFC857);
 const apiRoot = 'https://shiv-special-namkeen.onrender.com/api';
+const serviceAreas = <String>[
+  'Samastipur', 'Kalyanpur', 'Warisnagar', 'Khanpur', 'Pusa', 'Tajpur',
+  'Morwa', 'Patori', 'Mohiuddinagar', 'Vidyapatinagar', 'Dalsinghsarai',
+  'Ujiarpur', 'Bibhutipur', 'Rosera', 'Singhia', 'Shivajinagar', 'Hasanpur',
+  'Bithan', 'Sarairanjan', 'Musri Gharari',
+];
 final appScaffoldMessengerKey = GlobalKey<ScaffoldMessengerState>();
 
 class ApiException implements Exception {
@@ -77,6 +84,25 @@ class Api {
       _decode(await http.post(Uri.parse('$apiRoot/auth/login'),
           headers: headers,
           body: jsonEncode({'phone': phone, 'password': password})));
+  static Future<Map<String, dynamic>> sendEmailOtp(String email) async =>
+      Map<String, dynamic>.from(_decode(await http.post(
+          Uri.parse('$apiRoot/auth/otp/send'),
+          headers: headers,
+          body: jsonEncode({'action': 'send', 'channel': 'email', 'destination': email}))));
+
+  static Future<Map<String, dynamic>> verifyEmailOtp(
+          String email, String otp, String requestId) async =>
+      Map<String, dynamic>.from(_decode(await http.post(
+          Uri.parse('$apiRoot/auth/otp/verify'),
+          headers: headers,
+          body: jsonEncode({'action': 'verify', 'channel': 'email', 'destination': email, 'otp': otp, 'requestId': requestId}))));
+
+  static Future<Map<String, dynamic>> register(Map<String, dynamic> body) async =>
+      Map<String, dynamic>.from(_decode(await http.post(
+          Uri.parse('$apiRoot/auth/register'),
+          headers: headers,
+          body: jsonEncode(body))));
+
   static Future<void> logout() async {
     await http.post(Uri.parse('$apiRoot/auth/logout'), headers: headers);
   }
@@ -283,7 +309,7 @@ class _SplashPageState extends State<SplashPage> {
         final user = Map<String, dynamic>.from(jsonDecode(savedUser));
         final current = await Api.me();
         user.addAll(Map<String, dynamic>.from(current['user'] ?? current));
-        destination = DashboardPage(user: user);
+        destination = accountDestination(user);
       } catch (_) {
         Api.token = null;
         await prefs.remove('auth_token');
@@ -330,6 +356,53 @@ class _SplashPageState extends State<SplashPage> {
       );
 }
 
+Widget accountDestination(Map<String, dynamic> user) {
+  final role = '${user['role'] ?? ''}'.toLowerCase();
+  final approval = '${user['approvalStatus'] ?? 'approved'}'.toLowerCase();
+  if (role == 'delivery' && approval != 'approved') {
+    return PendingApprovalPage(user: user);
+  }
+  return DashboardPage(user: user);
+}
+
+class PendingApprovalPage extends StatelessWidget {
+  const PendingApprovalPage({super.key, required this.user});
+  final Map<String, dynamic> user;
+
+  Future<void> signOut(BuildContext context) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('auth_token');
+    await prefs.remove('auth_user');
+    Api.token = null;
+    if (context.mounted) {
+      Navigator.of(context).pushAndRemoveUntil(
+          MaterialPageRoute(builder: (_) => const LoginPage()), (_) => false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(title: const Text('Application status'), actions: [
+          IconButton(onPressed: () => signOut(context), icon: const Icon(Icons.logout))
+        ]),
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(28),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              const Icon(Icons.hourglass_top_rounded, size: 72, color: blue),
+              const SizedBox(height: 20),
+              const Text('Waiting for approval', textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 25, fontWeight: FontWeight.w900, color: navy)),
+              const SizedBox(height: 10),
+              Text('Thanks, ${user['name'] ?? 'there'}. Your delivery account is pending admin approval. You will be able to open the delivery dashboard once it is approved.', textAlign: TextAlign.center, style: const TextStyle(height: 1.45)),
+              const SizedBox(height: 24),
+              OutlinedButton.icon(onPressed: () => signOut(context), icon: const Icon(Icons.logout), label: const Text('Sign out')),
+            ]),
+          ),
+        ),
+      );
+}
+
 class LoginPage extends StatefulWidget {
   const LoginPage({super.key});
   @override
@@ -368,7 +441,7 @@ class _LoginPageState extends State<LoginPage> {
       await prefs.setString('auth_user', jsonEncode(user));
       if (!mounted) return;
       Navigator.of(context).pushReplacement(
-          MaterialPageRoute(builder: (_) => DashboardPage(user: user)));
+          MaterialPageRoute(builder: (_) => accountDestination(user)));
     } catch (e) {
       if (mounted) setState(() => error = e.toString());
     } finally {
@@ -504,6 +577,14 @@ class _LoginPageState extends State<LoginPage> {
                                                   fontSize: 16,
                                                   fontWeight:
                                                       FontWeight.bold)))),
+                              const SizedBox(height: 10),
+                              TextButton(
+                                onPressed: busy
+                                    ? null
+                                    : () => Navigator.of(context).push(MaterialPageRoute(
+                                        builder: (_) => const RegistrationPage())),
+                                child: const Text('Create Account'),
+                              ),
                             ])),
                     const SizedBox(height: 18),
                     Text('Secure access for Shiv Special Namkeen',
@@ -521,6 +602,95 @@ class _LoginPageState extends State<LoginPage> {
       height: size,
       decoration: BoxDecoration(
           shape: BoxShape.circle, color: Colors.white.withOpacity(.045)));
+}
+
+class RegistrationPage extends StatefulWidget {
+  const RegistrationPage({super.key});
+  @override
+  State<RegistrationPage> createState() => _RegistrationPageState();
+}
+
+class _RegistrationPageState extends State<RegistrationPage> {
+  final formKey = GlobalKey<FormState>();
+  final name = TextEditingController(), phone = TextEditingController();
+  final address = TextEditingController(), email = TextEditingController();
+  final password = TextEditingController(), otp = TextEditingController();
+  String role = 'retailer', area = serviceAreas.first;
+  XFile? avatar;
+  double? latitude, longitude;
+  bool busy = false, obscure = true, otpSent = false;
+  String? requestId, error;
+
+  @override
+  void dispose() { name.dispose(); phone.dispose(); address.dispose(); email.dispose(); password.dispose(); otp.dispose(); super.dispose(); }
+
+  Future<void> choosePhoto() async {
+    final file = await ImagePicker().pickImage(source: ImageSource.gallery, imageQuality: 82);
+    if (file != null && mounted) setState(() => avatar = file);
+  }
+
+  Future<void> useLocation() async {
+    try {
+      if (!await Geolocator.isLocationServiceEnabled()) throw ApiException('Turn on location services to use your current location.');
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) permission = await Geolocator.requestPermission();
+      if (permission == LocationPermission.denied || permission == LocationPermission.deniedForever) throw ApiException('Location permission was not granted.');
+      final position = await Geolocator.getCurrentPosition();
+      if (mounted) setState(() { latitude = position.latitude; longitude = position.longitude; if (address.text.trim().isEmpty) address.text = 'Current location (${position.latitude.toStringAsFixed(5)}, ${position.longitude.toStringAsFixed(5)})'; });
+    } catch (e) { if (mounted) setState(() => error = e.toString()); }
+  }
+
+  Future<void> submit() async {
+    if (!(formKey.currentState?.validate() ?? false)) return;
+    setState(() { busy = true; error = null; });
+    try {
+      if (!otpSent) {
+        final sent = await Api.sendEmailOtp(email.text.trim());
+        requestId = '${sent['requestId'] ?? sent['id'] ?? ''}';
+        if (requestId == null || requestId!.isEmpty) throw ApiException('The OTP service did not return a request id.');
+        setState(() => otpSent = true);
+        return;
+      }
+      final verified = await Api.verifyEmailOtp(email.text.trim(), otp.text.trim(), requestId!);
+      if (verified['verified'] == false || verified['success'] == false) throw ApiException('The email OTP could not be verified.');
+      final result = await Api.register({
+        'name': name.text.trim(), 'phone': phone.text.trim(), 'address': address.text.trim(),
+        'email': email.text.trim(), 'password': password.text, 'role': role, 'area': area,
+        if (latitude != null && longitude != null) 'latitude': latitude, 'longitude': longitude,
+      });
+      final user = Map<String, dynamic>.from(result['user'] ?? {});
+      final token = result['token']?.toString();
+      if (token == null || user.isEmpty) throw ApiException('The server response is missing account details.');
+      Api.token = token;
+      if (avatar != null) {
+        try { final url = await Api.upload(avatar!, folder: 'profiles'); final updated = await Api.updateMe({'avatarUrl': url}); user.addAll(Map<String, dynamic>.from(updated['user'] ?? updated)); } catch (_) {}
+      }
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('auth_token', token); await prefs.setString('auth_user', jsonEncode(user));
+      if (mounted) Navigator.of(context).pushAndRemoveUntil(MaterialPageRoute(builder: (_) => accountDestination(user)), (_) => false);
+    } catch (e) { if (mounted) setState(() => error = e.toString()); }
+    finally { if (mounted) setState(() => busy = false); }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Create account')),
+    body: Form(key: formKey, child: ListView(padding: const EdgeInsets.all(20), children: [
+      Center(child: Column(children: [CircleAvatar(radius: 42, backgroundImage: avatar == null ? null : FileImage(File(avatar!.path)), child: avatar == null ? const Icon(Icons.person, size: 42) : null), TextButton.icon(onPressed: busy ? null : choosePhoto, icon: const Icon(Icons.photo_camera_outlined), label: const Text('Add photo'))])),
+      _field(name, 'Full name', Icons.person, required: true), const SizedBox(height: 12),
+      _field(phone, 'Phone number', Icons.phone, required: true, type: TextInputType.phone), const SizedBox(height: 12),
+      _field(email, 'Email address', Icons.email, required: true, type: TextInputType.emailAddress), const SizedBox(height: 12),
+      _field(password, 'Password (minimum 6 characters)', Icons.lock, required: true, obscure: obscure, suffix: IconButton(onPressed: () => setState(() => obscure = !obscure), icon: Icon(obscure ? Icons.visibility : Icons.visibility_off))), const SizedBox(height: 12),
+      DropdownButtonFormField<String>(value: role, decoration: const InputDecoration(labelText: 'Account type', prefixIcon: Icon(Icons.badge_outlined)), items: const [DropdownMenuItem(value: 'retailer', child: Text('Retailer')), DropdownMenuItem(value: 'delivery', child: Text('Delivery partner'))], onChanged: busy ? null : (v) => setState(() => role = v ?? 'retailer')),
+      const SizedBox(height: 12), DropdownButtonFormField<String>(value: area, decoration: const InputDecoration(labelText: 'Service area', prefixIcon: Icon(Icons.map_outlined)), items: [for (final item in serviceAreas) DropdownMenuItem(value: item, child: Text(item))], onChanged: busy ? null : (v) => setState(() => area = v ?? serviceAreas.first)),
+      const SizedBox(height: 12), _field(address, 'Address', Icons.location_on, required: true, lines: 3, suffix: IconButton(onPressed: busy ? null : useLocation, icon: const Icon(Icons.my_location))),
+      if (otpSent) ...[const SizedBox(height: 12), _field(otp, 'Email OTP', Icons.verified_user, required: true, type: TextInputType.number)],
+      if (error != null) Padding(padding: const EdgeInsets.only(top: 12), child: Text(error!, style: const TextStyle(color: Colors.red))),
+      const SizedBox(height: 20), SizedBox(height: 52, child: FilledButton(onPressed: busy ? null : submit, child: busy ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2)) : Text(otpSent ? 'Verify and create account' : 'Send email OTP'))),
+    ])),
+  );
+
+  Widget _field(TextEditingController controller, String label, IconData icon, {bool required = false, TextInputType? type, bool obscure = false, Widget? suffix, int lines = 1}) => TextFormField(controller: controller, keyboardType: type, obscureText: obscure, maxLines: obscure ? 1 : lines, validator: required ? (v) => v == null || v.trim().isEmpty ? 'Required' : null : null, decoration: InputDecoration(labelText: label, prefixIcon: Icon(icon), suffixIcon: suffix));
 }
 
 class DashboardPage extends StatefulWidget {
@@ -760,6 +930,8 @@ class _DashboardHomeState extends State<DashboardHome> {
       Container(width: 48, height: 48, decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(14)), child: ClipRRect(borderRadius: BorderRadius.circular(14), child: Image.asset('assets/images/shiv-special-namkeen-logo.png', fit: BoxFit.cover))),
       const SizedBox(width: 12),
       const Expanded(child: Text('Home', style: TextStyle(color: Colors.white, fontSize: 27, fontWeight: FontWeight.w900))),
+      _userAvatar('${widget.user['name'] ?? ''}'),
+      const SizedBox(width: 8),
       _headerIcon(Icons.notifications_none_rounded, onPressed: widget.onNotifications),
       const SizedBox(width: 4),
       _headerIcon(Icons.logout_rounded, onPressed: widget.onLogout),
@@ -887,6 +1059,18 @@ class _DashboardHomeState extends State<DashboardHome> {
         ]),
       );
 
+  Widget _userAvatar(String name) {
+    final avatar = widget.user['avatarUrl']?.toString() ?? '';
+    return CircleAvatar(
+      radius: 18,
+      backgroundColor: Colors.white24,
+      backgroundImage: avatar.isEmpty ? null : NetworkImage(avatar),
+      child: avatar.isEmpty
+          ? Text(name.isEmpty ? 'U' : name[0].toUpperCase(), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w900))
+          : null,
+    );
+  }
+
   Widget _roleHome(String name) => RefreshIndicator(
         color: blue,
         onRefresh: refresh,
@@ -908,7 +1092,7 @@ class _DashboardHomeState extends State<DashboardHome> {
                 const Expanded(child: Text('Retailer Hub', style: TextStyle(color: Colors.white, fontSize: 23, fontWeight: FontWeight.w900))),
                 _headerIcon(Icons.notifications_none_rounded, onPressed: widget.onNotifications),
                 const SizedBox(width: 3),
-                CircleAvatar(radius: 18, backgroundColor: Colors.white24, child: Text(name.isEmpty ? 'R' : name[0].toUpperCase(), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w900))),
+                _userAvatar(name),
               ]),
               const SizedBox(height: 20),
               Container(padding: const EdgeInsets.fromLTRB(18, 17, 10, 12), decoration: BoxDecoration(color: Colors.white.withOpacity(.13), borderRadius: BorderRadius.circular(23), border: Border.all(color: Colors.white24)), child: Row(children: [
@@ -952,7 +1136,7 @@ class _DashboardHomeState extends State<DashboardHome> {
         decoration: const BoxDecoration(gradient: LinearGradient(colors: [Color(0xFF063B4C), Color(0xFF0A8793)]), borderRadius: BorderRadius.vertical(bottom: Radius.circular(30))),
         child: SafeArea(bottom: false, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
-            const CircleAvatar(backgroundColor: Colors.white24, child: Icon(Icons.delivery_dining, color: Colors.white)),
+            _userAvatar(name),
             const SizedBox(width: 12),
             Expanded(child: Text('Delivery Desk', style: const TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.w900))),
             _headerIcon(Icons.logout_rounded, onPressed: widget.onLogout),
