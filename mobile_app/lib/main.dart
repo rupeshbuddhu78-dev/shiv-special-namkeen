@@ -111,16 +111,20 @@ class Api {
   static Future<void> setProductStock(String id, bool inStock) async =>
       _decode(await http.patch(Uri.parse('$apiRoot/products/$id'),
           headers: headers, body: jsonEncode({'inStock': inStock})));
-  static Future<String> upload(XFile file) async {
+  static Future<String> upload(XFile file, {void Function(double progress)? onProgress}) async {
+    onProgress?.call(.08);
     final request =
         http.MultipartRequest('POST', Uri.parse('$apiRoot/uploads/image'));
     if (token != null) request.headers['Authorization'] = 'Bearer $token';
     request.files.add(await http.MultipartFile.fromPath('image', file.path));
+    onProgress?.call(.35);
     final response = await http.Response.fromStream(await request.send());
+    onProgress?.call(.92);
     final data = _decode(response);
     final url = data['url']?.toString();
     if (url == null || url.isEmpty)
       throw ApiException('The server did not return an image URL.');
+    onProgress?.call(1);
     return url;
   }
 }
@@ -444,7 +448,7 @@ class _DashboardPageState extends State<DashboardPage> {
   @override
   Widget build(BuildContext context) {
     final destinations = admin
-        ? const ['Home', 'Products', 'Orders', 'Finance', 'Account']
+        ? const ['Home', 'Products', 'Orders', 'Notifications', 'Finance', 'Account']
         : delivery
             ? const ['Home', 'Deliveries', 'Account']
             : const ['Home', 'Shop', 'Orders', 'Account'];
@@ -454,7 +458,8 @@ class _DashboardPageState extends State<DashboardPage> {
           admin: admin,
           onProducts: () => setState(() => tab = 1),
           onOrders: () => setState(() => tab = delivery ? 1 : 2),
-          onFinance: () => setState(() => tab = 3),
+          onNotifications: () => setState(() => tab = admin ? 3 : 0),
+          onFinance: () => setState(() => tab = 4),
           onLogout: logout),
       if (admin)
         const ProductListPage()
@@ -463,6 +468,7 @@ class _DashboardPageState extends State<DashboardPage> {
       else
         const ProductListPage(readOnly: true),
       if (!delivery) OrdersPage(adminMode: admin),
+      if (admin) const NotificationsPage(),
       if (admin) const FinancePage(),
       ProfilePage(user: user, onSaved: (v) => setState(() => user = v))
     ];
@@ -498,10 +504,14 @@ class _DashboardPageState extends State<DashboardPage> {
             if (!delivery)
               const NavigationDestination(
                   icon: Icon(Icons.receipt_long_outlined), label: 'Orders'),
-            if (admin)
+            if (admin) ...[
+              const NavigationDestination(
+                  icon: Icon(Icons.notifications_none_outlined),
+                  label: 'Notifications'),
               const NavigationDestination(
                   icon: Icon(Icons.account_balance_wallet_outlined),
                   label: 'Finance'),
+            ],
             const NavigationDestination(
                 icon: Icon(Icons.person_outline), label: 'Account')
           ]),
@@ -510,10 +520,10 @@ class _DashboardPageState extends State<DashboardPage> {
 }
 
 class DashboardHome extends StatefulWidget {
-  const DashboardHome({super.key, required this.user, required this.admin, required this.onProducts, required this.onOrders, required this.onFinance, required this.onLogout});
+  const DashboardHome({super.key, required this.user, required this.admin, required this.onProducts, required this.onOrders, required this.onFinance, required this.onNotifications, required this.onLogout});
   final Map<String, dynamic> user;
   final bool admin;
-  final VoidCallback onProducts, onOrders, onFinance, onLogout;
+  final VoidCallback onProducts, onOrders, onFinance, onNotifications, onLogout;
   @override
   State<DashboardHome> createState() => _DashboardHomeState();
 }
@@ -568,7 +578,7 @@ class _DashboardHomeState extends State<DashboardHome> {
       Container(width: 42, height: 42, decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12)), child: const Icon(Icons.local_dining_rounded, color: blue, size: 27)),
       const SizedBox(width: 12),
       const Expanded(child: Text('Home', style: TextStyle(color: Colors.white, fontSize: 27, fontWeight: FontWeight.w900))),
-      _headerIcon(Icons.notifications_none_rounded, badge: '3'),
+      _headerIcon(Icons.notifications_none_rounded, badge: '3', onPressed: widget.onNotifications),
       const SizedBox(width: 4),
       _headerIcon(Icons.logout_rounded, onPressed: widget.onLogout),
     ]),),
@@ -654,7 +664,7 @@ class _DashboardHomeState extends State<DashboardHome> {
         },
       );
 
-  Widget _homeProduct(dynamic data) { final p = data is Map ? data : <String, dynamic>{}; return SizedBox(width: 156, child: Card(clipBehavior: Clip.antiAlias, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Expanded(child: ProductPhoto(product: p, fit: BoxFit.contain)), Padding(padding: const EdgeInsets.fromLTRB(10, 2, 10, 10), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('${p['name'] ?? 'Namkeen'}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700)), Text(_startingPrice(p), style: const TextStyle(color: navy, fontWeight: FontWeight.w800))]))]))); }
+  Widget _homeProduct(dynamic data) { final p = data is Map ? data : <String, dynamic>{}; return SizedBox(width: 156, child: InkWell(onTap: widget.admin ? () async { final saved = await Navigator.push<bool>(context, MaterialPageRoute(builder: (_) => ProductEditorPage(product: Map<String, dynamic>.from(p)))); if (saved == true) refresh(); } : null, borderRadius: BorderRadius.circular(12), child: Card(clipBehavior: Clip.antiAlias, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Expanded(child: ProductPhoto(product: p, fit: BoxFit.contain)), Padding(padding: const EdgeInsets.fromLTRB(10, 2, 10, 10), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('${p['name'] ?? 'Namkeen'}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700)), Text(_startingPrice(p), style: const TextStyle(color: navy, fontWeight: FontWeight.w800))]))])))); }
 
   Widget _quickAccess() => Row(children: [Expanded(child: _quick('New Orders', 'Review & Confirm', Icons.receipt_long_rounded, const Color(0xFFE5EEFF), widget.onOrders)), const SizedBox(width: 8), Expanded(child: _quick('Finance', 'Check Earnings', Icons.bar_chart_rounded, const Color(0xFFDFF8E9), widget.onFinance)), const SizedBox(width: 8), Expanded(child: _quick('Reports', 'View Reports', Icons.folder_copy_rounded, const Color(0xFFF0E1FF), () {})), const SizedBox(width: 8), Expanded(child: _quick('Settings', 'Manage App', Icons.settings_rounded, const Color(0xFFFFE8D9), () {}))]);
 
@@ -693,15 +703,50 @@ class _DashboardHomeState extends State<DashboardHome> {
       );
 
   Widget _roleHome(String name) => RefreshIndicator(
+        color: blue,
         onRefresh: refresh,
-        child: ListView(padding: const EdgeInsets.all(20), children: [
-          Text('Namaste, $name', style: const TextStyle(color: navy, fontSize: 26, fontWeight: FontWeight.w900)),
-          const SizedBox(height: 8),
-          _homeAction('Browse namkeen', 'Choose bag or packet and place your shop order', Icons.storefront_outlined, widget.onProducts),
-          const SizedBox(height: 12),
-          _homeAction('My orders', 'See confirmation and delivery progress', Icons.receipt_long_outlined, widget.onOrders),
-        ]),
-      );
+        child: ListView(padding: EdgeInsets.zero, children: [
+          Container(
+            padding: const EdgeInsets.fromLTRB(20, 18, 20, 24),
+            decoration: const BoxDecoration(
+              gradient: LinearGradient(colors: [Color(0xFF0A3DA8), Color(0xFF1769AA)]),
+              borderRadius: BorderRadius.vertical(bottom: Radius.circular(30)),
+            ),
+            child: SafeArea(bottom: false, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Row(children: [
+                Container(width: 44, height: 44, decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(13)), child: ClipRRect(borderRadius: BorderRadius.circular(13), child: Image.asset('assets/images/shiv-special-namkeen-logo.png', fit: BoxFit.cover))),
+                const SizedBox(width: 12),
+                const Expanded(child: Text('Retailer Hub', style: TextStyle(color: Colors.white, fontSize: 23, fontWeight: FontWeight.w900))),
+                IconButton(onPressed: widget.onNotifications, icon: const Icon(Icons.notifications_none_rounded, color: Colors.white, size: 28)),
+              ]),
+              const SizedBox(height: 22),
+              Text('Namaste, $name', style: const TextStyle(color: Colors.white, fontSize: 27, fontWeight: FontWeight.w900)),
+              const SizedBox(height: 5),
+              const Text('Order fresh namkeen for your shop with confidence.', style: TextStyle(color: Colors.white70, fontSize: 14)),
+              const SizedBox(height: 18),
+              Row(children: [
+                Expanded(child: _retailerStat('Products', products, Icons.inventory_2_outlined)),
+                const SizedBox(width: 10),
+                Expanded(child: _retailerStat('My orders', orders, Icons.receipt_long_outlined)),
+              ])
+            ])),
+          ),
+          Padding(padding: const EdgeInsets.fromLTRB(20, 20, 20, 28), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('Quick actions', style: TextStyle(color: navy, fontSize: 21, fontWeight: FontWeight.w900)),
+            const SizedBox(height: 12),
+            _homeAction('Browse namkeen', 'Choose bag or packet and add it to your cart', Icons.storefront_rounded, widget.onProducts),
+            const SizedBox(height: 12),
+            _homeAction('My orders', 'See confirmation, payment and delivery progress', Icons.receipt_long_rounded, widget.onOrders),
+            const SizedBox(height: 20),
+            const Text('Why retailers choose us', style: TextStyle(color: navy, fontSize: 21, fontWeight: FontWeight.w900)),
+            const SizedBox(height: 12),
+            Row(children: [Expanded(child: _benefit(Icons.verified_outlined, 'Fresh stock')), const SizedBox(width: 10), Expanded(child: _benefit(Icons.local_shipping_outlined, 'Reliable delivery')), const SizedBox(width: 10), Expanded(child: _benefit(Icons.assignment_return_outlined, '7-day returns'))]),
+          ]),)
+        ]));
+
+  Widget _retailerStat(String label, Future<List<dynamic>> source, IconData icon) => FutureBuilder<List<dynamic>>(future: source, builder: (_, snapshot) => Container(padding: const EdgeInsets.all(13), decoration: BoxDecoration(color: Colors.white.withOpacity(.14), borderRadius: BorderRadius.circular(17)), child: Row(children: [Icon(icon, color: gold, size: 25), const SizedBox(width: 9), Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('${snapshot.data?.length ?? 0}', style: const TextStyle(color: Colors.white, fontSize: 21, fontWeight: FontWeight.w900)), Text(label, style: const TextStyle(color: Colors.white70, fontSize: 11))])])));
+
+  Widget _benefit(IconData icon, String label) => Container(padding: const EdgeInsets.symmetric(vertical: 15, horizontal: 8), decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(17), boxShadow: const [BoxShadow(color: Color(0x120A3D90), blurRadius: 10, offset: Offset(0, 4))]), child: Column(children: [Icon(icon, color: blue, size: 25), const SizedBox(height: 7), Text(label, textAlign: TextAlign.center, style: const TextStyle(color: navy, fontSize: 11, fontWeight: FontWeight.w800))]));
 
   Widget _homeAction(String title, String detail, IconData icon, VoidCallback action) => Card(child: ListTile(onTap: action, contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8), leading: CircleAvatar(backgroundColor: const Color(0xFFEAF2FF), child: Icon(icon, color: navy)), title: Text(title, style: const TextStyle(fontWeight: FontWeight.w800)), subtitle: Text(detail), trailing: const Icon(Icons.chevron_right)));
 }
@@ -1093,10 +1138,25 @@ class _OrdersPageState extends State<OrdersPage> {
                 backgroundColor: const Color(0xFFFFF4D5))
           ]),
           const Divider(height: 18),
+          if (widget.adminMode && o['retailer'] is Map) ...[
+            Row(children: [
+              const Icon(Icons.person_outline, size: 18, color: blue), const SizedBox(width: 6),
+              Expanded(child: Text('${o['retailer']['name'] ?? 'Retailer'} • ${o['retailer']['phone'] ?? 'No phone'}', style: const TextStyle(fontWeight: FontWeight.w700))),
+            ]),
+            if ('${o['retailer']['address'] ?? ''}'.trim().isNotEmpty) ...[
+              const SizedBox(height: 5),
+              Row(crossAxisAlignment: CrossAxisAlignment.start, children: [const Icon(Icons.location_on_outlined, size: 18, color: blue), const SizedBox(width: 6), Expanded(child: Text('${o['retailer']['address']}'))]),
+            ],
+            const SizedBox(height: 7),
+            Wrap(spacing: 7, children: [Chip(avatar: const Icon(Icons.payments_outlined, size: 16), label: Text('${o['paymentMethod'] == 'upi' ? 'Online payment' : 'Cash on delivery'}'), visualDensity: VisualDensity.compact), const Chip(avatar: Icon(Icons.assignment_return_outlined, size: 16), label: Text('7-day return'), visualDensity: VisualDensity.compact)]),
+            const Divider(height: 18),
+          ],
           for (final item in items)
             Padding(
-              padding: const EdgeInsets.only(bottom: 4),
+              padding: const EdgeInsets.only(bottom: 7),
               child: Row(children: [
+                SizedBox(width: 42, height: 42, child: ClipRRect(borderRadius: BorderRadius.circular(8), child: ProductPhoto(product: item is Map && item['product'] is Map ? Map.from(item['product']) : <String, dynamic>{}, fit: BoxFit.cover))),
+                const SizedBox(width: 9),
                 Expanded(
                     child: Text(
                         '${item['name'] ?? 'Namkeen'} • ${item['packaging'] ?? ''} × ${item['quantity'] ?? 1}',
@@ -1112,6 +1172,27 @@ class _OrdersPageState extends State<OrdersPage> {
       ),
     );
   }
+}
+
+class NotificationsPage extends StatefulWidget {
+  const NotificationsPage({super.key});
+  @override State<NotificationsPage> createState() => _NotificationsPageState();
+}
+class _NotificationsPageState extends State<NotificationsPage> {
+  late Future<List<dynamic>> future = Api.orders();
+  Future<void> refresh() async { setState(() => future = Api.orders()); await future; }
+  @override Widget build(BuildContext context) => FutureBuilder<List<dynamic>>(future: future, builder: (context, snapshot) {
+    if (snapshot.connectionState == ConnectionState.waiting) return const Center(child: CircularProgressIndicator());
+    if (snapshot.hasError) return _state('Notifications unavailable', snapshot.error.toString(), onRetry: refresh);
+    final orders = snapshot.data ?? [];
+    return RefreshIndicator(color: blue, onRefresh: refresh, child: ListView(padding: const EdgeInsets.all(18), children: [
+      const Text('Notifications', style: TextStyle(color: navy, fontSize: 27, fontWeight: FontWeight.w900)),
+      const SizedBox(height: 5), const Text('Order activity and customer updates', style: TextStyle(color: Colors.black54)), const SizedBox(height: 16),
+      if (orders.isEmpty) _state('All caught up', 'New order notifications will appear here.', icon: Icons.notifications_none_rounded)
+      else for (final order in orders) _notification(order),
+    ]));
+  });
+  Widget _notification(dynamic data) { final o = data is Map ? data : {}; final items = o['items'] is List ? o['items'] as List : const []; final image = items.isNotEmpty && items.first is Map && items.first['product'] is Map ? '${items.first['product']['imageUrl'] ?? ''}' : ''; final name = items.isNotEmpty && items.first is Map ? '${items.first['name'] ?? 'Namkeen'}' : 'Namkeen'; final more = items.length > 1 ? ' +${items.length - 1} more' : ''; return Card(margin: const EdgeInsets.only(bottom: 10), child: ListTile(contentPadding: const EdgeInsets.all(12), leading: SizedBox(width: 58, height: 58, child: ClipRRect(borderRadius: BorderRadius.circular(12), child: ProductPhoto(product: {'imageUrl': image}, fit: BoxFit.cover))), title: Text('New order ${o['orderNo'] ?? ''}', style: const TextStyle(fontWeight: FontWeight.w800, color: navy)), subtitle: Text('$name$more • ${o['status'] ?? 'pending'}'), trailing: Text(_money(o['totalPaise'] ?? 0), style: const TextStyle(fontWeight: FontWeight.w800, color: navy))); }
 }
 
 class ProductListPage extends StatefulWidget {
@@ -1703,6 +1784,7 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
   late String? imageUrl = widget.product?['imageUrl']?.toString();
   Uint8List? previewBytes;
   bool busy = false;
+  double uploadProgress = 0;
   String? error;
   String _packValue(int index, String key, String fallback) {
     final packs = widget.product?['packaging'];
@@ -1759,9 +1841,10 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
       setState(() {
         previewBytes = bytes;
         busy = true;
+        uploadProgress = 0;
         error = null;
       });
-      final uploadedUrl = await Api.upload(file);
+      final uploadedUrl = await Api.upload(file, onProgress: (value) { if (mounted) setState(() => uploadProgress = value); });
       if (mounted) setState(() => imageUrl = uploadedUrl);
     } catch (e) {
       // Keep the image usable even when the deployed server has not received Cloudinary credentials yet.
@@ -1865,6 +1948,12 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
                             : ProductPhoto(
                                 product: {'sku': sku.text, 'name': name.text},
                                 fit: BoxFit.contain))),
+            if (busy && previewBytes != null) ...[
+              const SizedBox(height: 8),
+              LinearProgressIndicator(value: uploadProgress == 0 ? null : uploadProgress, color: blue),
+              const SizedBox(height: 4),
+              Text('Uploading image ${(uploadProgress * 100).round()}%', textAlign: TextAlign.center, style: const TextStyle(color: blue, fontWeight: FontWeight.w700)),
+            ],
             const SizedBox(height: 14),
             _input(name, 'Product name', required: true),
             const SizedBox(height: 10),

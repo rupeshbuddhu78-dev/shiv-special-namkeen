@@ -18,7 +18,8 @@ app.use(express.json({ limit: '8mb' }));
 app.use(rateLimit({ windowMs: 60_000, limit: 120 }));
 
 app.get('/', (_, res) => res.json({ ok: true, name: 'Shiv Special Namkeen API', message: 'API is running', health: '/health', version: '1.1.0' }));
-app.get('/health', (_, res) => res.json({ ok: true, name: 'Shiv Special Namkeen API', imageStorage: config.cloudinary.cloudName && config.cloudinary.apiKey && config.cloudinary.apiSecret ? 'cloudinary' : 'database-fallback' }));
+app.get('/health', (_, res) => res.json({ ok: true, name: 'Shiv Special Namkeen API', imageStorage: config.cloudinary.cloudName && config.cloudinary.apiKey && config.cloudinary.apiSecret ? 'cloudinary' : 'database-fallback', cashfree: config.cashfree.appId && config.cashfree.secretKey ? 'configured' : 'not-configured' }));
+app.get('/api/payments/config', auth, allow('retailer'), (_, res) => res.json({ enabled: Boolean(config.cashfree.appId && config.cashfree.secretKey), environment: config.cashfree.environment }));
 
 const profile = (user) => ({
   id: user._id.toString(),
@@ -165,8 +166,9 @@ app.get('/api/orders', auth, async (req, res) => {
     ? { retailer: req.user.sub }
     : req.user.role === 'delivery' ? { deliveryAgent: req.user.sub } : {};
   const orders = await Order.find(query)
-    .populate('retailer', 'name phone')
+    .populate('retailer', 'name phone email address')
     .populate('deliveryAgent', 'name phone')
+    .populate('items.product', 'name imageUrl sku')
     .sort({ createdAt: -1 })
     .lean();
   res.json(orders);
@@ -219,6 +221,26 @@ app.post('/api/orders', auth, allow('retailer'), async (req, res) => {
 });
 
 const orderStatuses = z.enum(['confirmed', 'packed', 'assigned', 'dispatched', 'delivered', 'cancelled']);
+app.post('/api/payments/cashfree/session', auth, allow('retailer'), async (req, res) => {
+  try {
+    if (!config.cashfree.appId || !config.cashfree.secretKey) return res.status(503).json({ error: 'Cashfree sandbox is not configured on the server' });
+    const orderId = z.string().regex(/^[a-f\d]{24}$/i).parse(req.body?.orderId);
+    const order = await Order.findOne({ _id: orderId, retailer: req.user.sub });
+    if (!order) return res.status(404).json({ error: 'Order not found' });
+    const baseUrl = config.cashfree.environment === 'production' ? 'https://api.cashfree.com/pg' : 'https://sandbox.cashfree.com/pg';
+    const response = await fetch(`${baseUrl}/orders`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-api-version': '2023-08-01', 'x-client-id': config.cashfree.appId, 'x-client-secret': config.cashfree.secretKey },
+      body: JSON.stringify({ order_id: order.orderNo, order_amount: Number((order.totalPaise / 100).toFixed(2)), order_currency: 'INR', customer_details: { customer_id: req.user.sub, customer_name: req.account.name, customer_phone: req.account.phone, customer_email: req.account.email || undefined }, order_meta: req.body?.returnUrl ? { return_url: req.body.returnUrl } : undefined }),
+    });
+    const data = await response.json();
+    if (!response.ok || !data.payment_session_id) return res.status(502).json({ error: data.message || 'Cashfree could not create a payment session' });
+    res.json({ paymentSessionId: data.payment_session_id, orderId: order.orderNo, environment: config.cashfree.environment });
+  } catch (error) {
+    res.status(400).json({ error: error.message || 'Unable to create Cashfree session' });
+  }
+});
+
 app.patch('/api/orders/:id/status', auth, allow('admin', 'delivery'), async (req, res) => {
   try {
     const status = orderStatuses.parse(req.body?.status);

@@ -1,6 +1,6 @@
 # Shiv Special Namkeen
 
-Flutter app for admins, retailers and delivery staff, backed by a Node.js/Express API and MongoDB. The blue-and-gold brand splash uses the bundled Shiv Namkeen logo; the current phone/password login screen is retained.
+Flutter app for admins, retailers and delivery staff, backed by a Node.js/Express API and MongoDB. The app opens directly on the phone/password login screen (the previous blue splash delay has been removed). The blue-and-gold brand assets are reused across admin and retailer dashboards.
 
 ## Retailer and admin workflow
 
@@ -19,7 +19,7 @@ npm run seed
 npm run dev
 ```
 
-Set `MONGODB_URI` and a random `JWT_SECRET` of at least 32 characters for production. Product image uploads use Cloudinary when configured; otherwise images up to 5 MB are stored as data URLs in MongoDB. The backend exposes `/health`, `/api/auth`, `/api/products` and `/api/orders`, with role checks on protected endpoints.
+Set `MONGODB_URI` and a random `JWT_SECRET` of at least 32 characters for production. Product image uploads use Cloudinary when configured; otherwise images up to 5 MB are stored as data URLs in MongoDB. The product editor shows upload progress and the admin order view displays product images plus retailer contact/address, payment method and 7-day return information. Cashfree sandbox configuration is supported through the optional CASHFREE_* environment variables; credentials must be added in Render before enabling a live sandbox checkout. The backend exposes `/health`, `/api/auth`, `/api/products` and `/api/orders`, with role checks on protected endpoints.
 
 ## Run or build the mobile app
 
