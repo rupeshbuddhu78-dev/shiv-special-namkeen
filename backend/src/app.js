@@ -34,8 +34,10 @@ const cloudinaryUrl = z.string().url().refine(
 );
 
 app.get('/', (_, res) => res.json({ ok: true, name: 'Shiv Special Namkeen API', message: 'API is running', health: '/health', version: '1.2.0' }));
-app.get('/health', (_, res) => res.json({ ok: true, name: 'Shiv Special Namkeen API', version: '1.2.0', imageStorage: cloudinaryConfigured() ? 'cloudinary' : 'not-configured', cashfree: config.cashfree.appId && config.cashfree.secretKey ? 'configured' : 'not-configured' }));
-app.get('/api/payments/config', auth, allow('retailer'), (_, res) => res.json({ enabled: Boolean(config.cashfree.appId && config.cashfree.secretKey), environment: config.cashfree.environment }));
+const cashfreeConfigured = () => Boolean(config.cashfree.environment === 'sandbox' && config.cashfree.appId && config.cashfree.secretKey);
+const cashfreeBaseUrl = 'https://sandbox.cashfree.com/pg';
+app.get('/health', (_, res) => res.json({ ok: true, name: 'Shiv Special Namkeen API', version: '1.2.0', imageStorage: cloudinaryConfigured() ? 'cloudinary' : 'not-configured', cashfree: cashfreeConfigured() ? 'sandbox-configured' : 'not-configured' }));
+app.get('/api/payments/config', auth, allow('retailer'), (_, res) => res.json({ enabled: cashfreeConfigured(), environment: config.cashfree.environment }));
 
 const profile = (user) => ({
   id: user._id.toString(),
@@ -286,12 +288,11 @@ app.post('/api/orders', auth, allow('retailer'), async (req, res) => {
 const orderStatuses = z.enum(['confirmed', 'packed', 'assigned', 'dispatched', 'delivered', 'cancelled']);
 app.post('/api/payments/cashfree/session', auth, allow('retailer'), async (req, res) => {
   try {
-    if (!config.cashfree.appId || !config.cashfree.secretKey) return res.status(503).json({ error: 'Cashfree sandbox is not configured on the server' });
+    if (!cashfreeConfigured()) return res.status(503).json({ error: 'Cashfree sandbox is not configured on the server' });
     const orderId = z.string().regex(/^[a-f\d]{24}$/i).parse(req.body?.orderId);
-    const order = await Order.findOne({ _id: orderId, retailer: req.user.sub });
-    if (!order) return res.status(404).json({ error: 'Order not found' });
-    const baseUrl = config.cashfree.environment === 'production' ? 'https://api.cashfree.com/pg' : 'https://sandbox.cashfree.com/pg';
-    const response = await fetch(`${baseUrl}/orders`, {
+    const order = await Order.findOne({ _id: orderId, retailer: req.user.sub, paymentMethod: 'upi', status: 'payment_pending' });
+    if (!order) return res.status(404).json({ error: 'Online payment order not found or already processed' });
+    const response = await fetch(`${cashfreeBaseUrl}/orders`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-api-version': '2023-08-01', 'x-client-id': config.cashfree.appId, 'x-client-secret': config.cashfree.secretKey },
       body: JSON.stringify({ order_id: order.orderNo, order_amount: Number((order.totalPaise / 100).toFixed(2)), order_currency: 'INR', customer_details: { customer_id: req.user.sub, customer_name: req.account.name, customer_phone: req.account.phone, customer_email: req.account.email || undefined }, order_meta: req.body?.returnUrl ? { return_url: req.body.returnUrl } : undefined }),
@@ -299,8 +300,8 @@ app.post('/api/payments/cashfree/session', auth, allow('retailer'), async (req, 
     const data = await response.json();
     if (!response.ok || !data.payment_session_id) {
       if ([401, 403].includes(response.status)) {
-        console.error('Cashfree session authentication rejected by provider', { status: response.status, environment: config.cashfree.environment });
-        return res.status(502).json({ error: `Cashfree ${config.cashfree.environment} credentials were rejected. Check that the App ID and Secret Key are a matching pair for this environment.` });
+        console.error('Cashfree sandbox session authentication rejected by provider', { status: response.status });
+        return res.status(502).json({ error: 'Cashfree sandbox credentials were rejected. Check that the sandbox App ID and Secret Key are a matching pair.' });
       }
       return res.status(502).json({ error: data.message || 'Cashfree could not create a payment session' });
     }
@@ -312,29 +313,37 @@ app.post('/api/payments/cashfree/session', auth, allow('retailer'), async (req, 
 
 app.post('/api/payments/cashfree/verify', auth, allow('retailer'), async (req, res) => {
   try {
-    if (!config.cashfree.appId || !config.cashfree.secretKey) return res.status(503).json({ error: 'Cashfree sandbox is not configured on the server' });
+    if (!cashfreeConfigured()) return res.status(503).json({ error: 'Cashfree sandbox is not configured on the server' });
     const orderId = z.string().regex(/^[a-f\d]{24}$/i).parse(req.body?.orderId);
     const order = await Order.findOne({ _id: orderId, retailer: req.user.sub, paymentMethod: 'upi', status: 'payment_pending' });
     if (!order) return res.status(404).json({ error: 'Payment order not found or already processed' });
-    const baseUrl = config.cashfree.environment === 'production' ? 'https://api.cashfree.com/pg' : 'https://sandbox.cashfree.com/pg';
-    const response = await fetch(`${baseUrl}/orders/${encodeURIComponent(order.orderNo)}`, {
+    const response = await fetch(`${cashfreeBaseUrl}/orders/${encodeURIComponent(order.orderNo)}`, {
       headers: { 'x-api-version': '2023-08-01', 'x-client-id': config.cashfree.appId, 'x-client-secret': config.cashfree.secretKey },
     });
     const data = await response.json();
     if (!response.ok) {
       if ([401, 403].includes(response.status)) {
-        console.error('Cashfree verification authentication rejected by provider', { status: response.status, environment: config.cashfree.environment });
-        return res.status(502).json({ error: `Cashfree ${config.cashfree.environment} credentials were rejected. Check that the App ID and Secret Key are a matching pair for this environment.` });
+        console.error('Cashfree sandbox verification authentication rejected by provider', { status: response.status });
+        return res.status(502).json({ error: 'Cashfree sandbox credentials were rejected. Check that the sandbox App ID and Secret Key are a matching pair.' });
       }
       return res.status(502).json({ error: data.message || 'Unable to verify Cashfree payment' });
     }
     if (data.order_status !== 'PAID') return res.status(409).json({ error: `Payment is not completed yet (${data.order_status || 'unknown'}).` });
-    order.status = 'pending';
-    await order.save();
-    await notifyAdminsOfNewOrder(order, req.account.name).then((result) => {
+    const providerAmount = Number(data.order_amount);
+    if (!Number.isFinite(providerAmount) || Math.round(providerAmount * 100) !== order.totalPaise || data.order_currency !== 'INR') {
+      console.error('Cashfree payment amount mismatch', { orderNo: order.orderNo, currency: data.order_currency });
+      return res.status(409).json({ error: 'Payment amount or currency does not match this order.' });
+    }
+    const paidOrder = await Order.findOneAndUpdate(
+      { _id: order._id, retailer: req.user.sub, paymentMethod: 'upi', status: 'payment_pending' },
+      { $set: { status: 'pending' } },
+      { new: true },
+    );
+    if (!paidOrder) return res.status(409).json({ error: 'Payment was already processed.' });
+    await notifyAdminsOfNewOrder(paidOrder, req.account.name).then((result) => {
       if (!result.sent && result.reason) console.warn(`Order push not sent: ${result.reason}`);
     }).catch((error) => console.error('Order push failed:', error.message));
-    res.json(order);
+    res.json(paidOrder);
   } catch (error) {
     res.status(400).json({ error: error.message || 'Unable to verify payment' });
   }

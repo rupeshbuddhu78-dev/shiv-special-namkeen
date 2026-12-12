@@ -1847,14 +1847,19 @@ class _CartPageState extends State<CartPage> {
 
   Future<void> placeOrder() async {
     setState(() => busy = true);
+    Map<String, dynamic>? createdOrder;
     try {
-      final order = await Api.createOrder(CartStore.lines.value, paymentMethod: paymentMethod);
+      createdOrder = await Api.createOrder(CartStore.lines.value, paymentMethod: paymentMethod);
       if (paymentMethod == 'upi') {
-        await _startCashfree(order);
+        await _startCashfree(createdOrder);
       } else {
         await _finishOrder('Order placed', 'Your COD order has been sent to Shiv Special Namkeen. Track confirmation in My Orders.');
       }
     } catch (e) {
+      final orderId = createdOrder?['_id']?.toString();
+      if (paymentMethod == 'upi' && orderId != null && orderId.isNotEmpty) {
+        await Api.cancelCashfreePayment(orderId).catchError((_) {});
+      }
       if (mounted) _snack(context, e.toString());
     } finally {
       if (mounted) setState(() => busy = false);

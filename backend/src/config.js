@@ -12,7 +12,8 @@ export const config = {
   cashfree: {
     appId: (process.env.CASHFREE_APP_ID || '').trim(),
     secretKey: (process.env.CASHFREE_SECRET_KEY || '').trim(),
-    environment: (process.env.CASHFREE_ENVIRONMENT || 'sandbox').trim().toLowerCase(),
+    // Keep this app on Cashfree sandbox until live payments are explicitly reviewed.
+    environment: 'sandbox',
   },
   firebaseServiceAccountJson: process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '',
 };
