@@ -31,9 +31,13 @@ export function parseCloudinaryUrl(value) {
 }
 
 export function resolveCloudinaryCredentials(env = process.env) {
-  return parseCloudinaryUrl(env.CLOUDINARY_URL) ?? {
+  const split = {
     cloudName: clean(env.CLOUDINARY_CLOUD_NAME),
     apiKey: clean(env.CLOUDINARY_API_KEY),
     apiSecret: clean(env.CLOUDINARY_API_SECRET),
   };
+  // Prefer explicit variables when all three are present, so an old
+  // CLOUDINARY_URL cannot silently override rotated Render credentials.
+  if (split.cloudName && split.apiKey && split.apiSecret) return split;
+  return parseCloudinaryUrl(env.CLOUDINARY_URL) ?? split;
 }

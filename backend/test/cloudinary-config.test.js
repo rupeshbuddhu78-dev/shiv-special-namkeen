@@ -18,12 +18,22 @@ test('decodes URL-escaped Cloudinary credentials', () => {
   });
 });
 
-test('prefers a valid CLOUDINARY_URL over split environment values', () => {
+test('prefers complete split values over a stale CLOUDINARY_URL', () => {
+  assert.deepEqual(resolveCloudinaryCredentials({
+    CLOUDINARY_URL: 'cloudinary://old-key:old-secret@old-cloud',
+    CLOUDINARY_CLOUD_NAME: 'new-cloud',
+    CLOUDINARY_API_KEY: 'new-key',
+    CLOUDINARY_API_SECRET: 'new-secret',
+  }), {
+    cloudName: 'new-cloud',
+    apiKey: 'new-key',
+    apiSecret: 'new-secret',
+  });
+});
+
+test('uses CLOUDINARY_URL when split values are incomplete', () => {
   assert.deepEqual(resolveCloudinaryCredentials({
     CLOUDINARY_URL: 'cloudinary://url-key:url-secret@url-cloud',
-    CLOUDINARY_CLOUD_NAME: 'split-cloud',
-    CLOUDINARY_API_KEY: 'split-key',
-    CLOUDINARY_API_SECRET: 'split-secret',
   }), {
     cloudName: 'url-cloud',
     apiKey: 'url-key',
