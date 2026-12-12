@@ -140,9 +140,9 @@ class Api {
           headers: headers,
           body: jsonEncode({'orderId': orderId}))));
 
-  static Future<void> updateOrderStatus(String id, String status) async =>
+  static Future<void> updateOrderStatus(String id, String status, {String note = ''}) async =>
       _decode(await http.patch(Uri.parse('$apiRoot/orders/$id/status'),
-          headers: headers, body: jsonEncode({'status': status})));
+          headers: headers, body: jsonEncode({'status': status, 'note': note})));
 
   static Future<void> saveProduct(Map<String, dynamic> body,
           [String? id]) async =>
@@ -569,6 +569,7 @@ class _DashboardPageState extends State<DashboardPage> {
       DashboardHome(
           user: user,
           admin: admin,
+          delivery: delivery,
           onProducts: () => setState(() => tab = 1),
           onOrders: () => setState(() => tab = delivery ? 1 : 2),
           onNotifications: () => setState(() => tab = admin ? 3 : 0),
@@ -679,9 +680,9 @@ class _DashboardPageState extends State<DashboardPage> {
 }
 
 class DashboardHome extends StatefulWidget {
-  const DashboardHome({super.key, required this.user, required this.admin, required this.onProducts, required this.onOrders, required this.onFinance, required this.onNotifications, required this.onLogout});
+  const DashboardHome({super.key, required this.user, required this.admin, required this.delivery, required this.onProducts, required this.onOrders, required this.onFinance, required this.onNotifications, required this.onLogout});
   final Map<String, dynamic> user;
-  final bool admin;
+  final bool admin, delivery;
   final VoidCallback onProducts, onOrders, onFinance, onNotifications, onLogout;
   @override
   State<DashboardHome> createState() => _DashboardHomeState();
@@ -722,6 +723,7 @@ class _DashboardHomeState extends State<DashboardHome> {
   @override
   Widget build(BuildContext context) {
     final name = (widget.user['name'] ?? 'there').toString().split(' ').first;
+    if (widget.delivery) return _deliveryHome(name);
     if (!widget.admin) return _roleHome(name);
     return RefreshIndicator(
       color: blue,
@@ -940,6 +942,47 @@ class _DashboardHomeState extends State<DashboardHome> {
             _retailerProductsPreview(),
           ]))
         ]));
+
+  Widget _deliveryHome(String name) => RefreshIndicator(
+    color: blue,
+    onRefresh: refresh,
+    child: ListView(padding: EdgeInsets.zero, children: [
+      Container(
+        padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+        decoration: const BoxDecoration(gradient: LinearGradient(colors: [Color(0xFF063B4C), Color(0xFF0A8793)]), borderRadius: BorderRadius.vertical(bottom: Radius.circular(30))),
+        child: SafeArea(bottom: false, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            const CircleAvatar(backgroundColor: Colors.white24, child: Icon(Icons.delivery_dining, color: Colors.white)),
+            const SizedBox(width: 12),
+            Expanded(child: Text('Delivery Desk', style: const TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.w900))),
+            _headerIcon(Icons.logout_rounded, onPressed: widget.onLogout),
+          ]),
+          const SizedBox(height: 18),
+          Text('Namaste, $name', style: const TextStyle(color: Colors.white, fontSize: 23, fontWeight: FontWeight.w900)),
+          const SizedBox(height: 5),
+          const Text('Track, collect and complete deliveries safely.', style: TextStyle(color: Colors.white70)),
+          const SizedBox(height: 18),
+          FutureBuilder<List<dynamic>>(future: orders, builder: (_, snap) {
+            final list = snap.data ?? const [];
+            final active = list.where((o) => o is Map && ['assigned', 'dispatched'].contains('${o['status']}')).length;
+            final done = list.where((o) => o is Map && '${o['status']}' == 'delivered').length;
+            return Row(children: [
+              Expanded(child: _retailerMetric('Active deliveries', '$active', Icons.local_shipping_rounded)),
+              const SizedBox(width: 10),
+              Expanded(child: _retailerMetric('Delivered', '$done', Icons.task_alt_rounded)),
+            ]);
+          }),
+        ])),
+      ),
+      Padding(padding: const EdgeInsets.all(20), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const Text('Today’s route', style: TextStyle(color: navy, fontSize: 23, fontWeight: FontWeight.w900)),
+        const SizedBox(height: 10),
+        Card(child: ListTile(onTap: widget.onOrders, leading: const CircleAvatar(backgroundColor: Color(0xFFE3F7F4), child: Icon(Icons.route_rounded, color: Color(0xFF087F80))), title: const Text('Open delivery queue', style: TextStyle(fontWeight: FontWeight.w900)), subtitle: const Text('Mark Out for delivery and Delivered with notes'), trailing: const Icon(Icons.arrow_forward_ios_rounded, size: 17))),
+        const SizedBox(height: 14),
+        const Text('Status updates are recorded with exact date and time.', style: TextStyle(color: Colors.black54)),
+      ])),
+    ]),
+  );
 
   Widget _retailerMetric(String label, String value, IconData icon) => Container(padding: const EdgeInsets.fromLTRB(10, 12, 7, 11), decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(16)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Icon(icon, color: blue, size: 22), const SizedBox(height: 7), Text(value, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: navy, fontSize: 17, fontWeight: FontWeight.w900)), Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.black54, fontSize: 9.5, fontWeight: FontWeight.w700))]));
 
@@ -1344,6 +1387,7 @@ class _OrdersPageState extends State<OrdersPage> {
   late Future<List<dynamic>> future = Api.orders();
   Timer? _refreshTimer;
   bool _refreshing = false;
+  final Set<String> _expandedOrders = <String>{};
 
   @override
   void initState() {
@@ -1405,6 +1449,7 @@ class _OrdersPageState extends State<OrdersPage> {
         : 'Retailer';
     final items = o['items'] is List ? o['items'] as List : const [];
     final dateLabel = _dateTimeLabel(o['createdAt']);
+    final expanded = _expandedOrders.contains(orderId);
     final menuItems = widget.deliveryMode
         ? const [
             PopupMenuItem(value: 'dispatched', child: Text('Out for delivery')),
@@ -1445,7 +1490,15 @@ class _OrdersPageState extends State<OrdersPage> {
                 tooltip: 'Update order status',
                 onSelected: (value) async {
                   try {
-                    await Api.updateOrderStatus(orderId, value);
+                    final noteController = TextEditingController();
+                    final note = await showDialog<String>(context: context, builder: (dialogContext) => AlertDialog(
+                      title: Text('Update ${value.replaceAll('_', ' ')}'),
+                      content: TextField(controller: noteController, maxLines: 3, decoration: const InputDecoration(labelText: 'Note (optional)', hintText: 'Delivery note, receiver name, or remark')),
+                      actions: [TextButton(onPressed: () => Navigator.pop(dialogContext, ''), child: const Text('Skip')), FilledButton(onPressed: () => Navigator.pop(dialogContext, noteController.text.trim()), child: const Text('Save'))],
+                    ));
+                    noteController.dispose();
+                    if (note == null) return;
+                    await Api.updateOrderStatus(orderId, value, note: note);
                     await refresh();
                     if (mounted) _snack(context, 'Order status updated');
                   } catch (e) {
@@ -1470,6 +1523,21 @@ class _OrdersPageState extends State<OrdersPage> {
                 visualDensity: VisualDensity.compact,
                 backgroundColor: const Color(0xFFFFF4D5))
           ]),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              onPressed: () => setState(() {
+                if (expanded) {
+                  _expandedOrders.remove(orderId);
+                } else {
+                  _expandedOrders.add(orderId);
+                }
+              }),
+              icon: Icon(expanded ? Icons.keyboard_arrow_up : Icons.keyboard_arrow_down),
+              label: Text(expanded ? 'Hide details' : 'View full order details'),
+            ),
+          ),
+          if (expanded) ...[
           const Divider(height: 18),
           if (widget.adminMode && o['retailer'] is Map) ...[
             Row(children: [
@@ -1516,10 +1584,35 @@ class _OrdersPageState extends State<OrdersPage> {
                 }
               },
             ),
-          )
+          ),
+          const SizedBox(height: 12),
+          _statusTimeline(o),
+          ]
         ]),
       ),
     );
+  }
+
+  Widget _statusTimeline(Map o) {
+    final events = o['statusHistory'] is List ? o['statusHistory'] as List : const [];
+    if (events.isEmpty) return const SizedBox.shrink();
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      const Text('Order tracking', style: TextStyle(color: navy, fontWeight: FontWeight.w900, fontSize: 16)),
+      const SizedBox(height: 8),
+      for (var i = 0; i < events.length; i++)
+        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Column(children: [
+            Icon(i == events.length - 1 ? Icons.radio_button_checked : Icons.check_circle, color: _orderStatusColor('${events[i]['status']}'), size: 20),
+            if (i < events.length - 1) Container(width: 2, height: 28, color: Colors.black12),
+          ]),
+          const SizedBox(width: 9),
+          Expanded(child: Padding(padding: const EdgeInsets.only(top: 1), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('${events[i]['status'] ?? ''}'.replaceAll('_', ' ').toUpperCase(), style: const TextStyle(fontWeight: FontWeight.w800, color: navy)),
+            Text(_dateTimeLabel(events[i]['at']), style: const TextStyle(fontSize: 12, color: Colors.black54)),
+            if ('${events[i]['note'] ?? ''}'.trim().isNotEmpty) Text('${events[i]['note']}', style: const TextStyle(fontSize: 12)),
+          ]))),
+        ]),
+    ]);
   }
 }
 

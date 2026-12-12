@@ -226,7 +226,7 @@ app.delete('/api/products/:id', auth, allow('admin'), async (req, res) => {
 app.get('/api/orders', auth, async (req, res) => {
   const query = req.user.role === 'retailer'
     ? { retailer: req.user.sub }
-    : req.user.role === 'delivery' ? { deliveryAgent: req.user.sub, status: { $ne: 'payment_pending' } } : { status: { $ne: 'payment_pending' } };
+    : req.user.role === 'delivery' ? { status: { $in: ['confirmed', 'packed', 'assigned', 'dispatched'] }, $or: [{ deliveryAgent: req.user.sub }, { deliveryAgent: null }] } : { status: { $ne: 'payment_pending' } };
   const orders = await Order.find(query)
     .populate('retailer', 'name phone email address')
     .populate('deliveryAgent', 'name phone')
@@ -272,7 +272,8 @@ app.post('/api/orders', auth, allow('retailer'), async (req, res) => {
     }
 
     const orderNo = `SHIV-${new Date().getFullYear()}-${Date.now().toString().slice(-8)}-${randomBytes(2).toString('hex').toUpperCase()}`;
-    const order = await Order.create({ orderNo, retailer: req.user.sub, items: snapshots, totalPaise, paymentMethod: body.paymentMethod, status: body.paymentMethod === 'upi' ? 'payment_pending' : 'pending' });
+    const initialStatus = body.paymentMethod === 'upi' ? 'payment_pending' : 'pending';
+    const order = await Order.create({ orderNo, retailer: req.user.sub, items: snapshots, totalPaise, paymentMethod: body.paymentMethod, status: initialStatus, statusHistory: [{ status: initialStatus, note: initialStatus === 'pending' ? 'Order placed' : 'Payment started', changedBy: req.user.sub }] });
     if (body.paymentMethod === 'cod') await notifyAdminsOfNewOrder(order, req.account.name).then((result) => {
       if (!result.sent && result.reason) console.warn(`Order push not sent: ${result.reason}`);
     }).catch((error) => console.error('Order push failed:', error.message));
@@ -336,7 +337,7 @@ app.post('/api/payments/cashfree/verify', auth, allow('retailer'), async (req, r
     }
     const paidOrder = await Order.findOneAndUpdate(
       { _id: order._id, retailer: req.user.sub, paymentMethod: 'upi', status: 'payment_pending' },
-      { $set: { status: 'pending' } },
+      { $set: { status: 'pending' }, $push: { statusHistory: { status: 'pending', note: 'Payment verified successfully', changedBy: req.user.sub, at: new Date() } } },
       { new: true },
     );
     if (!paidOrder) return res.status(409).json({ error: 'Payment was already processed.' });
@@ -370,7 +371,7 @@ app.post('/api/payments/cashfree/cancel', auth, allow('retailer'), async (req, r
         if (data.order_status === 'PAID') {
           const paidOrder = await Order.findOneAndUpdate(
             { _id: pending._id, retailer: req.user.sub, status: 'payment_pending' },
-            { $set: { status: 'pending' } }, { new: true },
+          { $set: { status: 'pending' }, $push: { statusHistory: { status: 'pending', note: 'Payment verified successfully', changedBy: req.user.sub, at: new Date() } } }, { new: true },
           );
           if (paidOrder) await notifyAdminsOfNewOrder(paidOrder, req.account.name).catch((error) => console.error('Order push failed:', error.message));
           return res.json({ ok: true, paid: true, order: paidOrder });
@@ -392,12 +393,14 @@ app.post('/api/payments/cashfree/cancel', auth, allow('retailer'), async (req, r
 app.patch('/api/orders/:id/status', auth, allow('admin', 'delivery'), async (req, res) => {
   try {
     const status = orderStatuses.parse(req.body?.status);
+    const note = z.string().trim().max(300).optional().parse(req.body?.note) || '';
     if (req.user.role === 'delivery' && !['dispatched', 'delivered'].includes(status)) return res.status(403).json({ error: 'Delivery staff can only mark orders dispatched or delivered' });
     const query = req.user.role === 'delivery'
-      ? { _id: req.params.id, deliveryAgent: req.user.sub }
+      ? { _id: req.params.id, status: { $in: ['confirmed', 'packed', 'assigned', 'dispatched'] }, $or: [{ deliveryAgent: req.user.sub }, { deliveryAgent: null }] }
       : { _id: req.params.id };
     if (status === 'cancelled') query.status = { $ne: 'cancelled' };
-    const order = await Order.findOneAndUpdate(query, { $set: { status } }, { new: true, runValidators: true });
+    const update = { $set: { status, ...(req.user.role === 'delivery' ? { deliveryAgent: req.user.sub } : {}) }, $push: { statusHistory: { status, note, changedBy: req.user.sub, at: new Date() } } };
+    const order = await Order.findOneAndUpdate(query, update, { new: true, runValidators: true });
     if (!order) return res.status(404).json({ error: 'Order not found, already cancelled, or not assigned to this delivery user' });
     if (status === 'cancelled') {
       await Promise.all(order.items.map((item) => Product.updateOne(
