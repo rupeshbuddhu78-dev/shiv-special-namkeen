@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:geocoding/geocoding.dart';
 import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -636,7 +637,17 @@ class _RegistrationPageState extends State<RegistrationPage> {
       if (permission == LocationPermission.denied) permission = await Geolocator.requestPermission();
       if (permission == LocationPermission.denied || permission == LocationPermission.deniedForever) throw ApiException('Location permission was not granted.');
       final position = await Geolocator.getCurrentPosition();
-      if (mounted) setState(() { latitude = position.latitude; longitude = position.longitude; if (address.text.trim().isEmpty) address.text = 'Current location (${position.latitude.toStringAsFixed(5)}, ${position.longitude.toStringAsFixed(5)})'; });
+      var readableAddress = 'Current location (${position.latitude.toStringAsFixed(5)}, ${position.longitude.toStringAsFixed(5)})';
+      try {
+        final marks = await placemarkFromCoordinates(position.latitude, position.longitude);
+        if (marks.isNotEmpty) {
+          final mark = marks.first;
+          final parts = <String>[mark.name, mark.subLocality, mark.locality, mark.subAdministrativeArea, mark.administrativeArea, mark.postalCode]
+              .whereType<String>().map((part) => part.trim()).where((part) => part.isNotEmpty).toList();
+          if (parts.isNotEmpty) readableAddress = parts.toSet().join(', ');
+        }
+      } catch (_) {}
+      if (mounted) setState(() { latitude = position.latitude; longitude = position.longitude; address.text = readableAddress; });
     } catch (e) { if (mounted) setState(() => error = e.toString()); }
   }
 
@@ -1148,7 +1159,7 @@ class _DashboardHomeState extends State<DashboardHome> {
           const SizedBox(height: 18),
           FutureBuilder<List<dynamic>>(future: orders, builder: (_, snap) {
             final list = snap.data ?? const [];
-            final active = list.where((o) => o is Map && ['assigned', 'dispatched'].contains('${o['status']}')).length;
+            final active = list.where((o) => o is Map && ['confirmed', 'packed', 'assigned', 'dispatched'].contains('${o['status']}')).length;
             final done = list.where((o) => o is Map && '${o['status']}' == 'delivered').length;
             return Row(children: [
               Expanded(child: _retailerMetric('Active deliveries', '$active', Icons.local_shipping_rounded)),

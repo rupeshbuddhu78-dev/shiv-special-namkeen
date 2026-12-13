@@ -285,7 +285,7 @@ app.delete('/api/products/:id', auth, allow('admin'), async (req, res) => {
 app.get('/api/orders', auth, approvedDelivery, async (req, res) => {
   const query = req.user.role === 'retailer'
     ? { retailer: req.user.sub }
-    : req.user.role === 'delivery' ? { status: { $in: ['confirmed', 'packed', 'assigned', 'dispatched'] }, $or: [{ deliveryAgent: req.user.sub }, { deliveryAgent: null }] } : { status: { $ne: 'payment_pending' } };
+    : req.user.role === 'delivery' ? { status: { $in: ['confirmed', 'packed', 'assigned', 'dispatched', 'delivered'] }, $or: [{ deliveryAgent: req.user.sub }, { deliveryAgent: null }] } : { status: { $ne: 'payment_pending' } };
   const orders = await Order.find(query)
     .populate('retailer', 'name phone email address')
     .populate('deliveryAgent', 'name phone')
@@ -461,7 +461,7 @@ app.patch('/api/orders/:id/status', auth, allow('admin', 'delivery'), approvedDe
     const update = { $set: { status, ...(req.user.role === 'delivery' ? { deliveryAgent: req.user.sub } : {}) }, $push: { statusHistory: { status, note, changedBy: req.user.sub, at: new Date() } } };
     const order = await Order.findOneAndUpdate(query, update, { new: true, runValidators: true });
     if (!order) return res.status(404).json({ error: 'Order not found, already cancelled, or not assigned to this delivery user' });
-    if (status === 'delivered' && req.user.role === 'delivery') await User.updateOne({ _id: req.user.sub }, { $inc: { 'deliveryStats.ordersDelivered': 1 } });
+    if (status === 'delivered' && order.deliveryAgent) await User.updateOne({ _id: order.deliveryAgent }, { $inc: { 'deliveryStats.ordersDelivered': 1 } });
     if (status === 'cancelled') {
       await Promise.all(order.items.map((item) => Product.updateOne(
         { _id: item.product },
