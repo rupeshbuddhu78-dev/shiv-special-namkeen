@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import jwt from 'jsonwebtoken';
-import { profileUpdateSchema, normalizePhone } from '../src/app.js';
+import { profileUpdateSchema, adminRetailerUpdateSchema, normalizePhone } from '../src/app.js';
 import { token } from '../src/auth.js';
 import { config } from '../src/config.js';
 
@@ -44,4 +44,13 @@ test('production config accepts a sufficiently long secret without logging it', 
   const output = execFileSync(process.execPath, ['--input-type=module', '-e', "import('./src/config.js')"], { cwd: new URL('..', import.meta.url), env, encoding: 'utf8' });
   assert.equal(output, '');
   assert.equal(output.includes(secret), false);
+});
+
+test('admin retailer edits accept allowed profile and service-area fields only', () => {
+  const parsed = adminRetailerUpdateSchema.parse({ name: 'Retail Shop', phone: '9876543210', email: 'shop@example.com', area: 'Samastipur' });
+  assert.equal(parsed.phone, '9876543210');
+  assert.equal(parsed.area, 'Samastipur');
+  assert.throws(() => adminRetailerUpdateSchema.parse({ role: 'admin' }));
+  assert.throws(() => adminRetailerUpdateSchema.parse({ area: 'Outside area' }));
+  assert.throws(() => adminRetailerUpdateSchema.parse({}));
 });

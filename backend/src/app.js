@@ -67,7 +67,7 @@ export const phoneSchema = z.string().transform(normalizePhone)
   .refine((value) => /^\+?[1-9]\d{7,14}$/.test(value), 'phone must be a valid international number');
 const locationSchema = z.object({ latitude: z.number().finite().min(-90).max(90), longitude: z.number().finite().min(-180).max(180) });
 const registrationSchema = z.object({
-  name: z.string().trim().min(2), phone: phoneSchema, email: z.string().email().or(z.literal('')).optional(), address: z.string().max(1000).optional(),
+  name: z.string().trim().min(2), phone: phoneSchema, email: z.string().trim().email().transform((value) => value.toLowerCase()), emailVerificationToken: z.string().min(32), address: z.string().max(1000).optional(),
   password: z.string().min(6), avatarUrl: cloudinaryUrl.or(z.literal('')).optional(), area: serviceAreaSchema,
   latitude: z.number().finite().min(-90).max(90).optional(), longitude: z.number().finite().min(-180).max(180).optional(),
   location: locationSchema.optional(), role: z.enum(['retailer', 'delivery']).default('retailer'),
@@ -79,10 +79,20 @@ export const profileUpdateSchema = z.object({
   address: z.string().max(1000).optional(),
   avatarUrl: cloudinaryUrl.or(z.literal('')).optional(),
 }).strict();
+export const adminRetailerUpdateSchema = profileUpdateSchema.extend({
+  area: serviceAreaSchema.optional(),
+}).refine((body) => Object.keys(body).length > 0, 'At least one retailer field must be updated');
 
 app.post('/api/auth/register', async (req, res) => {
   try {
     const body = registrationSchema.parse(req.body);
+    const verificationHash = createHash('sha256').update(body.emailVerificationToken).digest('hex');
+    const verifiedEmail = await OtpChallenge.findOneAndUpdate(
+      { destination: body.email, consumedAt: { $ne: null }, registrationTokenHash: verificationHash, registrationTokenExpiresAt: { $gt: new Date() } },
+      { $unset: { registrationTokenHash: 1, registrationTokenExpiresAt: 1 } },
+      { new: true },
+    );
+    if (!verifiedEmail) return res.status(403).json({ error: 'Please verify your email with a new OTP before creating an account' });
     const location = body.location || (body.latitude !== undefined ? { latitude: body.latitude, longitude: body.longitude } : {});
     const user = await User.create({ ...body, ...location, passwordHash: await hash(body.password), approvalStatus: body.role === 'delivery' ? 'pending' : 'approved', locationUpdatedAt: location.latitude !== undefined ? new Date() : undefined });
     res.status(201).json({ token: token(user), user: profile(user) });
@@ -102,7 +112,7 @@ app.post('/api/auth/login', async (req, res) => {
   res.json({ token: token(user), user: profile(user), pending: user.role === 'delivery' && user.approvalStatus !== 'approved', message: user.role === 'delivery' && user.approvalStatus !== 'approved' ? 'Your delivery account is awaiting admin approval.' : undefined });
 });
 
-const OTP_TTL_MS = 10 * 60 * 1000;
+const OTP_TTL_MS = 15 * 60 * 1000;
 const OTP_MAX_ATTEMPTS = 5;
 const otpEmailSchema = z.string().trim().email();
 const hashOtp = (requestId, otp) => createHash('sha256').update(`${requestId}:${otp}:${config.jwtSecret}`).digest('hex');
@@ -115,8 +125,8 @@ async function sendBrevoOtp(destination, requestId, otp) {
       sender: { email: config.brevo.senderEmail, name: config.brevo.senderName },
       to: [{ email: destination }],
       subject: 'Your Shiv Special Namkeen verification code',
-      textContent: `Your Shiv Special Namkeen verification code is ${otp}. It expires in 10 minutes. Do not share this code.`,
-      htmlContent: `<p>Your Shiv Special Namkeen verification code is <strong>${otp}</strong>.</p><p>It expires in 10 minutes. Do not share this code.</p>`,
+      textContent: `Your Shiv Special Namkeen verification code is ${otp}. It expires in 15 minutes. Do not share this code.`,
+      htmlContent: `<p>Your Shiv Special Namkeen verification code is <strong>${otp}</strong>.</p><p>It expires in 15 minutes. Do not share this code.</p>`,
     }),
   });
   if (!response.ok) {
@@ -137,9 +147,9 @@ async function sendOtp(req, res) {
   try { destination = otpEmailSchema.parse(req.body?.destination).toLowerCase(); } catch { return res.status(400).json({ error: 'A valid email address is required' }); }
   const requestId = randomBytes(18).toString('hex');
   const otp = String(randomInt(100000, 1000000));
-  const expiresAt = new Date(Date.now() + OTP_TTL_MS);
   try {
     await sendBrevoOtp(destination, requestId, otp);
+    const expiresAt = new Date(Date.now() + OTP_TTL_MS);
     await OtpChallenge.create({ requestId, destination, codeHash: hashOtp(requestId, otp), expiresAt });
     return res.json({ ok: true, requestId, expiresInSeconds: OTP_TTL_MS / 1000, channel: 'email' });
   } catch (error) {
@@ -159,8 +169,11 @@ async function verifyOtp(req, res) {
   if (challenge.attempts > OTP_MAX_ATTEMPTS) { challenge.consumedAt = new Date(); await challenge.save(); return res.status(400).json({ ok: false, error: 'too_many_attempts' }); }
   if (hashOtp(requestId, otp) !== challenge.codeHash) { await challenge.save(); return res.status(400).json({ ok: false, error: 'invalid_otp', attemptsRemaining: OTP_MAX_ATTEMPTS - challenge.attempts }); }
   challenge.consumedAt = new Date();
+  const registrationToken = randomBytes(32).toString('hex');
+  challenge.registrationTokenHash = createHash('sha256').update(registrationToken).digest('hex');
+  challenge.registrationTokenExpiresAt = new Date(Date.now() + 15 * 60 * 1000);
   await challenge.save();
-  return res.json({ ok: true, verified: true, destination, channel: 'email' });
+  return res.json({ ok: true, verified: true, destination, channel: 'email', registrationToken });
 }
 app.post('/api/auth/otp/send', otpSendLimiter, sendOtp);
 app.post('/api/auth/otp/verify', verifyOtp);
@@ -225,6 +238,70 @@ for (const [action, approvalStatus] of [['approve', 'approved'], ['reject', 'rej
     res.json(profile(account));
   });
 }
+
+const retailerOrderMatch = { status: { $nin: ['payment_pending', 'cancelled'] } };
+app.get('/api/admin/retailers', auth, allow('admin'), async (_, res) => {
+  const accounts = await User.find({ role: 'retailer' }).select(deliveryProjection).sort({ createdAt: -1 }).lean();
+  const ids = accounts.map((account) => account._id);
+  const totals = ids.length ? await Order.aggregate([
+    { $match: { retailer: { $in: ids }, ...retailerOrderMatch } },
+    { $unwind: { path: '$items', preserveNullAndEmptyArrays: true } },
+    { $group: {
+      _id: { retailer: '$retailer', order: '$_id' },
+      totalPaise: { $first: { $ifNull: ['$totalPaise', 0] } },
+      pieces: { $sum: { $multiply: [{ $ifNull: ['$items.quantity', 0] }, { $ifNull: ['$items.conversionUnits', 1] }] } },
+      createdAt: { $first: '$createdAt' },
+    } },
+    { $group: {
+      _id: '$_id.retailer', orderCount: { $sum: 1 }, totalSpentPaise: { $sum: '$totalPaise' },
+      unitsPurchased: { $sum: '$pieces' }, lastOrderAt: { $max: '$createdAt' },
+    } },
+  ]) : [];
+  const byRetailer = new Map(totals.map((entry) => [String(entry._id), entry]));
+  const retailers = accounts.map((account) => {
+    const summary = byRetailer.get(String(account._id)) || {};
+    return {
+      ...profile(account),
+      orderCount: summary.orderCount || 0,
+      totalSpentPaise: summary.totalSpentPaise || 0,
+      unitsPurchased: summary.unitsPurchased || 0,
+      lastOrderAt: summary.lastOrderAt || null,
+    };
+  });
+  res.json({ count: retailers.length, retailers });
+});
+
+app.get('/api/admin/retailers/:id/orders', auth, allow('admin'), async (req, res) => {
+  if (!/^[a-f\d]{24}$/i.test(req.params.id)) return res.status(400).json({ error: 'Invalid retailer ID' });
+  const retailer = await User.findOne({ _id: req.params.id, role: 'retailer' }).select(deliveryProjection).lean();
+  if (!retailer) return res.status(404).json({ error: 'Retailer not found' });
+  const orders = await Order.find({ retailer: retailer._id, ...retailerOrderMatch })
+    .populate('items.product', 'name imageUrl')
+    .sort({ createdAt: -1 })
+    .lean();
+  const summary = orders.reduce((total, order) => {
+    total.orderCount += 1;
+    total.totalSpentPaise += order.totalPaise || 0;
+    total.unitsPurchased += (order.items || []).reduce((units, item) => units + (item.quantity || 0) * (item.conversionUnits || 1), 0);
+    return total;
+  }, { orderCount: 0, totalSpentPaise: 0, unitsPurchased: 0 });
+  res.json({ retailer: profile(retailer), summary, orders });
+});
+
+app.patch('/api/admin/retailers/:id', auth, allow('admin'), async (req, res) => {
+  if (!/^[a-f\d]{24}$/i.test(req.params.id)) return res.status(400).json({ error: 'Invalid retailer ID' });
+  try {
+    const body = adminRetailerUpdateSchema.parse(req.body);
+    const retailer = await User.findOne({ _id: req.params.id, role: 'retailer' });
+    if (!retailer) return res.status(404).json({ error: 'Retailer not found' });
+    Object.assign(retailer, body);
+    await retailer.save();
+    res.json(profile(retailer));
+  } catch (error) {
+    if (error?.code === 11000) return res.status(409).json({ error: 'Phone number is already in use' });
+    res.status(400).json({ error: error.message });
+  }
+});
 
 const upload = multer({
   storage: multer.memoryStorage(),

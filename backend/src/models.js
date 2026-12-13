@@ -21,5 +21,7 @@ export const OtpChallenge = mongoose.model('OtpChallenge', new mongoose.Schema({
   attempts: { type: Number, default: 0 },
   expiresAt: { type: Date, required: true, index: true },
   consumedAt: { type: Date, default: null },
+  registrationTokenHash: { type: String, default: null },
+  registrationTokenExpiresAt: { type: Date, default: null },
 }, { timestamps: true }));
 OtpChallenge.schema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
