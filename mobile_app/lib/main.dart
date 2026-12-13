@@ -639,7 +639,7 @@ class _RegistrationPageState extends State<RegistrationPage> {
       final position = await Geolocator.getCurrentPosition();
       var readableAddress = 'Current location (${position.latitude.toStringAsFixed(5)}, ${position.longitude.toStringAsFixed(5)})';
       try {
-        final marks = await placemarkFromCoordinates(position.latitude, position.longitude);
+        final marks = await Geocoding().placemarkFromCoordinates(position.latitude, position.longitude);
         if (marks.isNotEmpty) {
           final mark = marks.first;
           final parts = <String>[mark.name, mark.subLocality, mark.locality, mark.subAdministrativeArea, mark.administrativeArea, mark.postalCode]
