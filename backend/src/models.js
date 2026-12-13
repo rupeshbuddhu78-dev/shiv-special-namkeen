@@ -7,6 +7,7 @@ export const User = mongoose.model('User', new mongoose.Schema({
   name: { type: String, required: true }, phone: { type: String, unique: true }, email: { type: String, default: '' }, address: { type: String, default: '' }, avatarUrl: { type: String, default: '' },
   area: { type: String, default: '' }, latitude: { type: Number, min: -90, max: 90 }, longitude: { type: Number, min: -180, max: 180 }, locationUpdatedAt: { type: Date },
   passwordHash: String, fcmTokens: { type: [String], default: [] }, sessionVersion: { type: Number, default: 0 }, role: { type: String, enum: ['admin', 'retailer', 'delivery'], default: 'retailer' },
+  accountStatus: { type: String, enum: ['active', 'suspended', 'deleted'], default: 'active' },
   approvalStatus: { type: String, enum: ['approved', 'pending', 'rejected'], default: 'approved' }, deliveryStats: { type: deliveryStatsSchema, default: () => ({}) },
 }, { timestamps: true }));
 

@@ -153,7 +153,7 @@ class Api {
           body: jsonEncode(const <String, dynamic>{})));
   static Future<Map<String, dynamic>> adminRetailers() async =>
       Map<String, dynamic>.from(_decode(await http
-          .get(Uri.parse('$apiRoot/admin/retailers'), headers: headers)));
+          .get(Uri.parse('$apiRoot/admin/retailers/list'), headers: headers)));
   static Future<Map<String, dynamic>> adminRetailerOrders(String id) async =>
       Map<String, dynamic>.from(_decode(await http.get(
           Uri.parse('$apiRoot/admin/retailers/$id/orders'),
@@ -164,6 +164,25 @@ class Api {
           Uri.parse('$apiRoot/admin/retailers/$id'),
           headers: headers,
           body: jsonEncode(body))));
+  static Future<Map<String, dynamic>> adminDeliveryDetails(String id) async =>
+      Map<String, dynamic>.from(_decode(await http.get(
+          Uri.parse('$apiRoot/admin/delivery-accounts/$id/details'),
+          headers: headers)));
+  static Future<Map<String, dynamic>> updateDeliveryProfile(
+          String id, Map<String, dynamic> body) async =>
+      Map<String, dynamic>.from(_decode(await http.patch(
+          Uri.parse('$apiRoot/admin/delivery-accounts/$id/profile'),
+          headers: headers,
+          body: jsonEncode(body))));
+  static Future<Map<String, dynamic>> setAdminAccountStatus(
+          String rolePath, String id, String accountStatus) async =>
+      Map<String, dynamic>.from(_decode(await http.patch(
+          Uri.parse('$apiRoot/admin/$rolePath/$id/status'),
+          headers: headers,
+          body: jsonEncode({'accountStatus': accountStatus}))));
+  static Future<void> deleteAdminAccount(String rolePath, String id) async =>
+      _decode(await http.delete(Uri.parse('$apiRoot/admin/$rolePath/$id'),
+          headers: headers));
   static Future<List<dynamic>> products() async {
     final d = _decode(
         await http.get(Uri.parse('$apiRoot/products'), headers: headers));
@@ -4293,29 +4312,30 @@ class _DeliveryApprovalPageState extends State<DeliveryApprovalPage> {
   late Future<List<dynamic>> accounts = Api.adminDeliveryAccounts();
   bool busy = false;
   void reload() => setState(() => accounts = Api.adminDeliveryAccounts());
-  Future<void> act(Map<String, dynamic> account, bool approve) async {
-    final ok = await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-              title: Text(approve
-                  ? 'Approve delivery partner?'
-                  : 'Reject delivery request?'),
-              content: Text(
-                  '${account['name'] ?? 'This account'} will ${approve ? 'be able to use' : 'not be able to use'} delivery features.'),
-              actions: [
-                TextButton(
-                    onPressed: () => Navigator.pop(context, false),
-                    child: const Text('Cancel')),
-                FilledButton(
-                    onPressed: () => Navigator.pop(context, true),
-                    child: Text(approve ? 'Approve' : 'Reject'))
-              ],
-            ));
-    if (ok != true) return;
+  String idOf(Map<String, dynamic> account) =>
+      '${account['id'] ?? account['_id']}';
+
+  Future<bool> confirm(String title, String message, String action) async =>
+      await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+                title: Text(title),
+                content: Text(message),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(context, false),
+                      child: const Text('Cancel')),
+                  FilledButton(
+                      onPressed: () => Navigator.pop(context, true),
+                      child: Text(action))
+                ],
+              )) ??
+      false;
+
+  Future<void> perform(Future<void> Function() operation) async {
     setState(() => busy = true);
     try {
-      await Api.setDeliveryApproval(
-          '${account['id'] ?? account['_id']}', approve);
+      await operation();
       reload();
     } catch (e) {
       if (mounted)
@@ -4324,6 +4344,37 @@ class _DeliveryApprovalPageState extends State<DeliveryApprovalPage> {
     } finally {
       if (mounted) setState(() => busy = false);
     }
+  }
+
+  Future<void> approval(Map<String, dynamic> account, bool approve) async {
+    if (!await confirm(
+        approve ? 'Approve delivery partner?' : 'Reject delivery request?',
+        '${account['name'] ?? 'This account'}: ${approve ? 'approval allows delivery work only while the account is active' : 'rejection keeps the account unable to take delivery work'}.',
+        approve ? 'Approve' : 'Reject')) return;
+    await perform(() => Api.setDeliveryApproval(idOf(account), approve));
+  }
+
+  Future<void> toggleStatus(Map<String, dynamic> account) async {
+    final suspend = (account['accountStatus'] ?? 'active') == 'active';
+    final next = suspend ? 'suspended' : 'active';
+    if (!await confirm(
+        suspend ? 'Suspend account?' : 'Reactivate account?',
+        suspend
+            ? 'This partner will immediately lose access. Existing sessions are revoked.'
+            : 'This partner can sign in again. Delivery approval is still required.',
+        suspend ? 'Suspend' : 'Reactivate')) return;
+    await perform(() async {
+      await Api.setAdminAccountStatus('delivery-accounts', idOf(account), next);
+    });
+  }
+
+  Future<void> deleteAccount(Map<String, dynamic> account) async {
+    if (!await confirm(
+        'Delete delivery account?',
+        'This deactivates the account and revokes access. Completed history is retained and unfinished deliveries are unassigned.',
+        'Delete account')) return;
+    await perform(
+        () => Api.deleteAdminAccount('delivery-accounts', idOf(account)));
   }
 
   @override
@@ -4338,16 +4389,21 @@ class _DeliveryApprovalPageState extends State<DeliveryApprovalPage> {
                 return const Center(child: CircularProgressIndicator());
               if (snapshot.hasError)
                 return Center(
-                    child: Text('Could not load requests: ${snapshot.error}'));
+                    child: Text(
+                        'Could not load delivery accounts: ${snapshot.error}'));
               final list = (snapshot.data ?? [])
                   .map((e) => Map<String, dynamic>.from(e as Map))
                   .toList();
               if (list.isEmpty)
                 return const Center(
                     child: Text('No delivery-partner accounts yet.'));
+              final pending = list
+                  .where((a) =>
+                      a['approvalStatus'] == 'pending' &&
+                      (a['accountStatus'] ?? 'active') != 'deleted')
+                  .length;
               return ListView(padding: const EdgeInsets.all(14), children: [
-                Text(
-                    '${list.where((a) => a['approvalStatus'] == 'pending').length} pending • ${list.length} total',
+                Text('$pending pending • ${list.length} total',
                     style: const TextStyle(fontWeight: FontWeight.w800)),
                 if (busy) const LinearProgressIndicator(),
                 for (final account in list)
@@ -4366,7 +4422,11 @@ class _DeliveryApprovalPageState extends State<DeliveryApprovalPage> {
                                               fontSize: 17))),
                                   Chip(
                                       label: Text(
-                                          '${account['approvalStatus'] ?? 'pending'}'))
+                                          '${account['approvalStatus'] ?? 'pending'}')),
+                                  const SizedBox(width: 5),
+                                  Chip(
+                                      label: Text(
+                                          '${account['accountStatus'] ?? 'active'}'))
                                 ]),
                                 Text(
                                     '${account['phone'] ?? ''} • ${account['email'] ?? ''}'),
@@ -4374,21 +4434,358 @@ class _DeliveryApprovalPageState extends State<DeliveryApprovalPage> {
                                   Text('${account['address']}'),
                                 if ('${account['area'] ?? ''}'.isNotEmpty)
                                   Text('Area: ${account['area']}'),
-                                if (account['approvalStatus'] != 'approved')
-                                  Wrap(alignment: WrapAlignment.end, children: [
+                                Wrap(spacing: 6, runSpacing: 2, children: [
+                                  TextButton(
+                                      onPressed: busy
+                                          ? null
+                                          : () => Navigator.push(
+                                              context,
+                                              MaterialPageRoute(
+                                                  builder: (_) =>
+                                                      AdminDeliveryDetailPage(
+                                                          id: idOf(
+                                                              account)))).then(
+                                              (_) => reload()),
+                                      child: const Text('View / edit')),
+                                  if (account['approvalStatus'] != 'approved' &&
+                                      (account['accountStatus'] ?? 'active') !=
+                                          'deleted') ...[
                                     TextButton(
                                         onPressed: busy
                                             ? null
-                                            : () => act(account, false),
+                                            : () => approval(account, false),
                                         child: const Text('Reject')),
-                                    const SizedBox(width: 8),
                                     FilledButton(
                                         onPressed: busy
                                             ? null
-                                            : () => act(account, true),
+                                            : () => approval(account, true),
                                         child: const Text('Approve')),
-                                  ]),
+                                  ],
+                                  if ((account['accountStatus'] ?? 'active') !=
+                                      'deleted') ...[
+                                    OutlinedButton(
+                                        onPressed: busy
+                                            ? null
+                                            : () => toggleStatus(account),
+                                        child: Text(account['accountStatus'] ==
+                                                'suspended'
+                                            ? 'Reactivate'
+                                            : 'Suspend')),
+                                    TextButton(
+                                        onPressed: busy
+                                            ? null
+                                            : () => deleteAccount(account),
+                                        child: const Text('Delete')),
+                                  ],
+                                ]),
                               ]))),
+              ]);
+            }),
+      );
+}
+
+class AdminDeliveryDetailPage extends StatefulWidget {
+  const AdminDeliveryDetailPage({super.key, required this.id});
+  final String id;
+  @override
+  State<AdminDeliveryDetailPage> createState() =>
+      _AdminDeliveryDetailPageState();
+}
+
+class _AdminDeliveryDetailPageState extends State<AdminDeliveryDetailPage> {
+  late Future<Map<String, dynamic>> data = load();
+  final form = GlobalKey<FormState>();
+  final name = TextEditingController(),
+      phone = TextEditingController(),
+      email = TextEditingController(),
+      address = TextEditingController(),
+      area = TextEditingController();
+  bool editing = false, saving = false;
+  Map<String, dynamic> account = {};
+  Future<Map<String, dynamic>> load() async {
+    final result = await Api.adminDeliveryDetails(widget.id);
+    account = Map<String, dynamic>.from(result['account'] ?? {});
+    name.text = '${account['name'] ?? ''}';
+    phone.text = '${account['phone'] ?? ''}';
+    email.text = '${account['email'] ?? ''}';
+    address.text = '${account['address'] ?? ''}';
+    area.text = '${account['area'] ?? ''}';
+    return result;
+  }
+
+  @override
+  void dispose() {
+    name.dispose();
+    phone.dispose();
+    email.dispose();
+    address.dispose();
+    area.dispose();
+    super.dispose();
+  }
+
+  void reload() => setState(() {
+        data = load();
+      });
+  Future<bool> confirm(String title, String message, String action) async =>
+      await showDialog<bool>(
+          context: context,
+          builder: (context) =>
+              AlertDialog(title: Text(title), content: Text(message), actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(context, false),
+                    child: const Text('Cancel')),
+                FilledButton(
+                    onPressed: () => Navigator.pop(context, true),
+                    child: Text(action))
+              ])) ??
+      false;
+  Future<void> save() async {
+    if (!(form.currentState?.validate() ?? false)) return;
+    setState(() => saving = true);
+    try {
+      await Api.updateDeliveryProfile(widget.id, {
+        'name': name.text.trim(),
+        'phone': phone.text.trim(),
+        'email': email.text.trim(),
+        'address': address.text.trim(),
+        'area': area.text.trim()
+      });
+      if (mounted) {
+        setState(() {
+          saving = false;
+          editing = false;
+          data = load();
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Delivery partner details updated')));
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => saving = false);
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.toString())));
+      }
+    }
+  }
+
+  Future<void> changeStatus() async {
+    final status = (account['accountStatus'] ?? 'active') == 'active'
+        ? 'suspended'
+        : 'active';
+    if (!await confirm(
+        status == 'suspended'
+            ? 'Suspend delivery account?'
+            : 'Reactivate delivery account?',
+        status == 'suspended'
+            ? 'The account immediately loses access and existing sessions are revoked.'
+            : 'The account can sign in again, but approval is still required.',
+        status == 'suspended' ? 'Suspend' : 'Reactivate')) return;
+    setState(() => saving = true);
+    try {
+      await Api.setAdminAccountStatus('delivery-accounts', widget.id, status);
+      if (mounted)
+        setState(() {
+          saving = false;
+          data = load();
+        });
+    } catch (e) {
+      if (mounted) {
+        setState(() => saving = false);
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.toString())));
+      }
+    }
+  }
+
+  Future<void> setApproval(bool approve) async {
+    if (!await confirm(
+        approve ? 'Approve delivery partner?' : 'Reject delivery partner?',
+        'This changes delivery permission but does not suspend or delete the account.',
+        approve ? 'Approve' : 'Reject')) return;
+    setState(() => saving = true);
+    try {
+      await Api.setDeliveryApproval(widget.id, approve);
+      if (mounted)
+        setState(() {
+          saving = false;
+          data = load();
+        });
+    } catch (e) {
+      if (mounted) {
+        setState(() => saving = false);
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.toString())));
+      }
+    }
+  }
+
+  Future<void> deleteAccount() async {
+    if (!await confirm(
+        'Delete delivery account?',
+        'This deactivates sign-in, retains completed history, and unassigns unfinished deliveries.',
+        'Delete account')) return;
+    setState(() => saving = true);
+    try {
+      await Api.deleteAdminAccount('delivery-accounts', widget.id);
+      if (mounted) Navigator.pop(context);
+    } catch (e) {
+      if (mounted) {
+        setState(() => saving = false);
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.toString())));
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(title: const Text('Delivery partner details'), actions: [
+          IconButton(
+              onPressed: saving || (account['accountStatus'] == 'deleted')
+                  ? null
+                  : () => setState(() => editing = !editing),
+              icon: Icon(editing ? Icons.close : Icons.edit_outlined))
+        ]),
+        body: FutureBuilder<Map<String, dynamic>>(
+            future: data,
+            builder: (context, snapshot) {
+              if (snapshot.connectionState == ConnectionState.waiting)
+                return const Center(child: CircularProgressIndicator());
+              if (snapshot.hasError)
+                return Center(
+                    child: Text(
+                        'Could not load delivery partner: ${snapshot.error}'));
+              final result = snapshot.data ?? {};
+              final summary =
+                  Map<String, dynamic>.from(result['summary'] ?? {});
+              final orders = (result['orders'] as List? ?? []);
+              final inactive =
+                  (account['accountStatus'] ?? 'active') == 'deleted';
+              return ListView(padding: const EdgeInsets.all(16), children: [
+                Card(
+                    child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('${account['name'] ?? 'Delivery partner'}',
+                                  style: const TextStyle(
+                                      fontSize: 21,
+                                      fontWeight: FontWeight.w900)),
+                              Text(
+                                  '${account['phone'] ?? ''} • ${account['email'] ?? ''}'),
+                              Text(
+                                  '${account['address'] ?? ''} • ${account['area'] ?? ''}'),
+                              Wrap(spacing: 6, children: [
+                                Chip(
+                                    label: Text(
+                                        'Approval: ${account['approvalStatus'] ?? 'pending'}')),
+                                Chip(
+                                    label: Text(
+                                        'Account: ${account['accountStatus'] ?? 'active'}'))
+                              ]),
+                              Text(
+                                  '${summary['orderCount'] ?? 0} assignments • ${summary['activeCount'] ?? 0} active • ${summary['deliveredCount'] ?? 0} delivered'),
+                              if (!inactive)
+                                Wrap(spacing: 6, runSpacing: 4, children: [
+                                  if (account['approvalStatus'] != 'approved')
+                                    FilledButton(
+                                        onPressed: saving
+                                            ? null
+                                            : () => setApproval(true),
+                                        child: const Text('Approve')),
+                                  if (account['approvalStatus'] != 'rejected')
+                                    OutlinedButton(
+                                        onPressed: saving
+                                            ? null
+                                            : () => setApproval(false),
+                                        child: const Text('Reject')),
+                                  OutlinedButton(
+                                      onPressed: saving ? null : changeStatus,
+                                      child: Text(account['accountStatus'] ==
+                                              'suspended'
+                                          ? 'Reactivate'
+                                          : 'Suspend')),
+                                  TextButton(
+                                      onPressed: saving ? null : deleteAccount,
+                                      child: const Text('Delete account')),
+                                ]),
+                            ]))),
+                if (editing && !inactive)
+                  Card(
+                      child: Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Form(
+                              key: form,
+                              child: Column(children: [
+                                const Align(
+                                    alignment: Alignment.centerLeft,
+                                    child: Text('Edit details',
+                                        style: TextStyle(
+                                            fontSize: 18,
+                                            fontWeight: FontWeight.w900))),
+                                TextFormField(
+                                    controller: name,
+                                    decoration: const InputDecoration(
+                                        labelText: 'Name'),
+                                    validator: (v) =>
+                                        (v ?? '').trim().length < 2
+                                            ? 'Enter a valid name'
+                                            : null),
+                                TextFormField(
+                                    controller: phone,
+                                    decoration: const InputDecoration(
+                                        labelText: 'Phone'),
+                                    validator: (v) => (v ?? '').trim().isEmpty
+                                        ? 'Phone is required'
+                                        : null),
+                                TextFormField(
+                                    controller: email,
+                                    decoration: const InputDecoration(
+                                        labelText: 'Email')),
+                                TextFormField(
+                                    controller: address,
+                                    decoration: const InputDecoration(
+                                        labelText: 'Address'),
+                                    maxLines: 2),
+                                TextFormField(
+                                    controller: area,
+                                    decoration: const InputDecoration(
+                                        labelText: 'Service area')),
+                                const SizedBox(height: 12),
+                                Align(
+                                    alignment: Alignment.centerRight,
+                                    child: FilledButton(
+                                        onPressed: saving ? null : save,
+                                        child: saving
+                                            ? const SizedBox(
+                                                width: 18,
+                                                height: 18,
+                                                child:
+                                                    CircularProgressIndicator(
+                                                        strokeWidth: 2))
+                                            : const Text('Save changes'))),
+                              ])))),
+                const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 12),
+                    child: Text('Delivery history',
+                        style: TextStyle(
+                            fontWeight: FontWeight.w900, fontSize: 19))),
+                if (orders.isEmpty) const Text('No assigned deliveries yet.'),
+                for (final raw in orders)
+                  Builder(builder: (_) {
+                    final order = Map<String, dynamic>.from(raw as Map);
+                    final retailer = order['retailer'] is Map
+                        ? Map<String, dynamic>.from(order['retailer'])
+                        : <String, dynamic>{};
+                    return Card(
+                        child: ListTile(
+                            title: Text(
+                                'Order ${order['orderNo'] ?? ''} • ${order['status'] ?? ''}'),
+                            subtitle: Text(
+                                'Retailer: ${retailer['name'] ?? '—'} • ${retailer['phone'] ?? ''}\n${_dateTimeLabel(order['createdAt'])}'),
+                            isThreeLine: true));
+                  }),
               ]);
             }),
       );
@@ -4422,6 +4819,7 @@ class _RetailerManagementPageState extends State<RetailerManagementPage> {
               final retailers = (result['retailers'] as List? ?? [])
                   .map((e) => Map<String, dynamic>.from(e as Map))
                   .toList();
+              final counts = Map<String, dynamic>.from(result['counts'] ?? {});
               return ListView(padding: const EdgeInsets.all(14), children: [
                 Card(
                     child: Padding(
@@ -4430,11 +4828,27 @@ class _RetailerManagementPageState extends State<RetailerManagementPage> {
                           const Icon(Icons.groups_outlined,
                               color: blue, size: 32),
                           const SizedBox(width: 14),
-                          Text(
-                              '${result['count'] ?? retailers.length} retailers',
-                              style: const TextStyle(
-                                  fontSize: 21, fontWeight: FontWeight.w900))
+                          Expanded(
+                              child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                Text(
+                                    '${counts['active'] ?? result['count'] ?? retailers.length} active retailers',
+                                    style: const TextStyle(
+                                        fontSize: 19,
+                                        fontWeight: FontWeight.w900)),
+                                Text(
+                                    '${counts['suspended'] ?? 0} suspended • ${counts['deleted'] ?? 0} deleted • ${counts['total'] ?? retailers.length} total',
+                                    style:
+                                        const TextStyle(color: Colors.black54)),
+                              ])),
                         ]))),
+                if (retailers.isEmpty)
+                  const Padding(
+                      padding: EdgeInsets.all(24),
+                      child: Text(
+                          'No retailer accounts were returned. Pull down or tap refresh to try again.',
+                          textAlign: TextAlign.center)),
                 for (final retailer in retailers)
                   Card(
                       child: ListTile(
@@ -4446,7 +4860,8 @@ class _RetailerManagementPageState extends State<RetailerManagementPage> {
                         child: '${retailer['avatarUrl'] ?? ''}'.isEmpty
                             ? const Icon(Icons.storefront)
                             : null),
-                    title: Text('${retailer['name'] ?? 'Retailer'}',
+                    title: Text(
+                        '${retailer['name'] ?? 'Retailer'} • ${retailer['accountStatus'] ?? 'active'}',
                         style: const TextStyle(fontWeight: FontWeight.w800)),
                     subtitle: Text(
                         '${retailer['phone'] ?? ''} • ${retailer['orderCount'] ?? 0} orders • ${retailer['unitsPurchased'] ?? 0} units\nSpent ${rupees(retailer['totalSpentPaise'])}'),
@@ -4475,6 +4890,7 @@ class _RetailerDetailPageState extends State<RetailerDetailPage> {
   late Future<Map<String, dynamic>> data = Api.adminRetailerOrders(
       '${widget.retailer['id'] ?? widget.retailer['_id']}');
   bool editing = false, saving = false;
+  String accountStatus = 'active';
   final form = GlobalKey<FormState>();
   late final name =
       TextEditingController(text: '${widget.retailer['name'] ?? ''}');
@@ -4527,11 +4943,77 @@ class _RetailerDetailPageState extends State<RetailerDetailPage> {
     }
   }
 
+  Future<bool> confirmAccountAction(
+          String title, String message, String action) async =>
+      await showDialog<bool>(
+          context: context,
+          builder: (context) =>
+              AlertDialog(title: Text(title), content: Text(message), actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(context, false),
+                    child: const Text('Cancel')),
+                FilledButton(
+                    onPressed: () => Navigator.pop(context, true),
+                    child: Text(action))
+              ])) ??
+      false;
+
+  Future<void> changeAccountStatus() async {
+    final next = accountStatus == 'active' ? 'suspended' : 'active';
+    if (!await confirmAccountAction(
+        next == 'suspended' ? 'Suspend retailer?' : 'Reactivate retailer?',
+        next == 'suspended'
+            ? 'The retailer loses access immediately and existing sessions are revoked.'
+            : 'The retailer will be able to sign in again.',
+        next == 'suspended' ? 'Suspend' : 'Reactivate')) return;
+    setState(() => saving = true);
+    try {
+      await Api.setAdminAccountStatus('retailers',
+          '${widget.retailer['id'] ?? widget.retailer['_id']}', next);
+      if (mounted)
+        setState(() {
+          accountStatus = next;
+          saving = false;
+          data = Api.adminRetailerOrders(
+              '${widget.retailer['id'] ?? widget.retailer['_id']}');
+        });
+    } catch (e) {
+      if (mounted) {
+        setState(() => saving = false);
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.toString())));
+      }
+    }
+  }
+
+  Future<void> deleteAccount() async {
+    if (!await confirmAccountAction(
+        'Delete retailer account?',
+        'This disables sign-in and revokes existing sessions. Purchase history remains available to admins.',
+        'Delete account')) return;
+    setState(() => saving = true);
+    try {
+      await Api.deleteAdminAccount(
+          'retailers', '${widget.retailer['id'] ?? widget.retailer['_id']}');
+      if (mounted) Navigator.pop(context);
+    } catch (e) {
+      if (mounted) {
+        setState(() => saving = false);
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.toString())));
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(title: const Text('Retailer profile'), actions: [
           IconButton(
-              onPressed: editing ? null : () => setState(() => editing = true),
+              onPressed: editing ||
+                      saving ||
+                      widget.retailer['accountStatus'] == 'deleted'
+                  ? null
+                  : () => setState(() => editing = true),
               icon: const Icon(Icons.edit_outlined))
         ]),
         body: FutureBuilder<Map<String, dynamic>>(
@@ -4540,6 +5022,7 @@ class _RetailerDetailPageState extends State<RetailerDetailPage> {
               final result = snapshot.data ?? {};
               final retailer = Map<String, dynamic>.from(
                   result['retailer'] ?? widget.retailer);
+              accountStatus = '${retailer['accountStatus'] ?? accountStatus}';
               final summary =
                   Map<String, dynamic>.from(result['summary'] ?? {});
               final orders = (result['orders'] as List? ?? []);
@@ -4567,8 +5050,22 @@ class _RetailerDetailPageState extends State<RetailerDetailPage> {
                                   'Total spend: ${rupees(summary['totalSpentPaise'] ?? retailer['totalSpentPaise'])}',
                                   style: const TextStyle(
                                       fontWeight: FontWeight.w800)),
+                              Wrap(spacing: 6, children: [
+                                Chip(label: Text('Account: $accountStatus')),
+                                if (accountStatus != 'deleted')
+                                  OutlinedButton(
+                                      onPressed:
+                                          saving ? null : changeAccountStatus,
+                                      child: Text(accountStatus == 'suspended'
+                                          ? 'Reactivate'
+                                          : 'Suspend')),
+                                if (accountStatus != 'deleted')
+                                  TextButton(
+                                      onPressed: saving ? null : deleteAccount,
+                                      child: const Text('Delete account')),
+                              ]),
                             ]))),
-                if (editing)
+                if (editing && accountStatus != 'deleted')
                   Card(
                       child: Padding(
                           padding: const EdgeInsets.all(16),

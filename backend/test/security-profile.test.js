@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import jwt from 'jsonwebtoken';
-import { profileUpdateSchema, adminRetailerUpdateSchema, normalizePhone } from '../src/app.js';
+import { app, profileUpdateSchema, adminRetailerUpdateSchema, adminAccountUpdateSchema, accountStatusSchema, normalizePhone } from '../src/app.js';
 import { token } from '../src/auth.js';
 import { config } from '../src/config.js';
 
@@ -53,4 +53,29 @@ test('admin retailer edits accept allowed profile and service-area fields only',
   assert.throws(() => adminRetailerUpdateSchema.parse({ role: 'admin' }));
   assert.throws(() => adminRetailerUpdateSchema.parse({ area: 'Outside area' }));
   assert.throws(() => adminRetailerUpdateSchema.parse({}));
+});
+
+test('admin lifecycle status only accepts active and suspended account states', () => {
+  assert.equal(accountStatusSchema.parse('suspended'), 'suspended');
+  assert.equal(accountStatusSchema.parse('active'), 'active');
+  assert.throws(() => accountStatusSchema.parse('deleted'));
+  assert.equal(adminAccountUpdateSchema.parse({ name: 'Delivery User', area: 'Samastipur' }).name, 'Delivery User');
+});
+
+test('admin retailer list, detail and account lifecycle routes are registered', () => {
+  const registered = app._router.stack
+    .filter((layer) => layer.route)
+    .map((layer) => ({ path: layer.route.path, methods: layer.route.methods }));
+  for (const [path, method] of [
+    ['/api/admin/retailers', 'get'],
+    ['/api/admin/retailers/list', 'get'],
+    ['/api/admin/retailers/:id', 'delete'],
+    ['/api/admin/retailers/:id/status', 'patch'],
+    ['/api/admin/delivery-accounts/:id/details', 'get'],
+    ['/api/admin/delivery-accounts/:id/profile', 'patch'],
+    ['/api/admin/delivery-accounts/:id', 'delete'],
+    ['/api/admin/delivery-accounts/:id/status', 'patch'],
+  ]) {
+    assert.ok(registered.some((route) => route.path === path && route.methods[method]), `${method.toUpperCase()} ${path} is missing`);
+  }
 });

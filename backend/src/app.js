@@ -59,6 +59,7 @@ const profile = (user) => ({
   longitude: user.longitude ?? null,
   locationUpdatedAt: user.locationUpdatedAt || null,
   approvalStatus: user.approvalStatus || (user.role === 'delivery' ? 'pending' : 'approved'),
+  accountStatus: user.accountStatus || 'active',
   deliveryStats: user.deliveryStats || { ordersDelivered: 0 },
 });
 
@@ -79,9 +80,11 @@ export const profileUpdateSchema = z.object({
   address: z.string().max(1000).optional(),
   avatarUrl: cloudinaryUrl.or(z.literal('')).optional(),
 }).strict();
-export const adminRetailerUpdateSchema = profileUpdateSchema.extend({
+export const adminAccountUpdateSchema = profileUpdateSchema.extend({
   area: serviceAreaSchema.optional(),
-}).refine((body) => Object.keys(body).length > 0, 'At least one retailer field must be updated');
+}).refine((body) => Object.keys(body).length > 0, 'At least one account field must be updated');
+export const adminRetailerUpdateSchema = adminAccountUpdateSchema;
+export const accountStatusSchema = z.enum(['active', 'suspended']);
 
 app.post('/api/auth/register', async (req, res) => {
   try {
@@ -109,6 +112,7 @@ app.post('/api/auth/login', async (req, res) => {
   try { normalizedPhone = phoneSchema.parse(phone); } catch { return res.status(400).json({ error: 'phone must be a valid international number' }); }
   const user = await User.findOne({ phone: normalizedPhone });
   if (!user || !(await compare(password, user.passwordHash || ''))) return res.status(401).json({ error: 'Invalid credentials' });
+  if ((user.accountStatus || 'active') !== 'active') return res.status(403).json({ error: 'This account is suspended or deleted', code: 'ACCOUNT_INACTIVE' });
   res.json({ token: token(user), user: profile(user), pending: user.role === 'delivery' && user.approvalStatus !== 'approved', message: user.role === 'delivery' && user.approvalStatus !== 'approved' ? 'Your delivery account is awaiting admin approval.' : undefined });
 });
 
@@ -233,14 +237,66 @@ app.get('/api/admin/delivery-accounts/stats', auth, allow('admin'), async (_, re
 });
 for (const [action, approvalStatus] of [['approve', 'approved'], ['reject', 'rejected']]) {
   app.patch(`/api/admin/delivery-accounts/:id/${action}`, auth, allow('admin'), async (req, res) => {
-    const account = await User.findOneAndUpdate({ _id: req.params.id, role: 'delivery' }, { $set: { approvalStatus } }, { new: true });
+    if (!/^[a-f\d]{24}$/i.test(req.params.id)) return res.status(400).json({ error: 'Invalid delivery account ID' });
+    const account = await User.findOneAndUpdate({ _id: req.params.id, role: 'delivery', accountStatus: { $ne: 'deleted' } }, { $set: { approvalStatus } }, { new: true });
     if (!account) return res.status(404).json({ error: 'Delivery account not found' });
     res.json(profile(account));
   });
 }
 
+app.get('/api/admin/delivery-accounts/:id/details', auth, allow('admin'), async (req, res) => {
+  if (!/^[a-f\d]{24}$/i.test(req.params.id)) return res.status(400).json({ error: 'Invalid delivery account ID' });
+  const account = await User.findOne({ _id: req.params.id, role: 'delivery' }).select(deliveryProjection).lean();
+  if (!account) return res.status(404).json({ error: 'Delivery account not found' });
+  const orders = await Order.find({ deliveryAgent: account._id }).populate('retailer', 'name phone email').sort({ createdAt: -1 }).limit(100).lean();
+  const summary = { orderCount: orders.length, deliveredCount: orders.filter((order) => order.status === 'delivered').length, activeCount: orders.filter((order) => !['delivered', 'cancelled'].includes(order.status)).length };
+  res.json({ account: profile(account), summary, orders });
+});
+
+app.patch('/api/admin/delivery-accounts/:id/profile', auth, allow('admin'), async (req, res) => {
+  if (!/^[a-f\d]{24}$/i.test(req.params.id)) return res.status(400).json({ error: 'Invalid delivery account ID' });
+  try {
+    const body = adminAccountUpdateSchema.parse(req.body);
+    const account = await User.findOne({ _id: req.params.id, role: 'delivery', accountStatus: { $ne: 'deleted' } });
+    if (!account) return res.status(404).json({ error: 'Delivery account not found' });
+    Object.assign(account, body);
+    await account.save();
+    res.json(profile(account));
+  } catch (error) {
+    if (error?.code === 11000) return res.status(409).json({ error: 'Phone number is already in use' });
+    res.status(400).json({ error: error.message });
+  }
+});
+
+for (const rolePath of ['delivery-accounts']) {
+  app.patch(`/api/admin/${rolePath}/:id/status`, auth, allow('admin'), async (req, res) => {
+    if (!/^[a-f\d]{24}$/i.test(req.params.id)) return res.status(400).json({ error: 'Invalid account ID' });
+    try {
+      const { accountStatus } = z.object({ accountStatus: accountStatusSchema }).strict().parse(req.body);
+      const account = await User.findOneAndUpdate(
+        { _id: req.params.id, role: 'delivery', accountStatus: { $ne: 'deleted' } },
+        { $set: { accountStatus }, $inc: { sessionVersion: 1 }, $unset: { fcmTokens: 1 } },
+        { new: true, runValidators: true },
+      );
+      if (!account) return res.status(404).json({ error: 'Delivery account not found' });
+      res.json(profile(account));
+    } catch (error) { res.status(400).json({ error: error.message }); }
+  });
+  app.delete(`/api/admin/${rolePath}/:id`, auth, allow('admin'), async (req, res) => {
+    if (!/^[a-f\d]{24}$/i.test(req.params.id)) return res.status(400).json({ error: 'Invalid account ID' });
+    const account = await User.findOneAndUpdate(
+      { _id: req.params.id, role: 'delivery', accountStatus: { $ne: 'deleted' } },
+      { $set: { accountStatus: 'deleted', fcmTokens: [] }, $inc: { sessionVersion: 1 } },
+      { new: true },
+    );
+    if (!account) return res.status(404).json({ error: 'Delivery account not found' });
+    await Order.updateMany({ deliveryAgent: account._id, status: { $nin: ['delivered', 'cancelled'] } }, { $set: { deliveryAgent: null } });
+    res.json({ ok: true, account: profile(account), message: 'Account deactivated; order history is retained.' });
+  });
+}
+
 const retailerOrderMatch = { status: { $nin: ['payment_pending', 'cancelled'] } };
-app.get('/api/admin/retailers', auth, allow('admin'), async (_, res) => {
+const listAdminRetailers = async (_, res) => {
   const accounts = await User.find({ role: 'retailer' }).select(deliveryProjection).sort({ createdAt: -1 }).lean();
   const ids = accounts.map((account) => account._id);
   const totals = ids.length ? await Order.aggregate([
@@ -268,8 +324,16 @@ app.get('/api/admin/retailers', auth, allow('admin'), async (_, res) => {
       lastOrderAt: summary.lastOrderAt || null,
     };
   });
-  res.json({ count: retailers.length, retailers });
-});
+  const counts = {
+    total: retailers.length,
+    active: retailers.filter((retailer) => (retailer.accountStatus || 'active') === 'active').length,
+    suspended: retailers.filter((retailer) => retailer.accountStatus === 'suspended').length,
+    deleted: retailers.filter((retailer) => retailer.accountStatus === 'deleted').length,
+  };
+  res.json({ count: counts.active, counts, retailers });
+};
+app.get('/api/admin/retailers', auth, allow('admin'), listAdminRetailers);
+app.get('/api/admin/retailers/list', auth, allow('admin'), listAdminRetailers);
 
 app.get('/api/admin/retailers/:id/orders', auth, allow('admin'), async (req, res) => {
   if (!/^[a-f\d]{24}$/i.test(req.params.id)) return res.status(400).json({ error: 'Invalid retailer ID' });
@@ -291,8 +355,8 @@ app.get('/api/admin/retailers/:id/orders', auth, allow('admin'), async (req, res
 app.patch('/api/admin/retailers/:id', auth, allow('admin'), async (req, res) => {
   if (!/^[a-f\d]{24}$/i.test(req.params.id)) return res.status(400).json({ error: 'Invalid retailer ID' });
   try {
-    const body = adminRetailerUpdateSchema.parse(req.body);
-    const retailer = await User.findOne({ _id: req.params.id, role: 'retailer' });
+    const body = adminAccountUpdateSchema.parse(req.body);
+    const retailer = await User.findOne({ _id: req.params.id, role: 'retailer', accountStatus: { $ne: 'deleted' } });
     if (!retailer) return res.status(404).json({ error: 'Retailer not found' });
     Object.assign(retailer, body);
     await retailer.save();
@@ -301,6 +365,31 @@ app.patch('/api/admin/retailers/:id', auth, allow('admin'), async (req, res) => 
     if (error?.code === 11000) return res.status(409).json({ error: 'Phone number is already in use' });
     res.status(400).json({ error: error.message });
   }
+});
+
+app.patch('/api/admin/retailers/:id/status', auth, allow('admin'), async (req, res) => {
+  if (!/^[a-f\d]{24}$/i.test(req.params.id)) return res.status(400).json({ error: 'Invalid retailer ID' });
+  try {
+    const { accountStatus } = z.object({ accountStatus: accountStatusSchema }).strict().parse(req.body);
+    const retailer = await User.findOneAndUpdate(
+      { _id: req.params.id, role: 'retailer', accountStatus: { $ne: 'deleted' } },
+      { $set: { accountStatus }, $inc: { sessionVersion: 1 } },
+      { new: true, runValidators: true },
+    );
+    if (!retailer) return res.status(404).json({ error: 'Retailer not found' });
+    res.json(profile(retailer));
+  } catch (error) { res.status(400).json({ error: error.message }); }
+});
+
+app.delete('/api/admin/retailers/:id', auth, allow('admin'), async (req, res) => {
+  if (!/^[a-f\d]{24}$/i.test(req.params.id)) return res.status(400).json({ error: 'Invalid retailer ID' });
+  const retailer = await User.findOneAndUpdate(
+    { _id: req.params.id, role: 'retailer', accountStatus: { $ne: 'deleted' } },
+    { $set: { accountStatus: 'deleted', fcmTokens: [] }, $inc: { sessionVersion: 1 } },
+    { new: true },
+  );
+  if (!retailer) return res.status(404).json({ error: 'Retailer not found' });
+  res.json({ ok: true, account: profile(retailer), message: 'Account deactivated; purchase history is retained.' });
 });
 
 const upload = multer({
