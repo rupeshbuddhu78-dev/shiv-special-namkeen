@@ -340,7 +340,7 @@ app.get('/api/admin/retailers/:id/orders', auth, allow('admin'), async (req, res
   const retailer = await User.findOne({ _id: req.params.id, role: 'retailer' }).select(deliveryProjection).lean();
   if (!retailer) return res.status(404).json({ error: 'Retailer not found' });
   const orders = await Order.find({ retailer: retailer._id, ...retailerOrderMatch })
-    .populate('items.product', 'name imageUrl')
+    .populate('items.product', 'name imageUrl imageUrls')
     .sort({ createdAt: -1 })
     .lean();
   const summary = orders.reduce((total, order) => {
@@ -463,6 +463,7 @@ const productSchema = z.object({
   category: z.string().optional(),
   description: z.string().optional(),
   imageUrl: cloudinaryUrl.optional(),
+  imageUrls: z.array(cloudinaryUrl).max(3).optional(),
   mrpPaise: z.number().int().nonnegative(),
   wholesalePricePaise: z.number().int().nonnegative().optional(),
   stockUnits: z.number().int().nonnegative().default(0),
@@ -502,11 +503,11 @@ app.delete('/api/products/:id', auth, allow('admin'), async (req, res) => {
 app.get('/api/orders', auth, approvedDelivery, async (req, res) => {
   const query = req.user.role === 'retailer'
     ? { retailer: req.user.sub }
-    : req.user.role === 'delivery' ? { status: { $in: ['confirmed', 'packed', 'assigned', 'dispatched', 'delivered'] }, $or: [{ deliveryAgent: req.user.sub }, { deliveryAgent: null }] } : { status: { $ne: 'payment_pending' } };
+    : req.user.role === 'delivery' ? { deliveryAgent: req.user.sub, status: { $in: ['confirmed', 'packed', 'assigned', 'dispatched', 'delivered'] } } : { status: { $ne: 'payment_pending' } };
   const orders = await Order.find(query)
     .populate('retailer', 'name phone email address')
     .populate('deliveryAgent', 'name phone')
-    .populate('items.product', 'name imageUrl')
+    .populate('items.product', 'name imageUrl imageUrls')
     .sort({ createdAt: -1 })
     .lean();
   res.json(orders);
@@ -537,7 +538,7 @@ app.post('/api/orders', auth, allow('retailer'), async (req, res) => {
       const units = pack.units * requestItem.quantity;
       stockDemand.set(product._id.toString(), (stockDemand.get(product._id.toString()) || 0) + units);
       totalPaise += pack.pricePaise * requestItem.quantity;
-      snapshots.push({ product: product._id, name: product.name, imageUrl: product.imageUrl || '', packaging: pack.name, quantity: requestItem.quantity, unitPricePaise: pack.pricePaise, conversionUnits: pack.units });
+      snapshots.push({ product: product._id, name: product.name, imageUrl: product.imageUrl || product.imageUrls?.[0] || '', imageUrls: product.imageUrls?.length ? product.imageUrls : (product.imageUrl ? [product.imageUrl] : []), packaging: pack.name, quantity: requestItem.quantity, unitPricePaise: pack.pricePaise, conversionUnits: pack.units });
     }
 
     for (const [productId, units] of stockDemand) {
@@ -548,8 +549,8 @@ app.post('/api/orders', auth, allow('retailer'), async (req, res) => {
     }
 
     const orderNo = `SHIV-${new Date().getFullYear()}-${Date.now().toString().slice(-8)}-${randomBytes(2).toString('hex').toUpperCase()}`;
-    const initialStatus = body.paymentMethod === 'upi' ? 'payment_pending' : 'pending';
-    const order = await Order.create({ orderNo, retailer: req.user.sub, items: snapshots, totalPaise, paymentMethod: body.paymentMethod, status: initialStatus, statusHistory: [{ status: initialStatus, note: initialStatus === 'pending' ? 'Order placed' : 'Payment started', changedBy: req.user.sub }] });
+    const initialStatus = body.paymentMethod === 'upi' ? 'payment_pending' : 'confirmed';
+    const order = await Order.create({ orderNo, retailer: req.user.sub, items: snapshots, totalPaise, paymentMethod: body.paymentMethod, status: initialStatus, statusHistory: [{ status: initialStatus, note: initialStatus === 'confirmed' ? 'Order placed and auto-confirmed' : 'Payment started', changedBy: req.user.sub }] });
     if (body.paymentMethod === 'cod') await notifyAdminsOfNewOrder(order, req.account.name).then((result) => {
       if (!result.sent && result.reason) console.warn(`Order push not sent: ${result.reason}`);
     }).catch((error) => console.error('Order push failed:', error.message));
@@ -613,7 +614,7 @@ app.post('/api/payments/cashfree/verify', auth, allow('retailer'), async (req, r
     }
     const paidOrder = await Order.findOneAndUpdate(
       { _id: order._id, retailer: req.user.sub, paymentMethod: 'upi', status: 'payment_pending' },
-      { $set: { status: 'pending' }, $push: { statusHistory: { status: 'pending', note: 'Payment verified successfully', changedBy: req.user.sub, at: new Date() } } },
+      { $set: { status: 'confirmed' }, $push: { statusHistory: { status: 'confirmed', note: 'Payment verified and order auto-confirmed', changedBy: req.user.sub, at: new Date() } } },
       { new: true },
     );
     if (!paidOrder) return res.status(409).json({ error: 'Payment was already processed.' });
@@ -647,7 +648,7 @@ app.post('/api/payments/cashfree/cancel', auth, allow('retailer'), async (req, r
         if (data.order_status === 'PAID') {
           const paidOrder = await Order.findOneAndUpdate(
             { _id: pending._id, retailer: req.user.sub, status: 'payment_pending' },
-          { $set: { status: 'pending' }, $push: { statusHistory: { status: 'pending', note: 'Payment verified successfully', changedBy: req.user.sub, at: new Date() } } }, { new: true },
+          { $set: { status: 'confirmed' }, $push: { statusHistory: { status: 'confirmed', note: 'Payment verified and order auto-confirmed', changedBy: req.user.sub, at: new Date() } } }, { new: true },
           );
           if (paidOrder) await notifyAdminsOfNewOrder(paidOrder, req.account.name).catch((error) => console.error('Order push failed:', error.message));
           return res.json({ ok: true, paid: true, order: paidOrder });
@@ -672,10 +673,17 @@ app.patch('/api/orders/:id/status', auth, allow('admin', 'delivery'), approvedDe
     const note = z.string().trim().max(300).optional().parse(req.body?.note) || '';
     if (req.user.role === 'delivery' && !['dispatched', 'delivered'].includes(status)) return res.status(403).json({ error: 'Delivery staff can only mark orders dispatched or delivered' });
     const query = req.user.role === 'delivery'
-      ? { _id: req.params.id, status: { $in: ['confirmed', 'packed', 'assigned', 'dispatched'] }, $or: [{ deliveryAgent: req.user.sub }, { deliveryAgent: null }] }
+      ? { _id: req.params.id, deliveryAgent: req.user.sub, status: { $in: ['confirmed', 'packed', 'assigned', 'dispatched'] } }
       : { _id: req.params.id };
     if (status === 'cancelled') query.status = { $ne: 'cancelled' };
-    const update = { $set: { status, ...(req.user.role === 'delivery' ? { deliveryAgent: req.user.sub } : {}) }, $push: { statusHistory: { status, note, changedBy: req.user.sub, at: new Date() } } };
+    let dispatchAgent = null;
+    if (req.user.role === 'admin' && ['assigned', 'dispatched'].includes(status)) {
+      const existing = await Order.findById(req.params.id).select('retailer');
+      const retailer = existing ? await User.findById(existing.retailer).select('area') : null;
+      if (retailer?.area) dispatchAgent = await User.findOne({ role: 'delivery', approvalStatus: 'approved', area: retailer.area });
+      if (!dispatchAgent) return res.status(409).json({ error: `No approved delivery partner is registered for route ${retailer?.area || 'unknown'}` });
+    }
+    const update = { $set: { status, ...(req.user.role === 'delivery' ? { deliveryAgent: req.user.sub } : {}), ...(dispatchAgent ? { deliveryAgent: dispatchAgent._id } : {}) }, $push: { statusHistory: { status, note: note || (dispatchAgent ? `Route dispatch: ${dispatchAgent.area}` : ''), changedBy: req.user.sub, at: new Date() } } };
     const order = await Order.findOneAndUpdate(query, update, { new: true, runValidators: true });
     if (!order) return res.status(404).json({ error: 'Order not found, already cancelled, or not assigned to this delivery user' });
     if (status === 'delivered' && order.deliveryAgent) await User.updateOne({ _id: order.deliveryAgent }, { $inc: { 'deliveryStats.ordersDelivered': 1 } });
@@ -689,6 +697,12 @@ app.patch('/api/orders/:id/status', auth, allow('admin', 'delivery'), approvedDe
   } catch (error) {
     res.status(400).json({ error: error.message });
   }
+});
+
+
+app.get('/api/admin/reports/routes', auth, allow('admin'), async (_, res) => {
+  const rows = await Order.aggregate([{ $match: { status: { $ne: 'payment_pending' } } }, { $lookup: { from: 'users', localField: 'retailer', foreignField: '_id', as: 'retailer' } }, { $unwind: { path: '$retailer', preserveNullAndEmptyArrays: true } }, { $group: { _id: { area: { $ifNull: ['$retailer.area', 'Unknown'] }, status: '$status' }, orders: { $sum: 1 }, valuePaise: { $sum: '$totalPaise' } } }, { $sort: { '_id.area': 1, '_id.status': 1 } }]);
+  res.json({ routes: rows.map((r) => ({ area: r._id.area, status: r._id.status, orders: r.orders, valuePaise: r.valuePaise })) });
 });
 
 app.use((error, _, res, next) => {
