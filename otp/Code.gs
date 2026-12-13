@@ -1,6 +1,10 @@
 const OTP_TTL_SECONDS = 10 * 60;
 const MAX_ATTEMPTS = 5;
 
+function doGet() {
+  return json_({ ok: true, service: 'shiv-special-namkeen-otp', message: 'OTP provider is online. Use POST for send/verify.' });
+}
+
 function doPost(e) {
   try {
     const body = JSON.parse((e && e.postData && e.postData.contents) || '{}');

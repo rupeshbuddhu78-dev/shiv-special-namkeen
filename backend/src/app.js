@@ -45,6 +45,25 @@ const cashfreeBaseUrl = 'https://sandbox.cashfree.com/pg';
 app.get('/health', (_, res) => res.json({ ok: true, name: 'Shiv Special Namkeen API', version: '1.2.0', imageStorage: cloudinaryConfigured() ? 'cloudinary' : 'not-configured', cashfree: cashfreeConfigured() ? 'sandbox-configured' : 'not-configured' }));
 app.get('/api/payments/config', auth, allow('retailer'), (_, res) => res.json({ enabled: cashfreeConfigured(), environment: config.cashfree.environment }));
 
+export function parseOtpProviderResponse(text, contentType = '') {
+  const body = String(text || '').replace(/^\uFEFF/, '').trim();
+  if (!body) throw new Error('OTP provider returned an empty response. Check that the Apps Script web app deployment is active.');
+  try {
+    const data = JSON.parse(body);
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('OTP provider returned a non-object JSON response.');
+    return data;
+  } catch (error) {
+    const lower = body.toLowerCase();
+    if (lower.includes('script function not found') || lower.includes('requested resource was not found')) {
+      throw new Error('OTP provider URL is not deployed as a Google Apps Script web app. Deploy it as Web app and use the /exec URL.');
+    }
+    if (lower.includes('sign in') || lower.includes('authorization') || lower.includes('permission')) {
+      throw new Error('OTP provider requires authorization. Set the Apps Script web app access to Anyone and authorize MailApp once.');
+    }
+    throw new Error(`OTP provider returned invalid JSON${contentType ? ` (${contentType})` : ''}. Check the Apps Script /exec URL and deployment access.`);
+  }
+}
+
 const profile = (user) => ({
   id: user._id.toString(),
   name: user.name || '',
@@ -106,7 +125,13 @@ async function proxyOtp(req, res) {
   try {
     const response = await fetch(config.otpScriptUrl, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-secret': config.otpApiSecret, 'x-api-key': config.otpApiSecret, Authorization: `Bearer ${config.otpApiSecret}` }, body: JSON.stringify({ ...(req.body || {}), apiKey: config.otpApiSecret }) });
     const text = await response.text();
-    let data; try { data = text ? JSON.parse(text) : {}; } catch { data = { error: 'OTP provider returned an invalid response' }; }
+    let data;
+    try {
+      data = parseOtpProviderResponse(text, response.headers.get('content-type') || '');
+    } catch (error) {
+      console.error('OTP provider response parsing failed', { status: response.status, contentType: response.headers.get('content-type') || '', message: error.message });
+      return res.status(502).json({ error: error.message });
+    }
     if (!response.ok) return res.status(502).json({ error: data?.error || data?.message || 'OTP service request failed' });
     return res.status(200).json(data);
   } catch (error) { console.error('OTP proxy request failed:', error.message); return res.status(502).json({ error: 'OTP service is temporarily unavailable' }); }
