@@ -3380,54 +3380,45 @@ class _ProductListPageState extends State<ProductListPage> {
         clipBehavior: Clip.antiAlias,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         child: Column(children: [
+          Container(
+            width: double.infinity,
+            height: 260,
+            decoration: const BoxDecoration(color: Color(0xFFF1F5F9)),
+            child: ProductPhoto(product: p, fit: BoxFit.contain),
+          ),
           Padding(
-            padding: const EdgeInsets.all(14),
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
             child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Container(
-                width: 98,
-                height: 104,
-                decoration: BoxDecoration(
-                    color: const Color(0xFFF1F5F9),
-                    borderRadius: BorderRadius.circular(15)),
-                clipBehavior: Clip.antiAlias,
-                child: ProductPhoto(product: p, fit: BoxFit.contain),
-              ),
-              const SizedBox(width: 14),
               Expanded(
-                child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('${p['name'] ?? 'Namkeen'}',
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                              fontSize: 17,
-                              color: navy,
-                              fontWeight: FontWeight.w800)),
-                      if ('${p['category'] ?? ''}'.isNotEmpty) ...[
-                        const SizedBox(height: 3),
-                        Text('${p['category']}',
-                            style: const TextStyle(color: Colors.black54))
-                      ],
-                      const SizedBox(height: 9),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 9, vertical: 5),
-                        decoration: BoxDecoration(
-                            color: inStock
-                                ? const Color(0xFFE8F8F1)
-                                : const Color(0xFFFFEEEE),
-                            borderRadius: BorderRadius.circular(20)),
-                        child: Text(inStock ? 'IN STOCK' : 'OUT OF STOCK',
-                            style: TextStyle(
-                                color: inStock
-                                    ? Colors.green.shade800
-                                    : Colors.red,
-                                fontWeight: FontWeight.w700,
-                                fontSize: 11)),
-                      )
-                    ]),
-              )
+                  child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                    Text('${p['name'] ?? 'Namkeen'}',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            fontSize: 20,
+                            color: navy,
+                            fontWeight: FontWeight.w800)),
+                    if ('${p['category'] ?? ''}'.isNotEmpty) ...[
+                      const SizedBox(height: 3),
+                      Text('${p['category']}',
+                          style: const TextStyle(color: Colors.black54))
+                    ],
+                  ])),
+              Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                  decoration: BoxDecoration(
+                      color: inStock
+                          ? const Color(0xFFE8F8F1)
+                          : const Color(0xFFFFEEEE),
+                      borderRadius: BorderRadius.circular(20)),
+                  child: Text(inStock ? 'IN STOCK' : 'OUT OF STOCK',
+                      style: TextStyle(
+                          color: inStock ? Colors.green.shade800 : Colors.red,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 11))),
             ]),
           ),
           const Divider(height: 1),
