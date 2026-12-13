@@ -4,9 +4,9 @@ import cors from 'cors';
 import rateLimit from 'express-rate-limit';
 import multer from 'multer';
 import { v2 as cloudinary } from 'cloudinary';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomInt } from 'node:crypto';
 import { z } from 'zod';
-import { User, Product, Order } from './models.js';
+import { User, Product, Order, OtpChallenge } from './models.js';
 import { auth, allow, hash, compare, token } from './auth.js';
 import { config } from './config.js';
 import { notifyAdminsOfNewOrder, registerAdminDevice, unregisterAdminDevice } from './notifications.js';
@@ -41,28 +41,10 @@ const cloudinaryUrl = z.string().url().refine(
 
 app.get('/', (_, res) => res.json({ ok: true, name: 'Shiv Special Namkeen API', message: 'API is running', health: '/health', version: '1.2.0' }));
 const cashfreeConfigured = () => Boolean(config.cashfree.environment === 'sandbox' && config.cashfree.appId && config.cashfree.secretKey);
+const brevoConfigured = () => Boolean(config.brevo.apiKey && config.brevo.senderEmail);
 const cashfreeBaseUrl = 'https://sandbox.cashfree.com/pg';
-app.get('/health', (_, res) => res.json({ ok: true, name: 'Shiv Special Namkeen API', version: '1.2.0', imageStorage: cloudinaryConfigured() ? 'cloudinary' : 'not-configured', cashfree: cashfreeConfigured() ? 'sandbox-configured' : 'not-configured' }));
+app.get('/health', (_, res) => res.json({ ok: true, name: 'Shiv Special Namkeen API', version: '1.2.0', imageStorage: cloudinaryConfigured() ? 'cloudinary' : 'not-configured', cashfree: cashfreeConfigured() ? 'sandbox-configured' : 'not-configured', otp: brevoConfigured() ? 'brevo-configured' : 'not-configured' }));
 app.get('/api/payments/config', auth, allow('retailer'), (_, res) => res.json({ enabled: cashfreeConfigured(), environment: config.cashfree.environment }));
-
-export function parseOtpProviderResponse(text, contentType = '') {
-  const body = String(text || '').replace(/^\uFEFF/, '').trim();
-  if (!body) throw new Error('OTP provider returned an empty response. Check that the Apps Script web app deployment is active.');
-  try {
-    const data = JSON.parse(body);
-    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('OTP provider returned a non-object JSON response.');
-    return data;
-  } catch (error) {
-    const lower = body.toLowerCase();
-    if (lower.includes('script function not found') || lower.includes('requested resource was not found')) {
-      throw new Error('OTP provider URL is not deployed as a Google Apps Script web app. Deploy it as Web app and use the /exec URL.');
-    }
-    if (lower.includes('sign in') || lower.includes('authorization') || lower.includes('permission')) {
-      throw new Error('OTP provider requires authorization. Set the Apps Script web app access to Anyone and authorize MailApp once.');
-    }
-    throw new Error(`OTP provider returned invalid JSON${contentType ? ` (${contentType})` : ''}. Check the Apps Script /exec URL and deployment access.`);
-  }
-}
 
 const profile = (user) => ({
   id: user._id.toString(),
@@ -120,24 +102,68 @@ app.post('/api/auth/login', async (req, res) => {
   res.json({ token: token(user), user: profile(user), pending: user.role === 'delivery' && user.approvalStatus !== 'approved', message: user.role === 'delivery' && user.approvalStatus !== 'approved' ? 'Your delivery account is awaiting admin approval.' : undefined });
 });
 
-async function proxyOtp(req, res) {
-  if (!config.otpScriptUrl || !config.otpApiSecret) return res.status(503).json({ error: 'OTP service is not configured on the server' });
-  try {
-    const response = await fetch(config.otpScriptUrl, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-secret': config.otpApiSecret, 'x-api-key': config.otpApiSecret, Authorization: `Bearer ${config.otpApiSecret}` }, body: JSON.stringify({ ...(req.body || {}), apiKey: config.otpApiSecret }) });
+const OTP_TTL_MS = 10 * 60 * 1000;
+const OTP_MAX_ATTEMPTS = 5;
+const otpEmailSchema = z.string().trim().email();
+const hashOtp = (requestId, otp) => createHash('sha256').update(`${requestId}:${otp}:${config.jwtSecret}`).digest('hex');
+
+async function sendBrevoOtp(destination, requestId, otp) {
+  const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: { accept: 'application/json', 'api-key': config.brevo.apiKey, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      sender: { email: config.brevo.senderEmail, name: config.brevo.senderName },
+      to: [{ email: destination }],
+      subject: 'Your Shiv Special Namkeen verification code',
+      textContent: `Your Shiv Special Namkeen verification code is ${otp}. It expires in 10 minutes. Do not share this code.`,
+      htmlContent: `<p>Your Shiv Special Namkeen verification code is <strong>${otp}</strong>.</p><p>It expires in 10 minutes. Do not share this code.</p>`,
+    }),
+  });
+  if (!response.ok) {
     const text = await response.text();
-    let data;
-    try {
-      data = parseOtpProviderResponse(text, response.headers.get('content-type') || '');
-    } catch (error) {
-      console.error('OTP provider response parsing failed', { status: response.status, contentType: response.headers.get('content-type') || '', message: error.message });
-      return res.status(502).json({ error: error.message });
-    }
-    if (!response.ok) return res.status(502).json({ error: data?.error || data?.message || 'OTP service request failed' });
-    return res.status(200).json(data);
-  } catch (error) { console.error('OTP proxy request failed:', error.message); return res.status(502).json({ error: 'OTP service is temporarily unavailable' }); }
+    let message = 'Brevo email service rejected the request';
+    try { message = JSON.parse(text)?.message || message; } catch (_) {}
+    const error = new Error(message);
+    error.status = response.status;
+    throw error;
+  }
 }
-app.post('/api/auth/otp/send', proxyOtp);
-app.post('/api/auth/otp/verify', proxyOtp);
+
+const otpSendLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 5, standardHeaders: 'draft-7', legacyHeaders: false, message: { error: 'Too many OTP requests. Try again in 15 minutes.' } });
+
+async function sendOtp(req, res) {
+  if (!brevoConfigured()) return res.status(503).json({ error: 'Brevo OTP service is not configured on the server' });
+  let destination;
+  try { destination = otpEmailSchema.parse(req.body?.destination).toLowerCase(); } catch { return res.status(400).json({ error: 'A valid email address is required' }); }
+  const requestId = randomBytes(18).toString('hex');
+  const otp = String(randomInt(100000, 1000000));
+  const expiresAt = new Date(Date.now() + OTP_TTL_MS);
+  try {
+    await sendBrevoOtp(destination, requestId, otp);
+    await OtpChallenge.create({ requestId, destination, codeHash: hashOtp(requestId, otp), expiresAt });
+    return res.json({ ok: true, requestId, expiresInSeconds: OTP_TTL_MS / 1000, channel: 'email' });
+  } catch (error) {
+    console.error('Brevo OTP send failed:', error.message);
+    return res.status(error.status && error.status < 500 ? 502 : 503).json({ error: error.status === 401 ? 'Brevo API key is invalid' : error.status === 400 ? 'Brevo rejected the sender email or recipient address' : 'Unable to send OTP email right now' });
+  }
+}
+
+async function verifyOtp(req, res) {
+  const requestId = String(req.body?.requestId || '').trim();
+  const destination = String(req.body?.destination || '').trim().toLowerCase();
+  const otp = String(req.body?.otp || '').trim();
+  if (!requestId || !destination || !otp) return res.status(400).json({ error: 'requestId, destination and otp are required' });
+  const challenge = await OtpChallenge.findOne({ requestId, destination, consumedAt: null });
+  if (!challenge || challenge.expiresAt.getTime() <= Date.now()) return res.status(400).json({ ok: false, error: 'otp_expired_or_not_found' });
+  challenge.attempts += 1;
+  if (challenge.attempts > OTP_MAX_ATTEMPTS) { challenge.consumedAt = new Date(); await challenge.save(); return res.status(400).json({ ok: false, error: 'too_many_attempts' }); }
+  if (hashOtp(requestId, otp) !== challenge.codeHash) { await challenge.save(); return res.status(400).json({ ok: false, error: 'invalid_otp', attemptsRemaining: OTP_MAX_ATTEMPTS - challenge.attempts }); }
+  challenge.consumedAt = new Date();
+  await challenge.save();
+  return res.json({ ok: true, verified: true, destination, channel: 'email' });
+}
+app.post('/api/auth/otp/send', otpSendLimiter, sendOtp);
+app.post('/api/auth/otp/verify', verifyOtp);
 
 const approvedDelivery = (req, res, next) => {
   if (req.user.role === 'delivery' && req.account.approvalStatus !== 'approved') return res.status(403).json({ error: 'Your delivery account is awaiting admin approval', approvalStatus: req.account.approvalStatus });

@@ -13,3 +13,13 @@ export const User = mongoose.model('User', new mongoose.Schema({
 export const Product = mongoose.model('Product', new mongoose.Schema({ name: { type: String, required: true }, category: String, description: { type: String, default: '' }, imageUrl: String, mrpPaise: Number, wholesalePricePaise: { type: Number, min: 0, default: 0 }, stockUnits: { type: Number, default: 0 }, inStock: { type: Boolean, default: true }, packaging: [packagingSchema], active: { type: Boolean, default: true } }, { timestamps: true }));
 const orderEventSchema = new mongoose.Schema({ status: { type: String, required: true }, note: { type: String, default: '' }, changedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null }, at: { type: Date, default: Date.now } }, { _id: false });
 export const Order = mongoose.model('Order', new mongoose.Schema({ orderNo: { type: String, unique: true }, retailer: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }, deliveryAgent: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null }, items: [{ product: { type: mongoose.Schema.Types.ObjectId, ref: 'Product' }, name: String, imageUrl: String, packaging: String, quantity: Number, unitPricePaise: Number, conversionUnits: Number }], totalPaise: Number, status: { type: String, default: 'pending', enum: ['payment_pending', 'pending', 'confirmed', 'packed', 'assigned', 'dispatched', 'delivered', 'cancelled'] }, statusHistory: { type: [orderEventSchema], default: [] }, paymentMethod: String }, { timestamps: true }));
+
+export const OtpChallenge = mongoose.model('OtpChallenge', new mongoose.Schema({
+  requestId: { type: String, unique: true, index: true },
+  destination: { type: String, required: true, index: true },
+  codeHash: { type: String, required: true },
+  attempts: { type: Number, default: 0 },
+  expiresAt: { type: Date, required: true, index: true },
+  consumedAt: { type: Date, default: null },
+}, { timestamps: true }));
+OtpChallenge.schema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
