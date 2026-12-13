@@ -44,28 +44,6 @@ const navy = Color(0xFF092F66);
 const blue = Color(0xFF1769AA);
 const gold = Color(0xFFFFC857);
 const apiRoot = 'https://shiv-special-namkeen.onrender.com/api';
-const routeLabels = <String, String>{
-  'Samastipur': 'समस्तीपुर',
-  'Kalyanpur': 'कल्याणपुर',
-  'Warisnagar': 'वारिसनगर',
-  'Khanpur': 'खानपुर',
-  'Pusa': 'पूसा',
-  'Tajpur': 'ताजपुर',
-  'Morwa': 'मोरवा',
-  'Patori': 'पटोरी',
-  'Mohiuddinagar': 'मोहिउद्दीननगर',
-  'Vidyapatinagar': 'विद्यापतिनगर',
-  'Dalsinghsarai': 'दलसिंहसराय',
-  'Ujiarpur': 'उजियारpur',
-  'Bibhutipur': 'विभूतिपुर',
-  'Rosera': 'रोसड़ा',
-  'Singhia': 'सिंघिया',
-  'Shivajinagar': 'शिवाजीनगर',
-  'Hasanpur': 'हसनपुर',
-  'Bithan': 'बिथान',
-  'Sarairanjan': 'सरायरंजन',
-  'Musri Gharari': 'मुसरीघरारी'
-};
 const serviceAreas = <String>[
   'Samastipur',
   'Kalyanpur',
@@ -1044,8 +1022,7 @@ class _RegistrationPageState extends State<RegistrationPage> {
                       prefixIcon: Icon(Icons.map_outlined)),
                   items: [
                     for (final item in serviceAreas)
-                      DropdownMenuItem(
-                          value: item, child: Text(routeLabels[item] ?? item))
+                      DropdownMenuItem(value: item, child: Text(item))
                   ],
                   onChanged: busy
                       ? null
@@ -4028,10 +4005,27 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
       packUnits2 = TextEditingController(text: _packValue(1, 'units', '12')),
       packPrice2 = TextEditingController(text: _packRupees(1, '733'));
   late String? imageUrl = widget.product?['imageUrl']?.toString();
-  late List<String> imageUrls =
-      ((widget.product?['imageUrls'] as List?)?.map((e) => '$e').toList() ??
-          <String>[]);
+  late List<String> imageUrls = _initialImageUrls();
   Uint8List? previewBytes;
+  List<String> _initialImageUrls() {
+    final many = widget.product?['imageUrls'];
+    final urls = many is List
+        ? many.map((e) => '$e').where((e) => e.startsWith('http')).toList()
+        : <String>[];
+    final one = widget.product?['imageUrl']?.toString() ?? '';
+    if (urls.isEmpty && one.startsWith('http')) urls.add(one);
+    while (urls.length < 3) urls.add('');
+    return urls.take(3).toList();
+  }
+
+  void removeImage(int slot) {
+    setState(() {
+      while (imageUrls.length < 3) imageUrls.add('');
+      imageUrls[slot] = '';
+      previewBytes = null;
+    });
+  }
+
   bool busy = false;
   double uploadProgress = 0;
   String? error;
@@ -4130,8 +4124,10 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
             ((num.tryParse(wholesale.text.trim()) ?? 0) * 100).round(),
         'stockUnits': int.tryParse(stock.text.trim()) ?? 0
       };
-      if (imageUrl != null) body['imageUrl'] = imageUrl;
-      body['imageUrls'] = imageUrls.where((u) => u.isNotEmpty).take(3).toList();
+      final selectedUrls =
+          imageUrls.where((u) => u.isNotEmpty).take(3).toList();
+      if (selectedUrls.isNotEmpty) body['imageUrl'] = selectedUrls.first;
+      body['imageUrls'] = selectedUrls;
       final packs = [
         {
           'name': packName.text.trim(),
@@ -4186,12 +4182,32 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
                                     borderRadius: BorderRadius.circular(14),
                                     border: Border.all(
                                         color: const Color(0xFFDCE4EE))),
-                                child: (slot < imageUrls.length &&
-                                        imageUrls[slot].isNotEmpty)
-                                    ? Image.network(imageUrls[slot],
-                                        fit: BoxFit.contain)
-                                    : const Icon(Icons.add_a_photo_outlined,
-                                        color: blue)))))
+                                child: Stack(children: [
+                                  Positioned.fill(
+                                      child: (slot < imageUrls.length &&
+                                              imageUrls[slot].isNotEmpty)
+                                          ? Image.network(imageUrls[slot],
+                                              fit: BoxFit.contain,
+                                              errorBuilder: (_, __, ___) =>
+                                                  const Icon(
+                                                      Icons
+                                                          .broken_image_outlined,
+                                                      color: Colors.redAccent))
+                                          : const Icon(
+                                              Icons.add_a_photo_outlined,
+                                              color: blue)),
+                                  if (slot < imageUrls.length &&
+                                      imageUrls[slot].isNotEmpty)
+                                    Positioned(
+                                        top: 3,
+                                        right: 3,
+                                        child: IconButton(
+                                            icon: const Icon(Icons.close,
+                                                color: Colors.red),
+                                            onPressed: busy
+                                                ? null
+                                                : () => removeImage(slot)))
+                                ])))))
             ]),
             const SizedBox(height: 6),
             const Text(

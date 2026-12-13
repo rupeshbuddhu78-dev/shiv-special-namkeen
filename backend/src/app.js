@@ -452,6 +452,21 @@ app.post('/api/uploads/image', auth, allow('admin', 'retailer'), (req, res) => {
   });
 });
 
+
+const destroyCloudinaryUrls = async (urls) => {
+  if (!cloudinaryConfigured()) return;
+  const unique = [...new Set((urls || []).filter((url) => typeof url === 'string' && url.startsWith('https://res.cloudinary.com/')) )];
+  await Promise.all(unique.map(async (url) => {
+    try {
+      const marker = '/upload/'; const at = url.indexOf(marker);
+      if (at < 0) return;
+      let publicId = url.slice(at + marker.length).split('?')[0];
+      publicId = publicId.replace(/^v\d+\//, '').replace(/\.[^.\/]+$/, '');
+      await cloudinary.uploader.destroy(publicId, { resource_type: 'image', invalidate: true });
+    } catch (error) { console.warn('Cloudinary cleanup failed:', error.message); }
+  }));
+};
+
 const packageSchema = z.object({
   name: z.string().trim().min(1),
   units: z.number().int().positive(),
@@ -487,8 +502,17 @@ app.post('/api/products', auth, allow('admin'), async (req, res) => {
 app.patch('/api/products/:id', auth, allow('admin'), async (req, res) => {
   try {
     const body = productSchema.partial().strict().parse(req.body);
-    const product = await Product.findOneAndUpdate({ _id: req.params.id, active: true }, { $set: body }, { new: true, runValidators: true });
-    if (!product) return res.status(404).json({ error: 'Product not found' });
+    const before = await Product.findOne({ _id: req.params.id, active: true }).lean();
+    if (!before) return res.status(404).json({ error: 'Product not found' });
+    const update = { $set: body };
+    if (Object.prototype.hasOwnProperty.call(body, 'imageUrls')) {
+      if (body.imageUrls.length) update.$set.imageUrl = body.imageUrls[0];
+      else update.$unset = { imageUrl: 1 };
+    }
+    const product = await Product.findOneAndUpdate({ _id: req.params.id, active: true }, update, { new: true, runValidators: true });
+    const beforeUrls = before.imageUrls?.length ? before.imageUrls : (before.imageUrl ? [before.imageUrl] : []);
+    const afterUrls = body.imageUrls ?? beforeUrls;
+    await destroyCloudinaryUrls(beforeUrls.filter((url) => !afterUrls.includes(url)));
     res.json(product);
   } catch (error) {
     res.status(400).json({ error: error.message });
@@ -497,6 +521,7 @@ app.patch('/api/products/:id', auth, allow('admin'), async (req, res) => {
 app.delete('/api/products/:id', auth, allow('admin'), async (req, res) => {
   const product = await Product.findByIdAndDelete(req.params.id);
   if (!product) return res.status(404).json({ error: 'Product not found' });
+  await destroyCloudinaryUrls(product.imageUrls?.length ? product.imageUrls : (product.imageUrl ? [product.imageUrl] : []));
   res.json({ ok: true, product });
 });
 
