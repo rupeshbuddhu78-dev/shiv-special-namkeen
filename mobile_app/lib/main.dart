@@ -642,7 +642,7 @@ class _RegistrationPageState extends State<RegistrationPage> {
         final marks = await Geocoding().placemarkFromCoordinates(position.latitude, position.longitude);
         if (marks.isNotEmpty) {
           final mark = marks.first;
-          final parts = <String>[mark.name, mark.subLocality, mark.locality, mark.subAdministrativeArea, mark.administrativeArea, mark.postalCode]
+          final parts = <String?>[mark.name, mark.subLocality, mark.locality, mark.subAdministrativeArea, mark.administrativeArea, mark.postalCode]
               .whereType<String>().map((part) => part.trim()).where((part) => part.isNotEmpty).toList();
           if (parts.isNotEmpty) readableAddress = parts.toSet().join(', ');
         }
