@@ -44,6 +44,28 @@ const navy = Color(0xFF092F66);
 const blue = Color(0xFF1769AA);
 const gold = Color(0xFFFFC857);
 const apiRoot = 'https://shiv-special-namkeen.onrender.com/api';
+const routeLabels = <String, String>{
+  'Samastipur': 'समस्तीपुर',
+  'Kalyanpur': 'कल्याणपुर',
+  'Warisnagar': 'वारिसनगर',
+  'Khanpur': 'खानपुर',
+  'Pusa': 'पूसा',
+  'Tajpur': 'ताजपुर',
+  'Morwa': 'मोरवा',
+  'Patori': 'पटोरी',
+  'Mohiuddinagar': 'मोहिउद्दीननगर',
+  'Vidyapatinagar': 'विद्यापतिनगर',
+  'Dalsinghsarai': 'दलसिंहसराय',
+  'Ujiarpur': 'उजियारpur',
+  'Bibhutipur': 'विभूतिपुर',
+  'Rosera': 'रोसड़ा',
+  'Singhia': 'सिंघिया',
+  'Shivajinagar': 'शिवाजीनगर',
+  'Hasanpur': 'हसनपुर',
+  'Bithan': 'बिथान',
+  'Sarairanjan': 'सरायरंजन',
+  'Musri Gharari': 'मुसरीघरारी'
+};
 const serviceAreas = <String>[
   'Samastipur',
   'Kalyanpur',
@@ -238,6 +260,13 @@ class Api {
           headers: headers,
           body: jsonEncode({'status': status, 'note': note})));
 
+  static Future<List<dynamic>> routeReports() async {
+    final d = _decode(await http.get(Uri.parse('$apiRoot/admin/reports/routes'),
+        headers: headers));
+    final v = d is Map ? d['routes'] : d;
+    return v is List ? v : <dynamic>[];
+  }
+
   static Future<void> saveProduct(Map<String, dynamic> body,
           [String? id]) async =>
       _decode(await (id == null
@@ -339,7 +368,7 @@ class ShivApp extends StatelessWidget {
   const ShivApp({super.key});
   @override
   Widget build(BuildContext context) => MaterialApp(
-      title: 'Shiv Special Namkeen',
+      title: 'Shiv Special',
       debugShowCheckedModeBanner: false,
       scaffoldMessengerKey: appScaffoldMessengerKey,
       theme: ThemeData(
@@ -1015,7 +1044,8 @@ class _RegistrationPageState extends State<RegistrationPage> {
                       prefixIcon: Icon(Icons.map_outlined)),
                   items: [
                     for (final item in serviceAreas)
-                      DropdownMenuItem(value: item, child: Text(item))
+                      DropdownMenuItem(
+                          value: item, child: Text(routeLabels[item] ?? item))
                   ],
                   onChanged: busy
                       ? null
@@ -3569,22 +3599,52 @@ class CartStore {
   static void clear() => lines.value = [];
 }
 
-class ProductPhoto extends StatelessWidget {
+class ProductPhoto extends StatefulWidget {
   const ProductPhoto(
       {super.key, required this.product, this.fit = BoxFit.cover});
   final Map product;
   final BoxFit fit;
   @override
-  Widget build(BuildContext context) {
-    final url = product['imageUrl']?.toString() ?? '';
-    if (url.startsWith('http'))
-      return Image.network(url,
-          fit: fit, errorBuilder: (_, __, ___) => _placeholder());
-    return _placeholder();
-  }
+  State<ProductPhoto> createState() => _ProductPhotoState();
+}
 
-  Widget _placeholder() =>
-      const Center(child: Icon(Icons.fastfood_outlined, size: 36, color: blue));
+class _ProductPhotoState extends State<ProductPhoto> {
+  int index = 0;
+  @override
+  Widget build(BuildContext context) {
+    final urls = <String>[];
+    final many = widget.product['imageUrls'];
+    if (many is List)
+      urls.addAll(many.map((e) => '$e').where((e) => e.startsWith('http')));
+    final one = widget.product['imageUrl']?.toString() ?? '';
+    if (urls.isEmpty && one.startsWith('http')) urls.add(one);
+    if (urls.isEmpty)
+      return const Center(
+          child: Icon(Icons.fastfood_outlined, size: 36, color: blue));
+    return Stack(alignment: Alignment.bottomCenter, children: [
+      PageView.builder(
+          itemCount: urls.length,
+          onPageChanged: (v) => setState(() => index = v),
+          itemBuilder: (_, i) => Image.network(urls[i],
+              fit: widget.fit,
+              width: double.infinity,
+              errorBuilder: (_, __, ___) =>
+                  const Icon(Icons.broken_image_outlined))),
+      if (urls.length > 1)
+        Padding(
+            padding: const EdgeInsets.all(6),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              for (var i = 0; i < urls.length; i++)
+                Container(
+                    width: 7,
+                    height: 7,
+                    margin: const EdgeInsets.symmetric(horizontal: 2),
+                    decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: i == index ? Colors.white : Colors.white54))
+            ]))
+    ]);
+  }
 }
 
 class CartPage extends StatefulWidget {
@@ -3968,6 +4028,9 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
       packUnits2 = TextEditingController(text: _packValue(1, 'units', '12')),
       packPrice2 = TextEditingController(text: _packRupees(1, '733'));
   late String? imageUrl = widget.product?['imageUrl']?.toString();
+  late List<String> imageUrls =
+      ((widget.product?['imageUrls'] as List?)?.map((e) => '$e').toList() ??
+          <String>[]);
   Uint8List? previewBytes;
   bool busy = false;
   double uploadProgress = 0;
@@ -4016,7 +4079,7 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
     super.dispose();
   }
 
-  Future<void> pickImage() async {
+  Future<void> pickImage([int slot = 0]) async {
     try {
       final file = await ImagePicker()
           .pickImage(source: ImageSource.gallery, imageQuality: 82);
@@ -4033,7 +4096,12 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
           await Api.upload(file, folder: 'products', onProgress: (value) {
         if (mounted) setState(() => uploadProgress = value);
       });
-      if (mounted) setState(() => imageUrl = uploadedUrl);
+      if (mounted)
+        setState(() {
+          imageUrl = imageUrl ?? uploadedUrl;
+          while (imageUrls.length <= slot) imageUrls.add('');
+          imageUrls[slot] = uploadedUrl;
+        });
     } catch (e) {
       if (mounted) setState(() => error = 'Image upload failed: $e');
     } finally {
@@ -4063,6 +4131,7 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
         'stockUnits': int.tryParse(stock.text.trim()) ?? 0
       };
       if (imageUrl != null) body['imageUrl'] = imageUrl;
+      body['imageUrls'] = imageUrls.where((u) => u.isNotEmpty).take(3).toList();
       final packs = [
         {
           'name': packName.text.trim(),
@@ -4103,34 +4172,32 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
       body: Form(
           key: form,
           child: ListView(padding: const EdgeInsets.all(18), children: [
-            GestureDetector(
-                onTap: busy ? null : pickImage,
-                child: Container(
-                    height: 160,
-                    decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(18),
-                        border: Border.all(color: const Color(0xFFDCE4EE))),
-                    child: previewBytes != null
-                        ? ClipRRect(
-                            borderRadius: BorderRadius.circular(18),
-                            child: Image.memory(previewBytes!,
-                                fit: BoxFit.contain))
-                        : imageUrl != null && imageUrl!.isNotEmpty
-                            ? ClipRRect(
-                                borderRadius: BorderRadius.circular(18),
-                                child: Image.network(imageUrl!,
-                                    fit: BoxFit.contain,
-                                    errorBuilder: (_, __, ___) => ProductPhoto(
-                                            product: {
-                                              'imageUrl': imageUrl,
-                                              'name': name.text
-                                            },
-                                            fit: BoxFit.contain)))
-                            : ProductPhoto(product: {
-                                'imageUrl': imageUrl,
-                                'name': name.text
-                              }, fit: BoxFit.contain))),
+            Row(children: [
+              for (var slot = 0; slot < 3; slot++)
+                Expanded(
+                    child: Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: GestureDetector(
+                            onTap: busy ? null : () => pickImage(slot),
+                            child: Container(
+                                height: 130,
+                                decoration: BoxDecoration(
+                                    color: Colors.white,
+                                    borderRadius: BorderRadius.circular(14),
+                                    border: Border.all(
+                                        color: const Color(0xFFDCE4EE))),
+                                child: (slot < imageUrls.length &&
+                                        imageUrls[slot].isNotEmpty)
+                                    ? Image.network(imageUrls[slot],
+                                        fit: BoxFit.contain)
+                                    : const Icon(Icons.add_a_photo_outlined,
+                                        color: blue)))))
+            ]),
+            const SizedBox(height: 6),
+            const Text(
+                '3 photos: packet, large bundle, bag — tap each box to upload',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: Colors.black54)),
             if (busy && previewBytes != null) ...[
               const SizedBox(height: 8),
               LinearProgressIndicator(
