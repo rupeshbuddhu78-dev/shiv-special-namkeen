@@ -2515,7 +2515,12 @@ class _FinancePageState extends State<FinancePage> {
       });
 
   @override
-  Widget build(BuildContext context) => FutureBuilder<List<dynamic>>(
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(
+            title: const Text('Finance'),
+            backgroundColor: navy,
+            foregroundColor: Colors.white),
+        body: FutureBuilder<List<dynamic>>(
         future: future,
         builder: (context, snapshot) {
           if (snapshot.connectionState == ConnectionState.waiting) {
@@ -2586,7 +2591,7 @@ class _FinancePageState extends State<FinancePage> {
             ]),
           );
         },
-      );
+        ));
 
   Widget _financeMetric(
           String label, String value, IconData icon, Color color) =>
@@ -2611,7 +2616,7 @@ class _FinancePageState extends State<FinancePage> {
                 style: const TextStyle(fontSize: 12, color: Colors.black54))
           ]),
         ),
-      );
+        );
 }
 
 class OrdersPage extends StatefulWidget {
@@ -3348,87 +3353,53 @@ class _ProductListPageState extends State<ProductListPage> {
     if (widget.readOnly) return _retailerProductCard(p, inStock);
     return Card(
       margin: const EdgeInsets.only(bottom: 10),
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(children: [
-          Row(children: [
-            SizedBox(
-              width: 64,
-              height: 68,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(10),
-                child: GestureDetector(
-                    onTap: widget.readOnly
-                        ? null
-                        : () => _editProduct(Map<String, dynamic>.from(p)),
-                    child: ProductPhoto(
-                        product: Map.from(p), fit: BoxFit.contain)),
-              ),
-            ),
-            const SizedBox(width: 10),
+      clipBehavior: Clip.antiAlias,
+      child: Column(children: [
+        SizedBox(
+            width: double.infinity,
+            height: 190,
+            child: ProductPhoto(product: Map.from(p), fit: BoxFit.contain)),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 8, 4),
+          child: Row(children: [
             Expanded(
               child: InkWell(
-                onTap: widget.readOnly
-                    ? (inStock
-                        ? () => _choosePackage(Map<String, dynamic>.from(p))
-                        : null)
-                    : () => _editProduct(Map<String, dynamic>.from(p)),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 5),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                onTap: () => _editProduct(Map<String, dynamic>.from(p)),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('${p['name'] ?? 'Product'}',
-                          style: const TextStyle(
-                              fontWeight: FontWeight.bold, fontSize: 16)),
-                      const SizedBox(height: 4),
-                      if (widget.readOnly && p['packaging'] is List)
-                        for (final x in (p['packaging'] as List))
-                          Text(
-                              '${x['name']} (${x['units']} pcs) • ${_money(x['pricePaise'])}',
-                              style: const TextStyle(fontSize: 12)),
-                      if (!widget.readOnly)
-                        Text(
-                            '₹${_productPrice(p)} • ${p['stockUnits'] ?? 0} pieces',
-                            style: const TextStyle(fontSize: 12)),
-                      if (widget.readOnly && !inStock)
-                        const Text('Currently out of stock',
-                            style: TextStyle(
-                                color: Colors.red,
-                                fontWeight: FontWeight.w600)),
-                    ],
-                  ),
-                ),
+                  Text('${p['name'] ?? 'Product'}',
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                  const SizedBox(height: 4),
+                  Text('₹${_productPrice(p)} • ${p['stockUnits'] ?? 0} pieces',
+                      style: const TextStyle(fontSize: 12)),
+                ]),
               ),
             ),
-            if (!widget.readOnly) ...[
-              IconButton(
+            IconButton(
                 tooltip: 'Edit product',
                 onPressed: () => _editProduct(Map<String, dynamic>.from(p)),
-                icon: const Icon(Icons.edit_outlined, color: navy),
-              ),
-              IconButton(
+                icon: const Icon(Icons.edit_outlined, color: navy)),
+            IconButton(
                 tooltip: 'Delete product from database',
                 onPressed: () => deleteProduct(p),
-                icon: const Icon(Icons.delete_outline, color: Colors.red),
-              ),
-            ],
+                icon: const Icon(Icons.delete_outline, color: Colors.red)),
           ]),
-          if (!widget.readOnly)
-            Row(children: [
-              Icon(inStock ? Icons.check_circle : Icons.remove_circle_outline,
-                  size: 19, color: inStock ? Colors.green : Colors.red),
-              const SizedBox(width: 8),
-              Expanded(child: Text(inStock ? 'In stock' : 'Out of stock')),
-              Switch.adaptive(
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+          child: Row(children: [
+            Icon(inStock ? Icons.check_circle : Icons.remove_circle_outline,
+                size: 19, color: inStock ? Colors.green : Colors.red),
+            const SizedBox(width: 8),
+            Expanded(child: Text(inStock ? 'In stock' : 'Out of stock')),
+            Switch.adaptive(
                 value: inStock,
                 onChanged: changingStock.contains(id)
                     ? null
-                    : (value) => setStock(p, value),
-              ),
-            ]),
-        ]),
-      ),
+                    : (value) => setStock(p, value)),
+          ]),
+        )
+      ]),
     );
   }
 
@@ -3685,6 +3656,14 @@ class _CartPageState extends State<CartPage> {
   String paymentMethod = 'cod';
   List<dynamic> coupons = [];
   Map<String, dynamic>? selectedCoupon;
+  int get couponDiscountPaise {
+    final discount = int.tryParse('${selectedCoupon?['discountPaise'] ?? 0}') ?? 0;
+    final minimum = int.tryParse('${selectedCoupon?['minOrderPaise'] ?? 0}') ?? 0;
+    return selectedCoupon != null && CartStore.totalPaise >= minimum
+        ? discount.clamp(0, CartStore.totalPaise)
+        : 0;
+  }
+  int get payablePaise => CartStore.totalPaise - couponDiscountPaise;
   @override
   void initState() {
     super.initState();
@@ -3877,45 +3856,94 @@ class _CartPageState extends State<CartPage> {
                                           style: const TextStyle(
                                               fontWeight: FontWeight.w800))
                                     ]),
+                                if (couponDiscountPaise > 0) ...[
+                                  const SizedBox(height: 9),
+                                  Row(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.spaceBetween,
+                                      children: [
+                                        const Text('Coupon discount',
+                                            style: TextStyle(color: Colors.green)),
+                                        Text('- ${_money(couponDiscountPaise)}',
+                                            style: const TextStyle(
+                                                color: Colors.green,
+                                                fontWeight: FontWeight.w800))
+                                      ])
+                                ],
                                 const Divider(height: 20),
                                 Row(
                                     mainAxisAlignment:
                                         MainAxisAlignment.spaceBetween,
                                     children: [
-                                      const Text('Order total',
+                                      const Text('Payable total',
                                           style: TextStyle(
                                               color: navy,
                                               fontSize: 18,
                                               fontWeight: FontWeight.w900)),
-                                      Text(_money(CartStore.totalPaise),
+                                      Text(_money(payablePaise),
                                           style: const TextStyle(
                                               color: navy,
                                               fontSize: 21,
                                               fontWeight: FontWeight.w900))
-                                    ]),
+                                    ])
                               ]))),
-                      if (coupons.isNotEmpty) ...[
-                        const SizedBox(height: 14),
-                        DropdownButtonFormField<String>(
-                            value: selectedCoupon?['code']?.toString(),
-                            decoration: const InputDecoration(
-                                labelText: 'Apply coupon',
-                                prefixIcon: Icon(Icons.local_offer_outlined)),
-                            items: [
-                              const DropdownMenuItem<String>(
-                                  value: '', child: Text('No coupon')),
-                              for (final c in coupons.whereType<Map>())
-                                DropdownMenuItem<String>(
-                                    value: '${c['code']}',
-                                    child: Text(
-                                        '${c['name']} • ${_money(c['discountPaise'])} off'))
-                            ],
-                            onChanged: (v) => setState(() => selectedCoupon =
-                                v == null || v.isEmpty
-                                    ? null
-                                    : Map<String, dynamic>.from(coupons
-                                        .firstWhere((c) => c['code'] == v)))),
-                      ],
+                      const SizedBox(height: 14),
+                      Card(
+                          color: const Color(0xFFFFF8E7),
+                          child: Padding(
+                              padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
+                              child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                Row(children: [
+                                  const Icon(Icons.local_offer_rounded,
+                                      color: Color(0xFF9A6500)),
+                                  const SizedBox(width: 8),
+                                  const Expanded(
+                                      child: Text('Coupons & offers',
+                                          style: TextStyle(
+                                              color: navy,
+                                              fontWeight: FontWeight.w900))),
+                                  if (selectedCoupon != null)
+                                    TextButton(
+                                        onPressed: () => setState(
+                                            () => selectedCoupon = null),
+                                        child: const Text('Remove'))
+                                ]),
+                                if (coupons.isEmpty)
+                                  const Padding(
+                                      padding: EdgeInsets.only(bottom: 8),
+                                      child: Text(
+                                          'No active coupons available right now.'))
+                                else
+                                  DropdownButtonFormField<String>(
+                                      value: selectedCoupon?['code']?.toString(),
+                                      isExpanded: true,
+                                      decoration: const InputDecoration(
+                                          labelText: 'Select a coupon',
+                                          prefixIcon: Icon(
+                                              Icons.confirmation_number_outlined)),
+                                      items: [
+                                        const DropdownMenuItem<String>(
+                                            value: '', child: Text('Do not apply coupon')),
+                                        for (final c in coupons.whereType<Map>())
+                                          DropdownMenuItem<String>(
+                                              value: '${c['code']}',
+                                              child: Text(
+                                                  '${c['name']} • ${_money(c['discountPaise'])} off'))
+                                      ],
+                                      onChanged: (v) => setState(() => selectedCoupon =
+                                          v == null || v.isEmpty
+                                              ? null
+                                              : Map<String, dynamic>.from(coupons
+                                                  .firstWhere((c) => c['code'] == v)))),
+                                if (selectedCoupon != null && couponDiscountPaise == 0)
+                                  const Padding(
+                                      padding: EdgeInsets.only(top: 6),
+                                      child: Text(
+                                          'Minimum order value is not reached for this coupon.',
+                                          style: TextStyle(color: Colors.deepOrange)))
+                              ]))),
                       const SizedBox(height: 18),
                       const Text('Choose payment method',
                           style: TextStyle(
@@ -3951,8 +3979,8 @@ class _CartPageState extends State<CartPage> {
                                   child: CircularProgressIndicator(
                                       strokeWidth: 2, color: Colors.white))
                               : Text(paymentMethod == 'upi'
-                                  ? 'Pay securely  •  ${_money(CartStore.totalPaise)}'
-                                  : 'Place COD order  •  ${_money(CartStore.totalPaise)}'),
+                                  ? 'Pay securely  •  ${_money(payablePaise)}'
+                                  : 'Place COD order  •  ${_money(payablePaise)}'),
                         )))),
       );
 
@@ -4413,39 +4441,65 @@ class ReportsPage extends StatelessWidget {
   const ReportsPage({super.key});
   @override
   Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(
+            title: const Text('Reports'),
+            backgroundColor: navy,
+            foregroundColor: Colors.white),
         body: FutureBuilder<List<dynamic>>(
           future: Api.routeReports(),
           builder: (_, snap) {
+            if (snap.connectionState == ConnectionState.waiting)
+              return const Center(child: CircularProgressIndicator());
+            if (snap.hasError)
+              return _state('Reports unavailable', '${snap.error}',
+                  icon: Icons.analytics_outlined);
             final rows = snap.data ?? [];
-            return ListView(
-              padding: const EdgeInsets.all(18),
-              children: [
-                const Text('Route Reports',
-                    style: TextStyle(
-                        fontSize: 25,
-                        fontWeight: FontWeight.w900,
-                        color: navy)),
-                const SizedBox(height: 8),
-                const Text(
-                    'Orders and value grouped by delivery route and status.'),
+            final orderCount = rows.fold<int>(0, (sum, r) =>
+                sum + (int.tryParse('${r['orders'] ?? 0}') ?? 0));
+            final value = rows.fold<int>(0, (sum, r) =>
+                sum + (int.tryParse('${r['valuePaise'] ?? 0}') ?? 0));
+            return RefreshIndicator(
+              onRefresh: () async {},
+              child: ListView(padding: const EdgeInsets.all(18), children: [
+                const Text('Business overview',
+                    style: TextStyle(fontSize: 25, fontWeight: FontWeight.w900, color: navy)),
+                const SizedBox(height: 5),
+                const Text('Orders and revenue grouped by delivery route and status.',
+                    style: TextStyle(color: Colors.black54)),
                 const SizedBox(height: 16),
-                if (snap.hasError)
-                  Text('${snap.error}',
-                      style: const TextStyle(color: Colors.red)),
-                for (final r in rows.whereType<Map>())
-                  Card(
-                      child: ListTile(
-                          leading: const Icon(Icons.route, color: blue),
-                          title: Text('${r['area']} • ${r['status']}'),
-                          subtitle: Text('${r['orders']} orders'),
-                          trailing: Text(_money(r['valuePaise']),
-                              style: const TextStyle(
-                                  fontWeight: FontWeight.bold))))
-              ],
-            );
+                Row(children: [
+                  Expanded(child: _reportMetric('Reported orders', '$orderCount', Icons.receipt_long, const Color(0xFFEAF2FF))),
+                  const SizedBox(width: 10),
+                  Expanded(child: _reportMetric('Order value', _money(value), Icons.payments_outlined, const Color(0xFFE8F8F1)))
+                ]),
+                const SizedBox(height: 20),
+                const Text('Route breakdown', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: navy)),
+                const SizedBox(height: 8),
+                if (rows.isEmpty)
+                  Card(child: Padding(padding: const EdgeInsets.all(22), child: Column(children: const [
+                    Icon(Icons.analytics_outlined, size: 42, color: blue),
+                    SizedBox(height: 8),
+                    Text('No report data yet', style: TextStyle(fontWeight: FontWeight.w800)),
+                    SizedBox(height: 4),
+                    Text('Reports will appear here after orders are placed.', textAlign: TextAlign.center, style: TextStyle(color: Colors.black54))
+                  ])))
+                else
+                  for (final r in rows.whereType<Map>())
+                    Card(child: ListTile(
+                        leading: CircleAvatar(backgroundColor: const Color(0xFFEAF2FF), child: const Icon(Icons.route, color: blue)),
+                        title: Text('${r['area'] ?? 'Unknown'} • ${'${r['status'] ?? 'pending'}'.replaceAll('_', ' ').toUpperCase()}', style: const TextStyle(fontWeight: FontWeight.w800)),
+                        subtitle: Text('${r['orders'] ?? 0} orders'),
+                        trailing: Text(_money(r['valuePaise'] ?? 0), style: const TextStyle(fontWeight: FontWeight.bold, color: navy))))
+              ]));
           },
-        ),
-      );
+        ));
+
+  Widget _reportMetric(String label, String value, IconData icon, Color color) =>
+      Container(padding: const EdgeInsets.all(14), decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(18)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Icon(icon, color: navy), const SizedBox(height: 8),
+        Text(value, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: navy)),
+        Text(label, style: const TextStyle(fontSize: 12, color: Colors.black54))
+      ]));
 }
 
 class SettingsPage extends StatelessWidget {
@@ -4535,6 +4589,10 @@ class _CouponPageState extends State<CouponPage> {
               decoration: InputDecoration(labelText: label)));
   @override
   Widget build(BuildContext context) => Scaffold(
+      appBar: AppBar(
+          title: const Text('Coupons'),
+          backgroundColor: navy,
+          foregroundColor: Colors.white),
       body: FutureBuilder<List<dynamic>>(
           future: future,
           builder: (_, snap) {
