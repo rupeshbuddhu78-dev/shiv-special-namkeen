@@ -1157,50 +1157,53 @@ class _DashboardPageState extends State<DashboardPage> {
   @override
   Widget build(BuildContext context) {
     final destinations = admin
-        ? const [
-            'Home',
-            'Products',
-            'Orders',
-            'Notifications',
-            'Finance',
-            'Reports',
-            'Coupons',
-            'Manage',
-            'Account'
-          ]
+        ? const ['Home', 'Products', 'Orders', 'Manage', 'Settings']
         : delivery
             ? const ['Home', 'Deliveries', 'Account']
             : const ['Home', 'Shop', 'Orders', 'Account'];
-    final views = <Widget>[
-      DashboardHome(
-          user: user,
-          admin: admin,
-          delivery: delivery,
-          onProducts: () => setState(() => tab = 1),
-          onOrders: () => setState(() => tab = delivery ? 1 : 2),
-          onNotifications: () => setState(() => tab = admin ? 3 : 0),
-          onFinance: () => setState(() => tab = 4),
-          onReports: () => setState(() => tab = 5),
-          onSettings: () => setState(() => tab = 8),
-          onCoupons: () => setState(() => tab = 6),
-          onLogout: logout),
-      if (admin)
-        const ProductListPage()
-      else if (delivery)
-        const OrdersPage(deliveryMode: true)
-      else
-        ProductListPage(
-            readOnly: true, onOrderCompleted: () => setState(() => tab = 2)),
-      if (!delivery) OrdersPage(adminMode: admin),
-      if (admin) const NotificationsPage(),
-      if (admin) const FinancePage(),
-      if (admin) const ReportsPage(),
-      if (admin) const CouponPage(),
-      if (admin) const AdminManagementPage(),
-      if (admin) const SettingsPage(),
-      if (!admin)
-        ProfilePage(user: user, onSaved: (v) => setState(() => user = v))
-    ];
+    void openPage(Widget page) => Navigator.of(context).push<void>(
+        MaterialPageRoute(builder: (_) => page));
+    final views = admin
+        ? <Widget>[
+            DashboardHome(
+                user: user,
+                admin: true,
+                delivery: false,
+                onProducts: () => setState(() => tab = 1),
+                onOrders: () => setState(() => tab = 2),
+                onNotifications: () => openPage(const NotificationsPage()),
+                onFinance: () => openPage(const FinancePage()),
+                onReports: () => openPage(const ReportsPage()),
+                onSettings: () => setState(() => tab = 4),
+                onCoupons: () => openPage(const CouponPage()),
+                onLogout: logout),
+            const ProductListPage(),
+            OrdersPage(adminMode: true),
+            const AdminManagementPage(),
+            const SettingsPage(),
+          ]
+        : <Widget>[
+            DashboardHome(
+                user: user,
+                admin: false,
+                delivery: delivery,
+                onProducts: () => setState(() => tab = 1),
+                onOrders: () => setState(() => tab = delivery ? 1 : 2),
+                onNotifications: () => setState(() => tab = 0),
+                onFinance: () => setState(() => tab = 0),
+                onReports: () => setState(() => tab = 0),
+                onSettings: () => setState(() => tab = delivery ? 2 : 3),
+                onCoupons: () => setState(() => tab = 0),
+                onLogout: logout),
+            if (delivery)
+              const OrdersPage(deliveryMode: true)
+            else
+              ProductListPage(
+                  readOnly: true,
+                  onOrderCompleted: () => setState(() => tab = 2)),
+            if (!delivery) OrdersPage(adminMode: false),
+            ProfilePage(user: user, onSaved: (v) => setState(() => user = v))
+          ];
     return Scaffold(
       appBar: tab == 0
           ? null
@@ -1265,46 +1268,38 @@ class _DashboardPageState extends State<DashboardPage> {
         child: NavigationBar(
             selectedIndex: tab,
             onDestinationSelected: (v) => setState(() => tab = v),
-            destinations: [
-              const NavigationDestination(
-                  icon: Icon(Icons.space_dashboard_outlined),
-                  selectedIcon: Icon(Icons.space_dashboard),
-                  label: 'Home'),
-              NavigationDestination(
-                  icon: Icon(admin
-                      ? Icons.inventory_2_outlined
-                      : delivery
-                          ? Icons.local_shipping_outlined
-                          : Icons.storefront_outlined),
-                  label: admin
-                      ? 'Product'
-                      : delivery
-                          ? 'Deliveries'
-                          : 'Shop'),
-              if (!delivery)
-                const NavigationDestination(
-                    icon: Icon(Icons.receipt_long_outlined), label: 'Orders'),
-              if (admin) ...[
-                const NavigationDestination(
-                    icon: Icon(Icons.notifications_none_outlined),
-                    label: 'Alerts'),
-                const NavigationDestination(
-                    icon: Icon(Icons.account_balance_wallet_outlined),
-                    label: 'Finance'),
-                const NavigationDestination(
-                    icon: Icon(Icons.analytics_outlined), label: 'Reports'),
-                const NavigationDestination(
-                    icon: Icon(Icons.local_offer_outlined), label: 'Coupons'),
-                const NavigationDestination(
-                    icon: Icon(Icons.manage_accounts_outlined),
-                    label: 'Manage'),
-                const NavigationDestination(
-                    icon: Icon(Icons.settings_outlined), label: 'Settings'),
-              ],
-              if (!admin)
-                const NavigationDestination(
-                    icon: Icon(Icons.person_outline), label: 'Account')
-            ]),
+            destinations: admin
+                ? const [
+                    NavigationDestination(
+                        icon: Icon(Icons.space_dashboard_outlined),
+                        selectedIcon: Icon(Icons.space_dashboard),
+                        label: 'Home'),
+                    NavigationDestination(
+                        icon: Icon(Icons.inventory_2_outlined), label: 'Products'),
+                    NavigationDestination(
+                        icon: Icon(Icons.receipt_long_outlined), label: 'Orders'),
+                    NavigationDestination(
+                        icon: Icon(Icons.manage_accounts_outlined), label: 'Manage'),
+                    NavigationDestination(
+                        icon: Icon(Icons.settings_outlined), label: 'Settings'),
+                  ]
+                : [
+                    const NavigationDestination(
+                        icon: Icon(Icons.space_dashboard_outlined),
+                        selectedIcon: Icon(Icons.space_dashboard),
+                        label: 'Home'),
+                    NavigationDestination(
+                        icon: Icon(delivery
+                            ? Icons.local_shipping_outlined
+                            : Icons.storefront_outlined),
+                        label: delivery ? 'Deliveries' : 'Shop'),
+                    if (!delivery)
+                      const NavigationDestination(
+                          icon: Icon(Icons.receipt_long_outlined),
+                          label: 'Orders'),
+                    const NavigationDestination(
+                        icon: Icon(Icons.person_outline), label: 'Account'),
+                  ]),
       ),
     );
   }
@@ -1774,27 +1769,37 @@ class _DashboardHomeState extends State<DashboardHome> {
                     ]))));
   }
 
-  Widget _quickAccess() => Row(children: [
-        Expanded(
-            child: _quick(
-                'New Orders',
-                'Review & Confirm',
-                Icons.receipt_long_rounded,
-                const Color(0xFFE5EEFF),
-                widget.onOrders)),
-        const SizedBox(width: 8),
-        Expanded(
-            child: _quick('Finance', 'Check Earnings', Icons.bar_chart_rounded,
-                const Color(0xFFDFF8E9), widget.onFinance)),
-        const SizedBox(width: 8),
-        Expanded(
-            child: _quick('Reports', 'View Reports', Icons.folder_copy_rounded,
-                const Color(0xFFF0E1FF), () {})),
-        const SizedBox(width: 8),
-        Expanded(
-            child: _quick('Settings', 'Manage App', Icons.settings_rounded,
-                const Color(0xFFFFE8D9), () {}))
-      ]);
+  Widget _quickAccess() => SizedBox(
+        height: 152,
+        child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: widget.admin ? 5 : 2,
+            separatorBuilder: (_, __) => const SizedBox(width: 8),
+            itemBuilder: (_, index) {
+              final items = widget.admin
+                  ? [
+                      ('New Orders', 'Review & Confirm', Icons.receipt_long_rounded,
+                          const Color(0xFFE5EEFF), widget.onOrders),
+                      ('Finance', 'Check Earnings', Icons.bar_chart_rounded,
+                          const Color(0xFFDFF8E9), widget.onFinance),
+                      ('Reports', 'View Reports', Icons.folder_copy_rounded,
+                          const Color(0xFFF0E1FF), widget.onReports),
+                      ('Coupons', 'Manage Discounts', Icons.local_offer_rounded,
+                          const Color(0xFFFFF0C7), widget.onCoupons),
+                      ('Settings', 'Manage App', Icons.settings_rounded,
+                          const Color(0xFFFFE8D9), widget.onSettings),
+                    ]
+                  : [
+                      ('Orders', 'View History', Icons.receipt_long_rounded,
+                          const Color(0xFFE5EEFF), widget.onOrders),
+                      ('Account', 'Your Profile', Icons.person_rounded,
+                          const Color(0xFFFFE8D9), widget.onSettings),
+                    ];
+              final item = items[index];
+              return SizedBox(
+                  width: 126,
+                  child: _quick(item.$1, item.$2, item.$3, item.$4, item.$5));
+            }));
 
   Widget _quick(String title, String subtitle, IconData icon, Color color,
           VoidCallback onTap) =>
@@ -2809,7 +2814,7 @@ class _OrdersPageState extends State<OrdersPage> {
     _refreshing = true;
     try {
       final latest = await _loadOrders();
-      if (mounted) setState(() => future = Future.value(latest));
+      if (mounted) setState(() { future = Future.value(latest); });
     } catch (_) {
       // Keep showing the last successful list during a brief network gap.
     } finally {
@@ -3137,7 +3142,7 @@ class NotificationsPage extends StatefulWidget {
 class _NotificationsPageState extends State<NotificationsPage> {
   late Future<List<dynamic>> future = Api.orders();
   Future<void> refresh() async {
-    setState(() => future = Api.orders());
+    setState(() { future = Api.orders(); });
     await future;
   }
 
@@ -4514,7 +4519,7 @@ class _CouponPageState extends State<CouponPage> {
             DateTime.now().add(const Duration(days: 365)).toIso8601String(),
         'active': true
       });
-      setState(() => future = Api.adminCoupons());
+      setState(() { future = Api.adminCoupons(); });
     } catch (e) {
       if (mounted) _snack(context, e.toString());
     }
@@ -4559,7 +4564,7 @@ class _CouponPageState extends State<CouponPage> {
                                 color: Colors.red),
                             onPressed: () async {
                               await Api.deleteCoupon('${c['id'] ?? c['_id']}');
-                              setState(() => future = Api.adminCoupons());
+                              setState(() { future = Api.adminCoupons(); });
                             })))
             ]);
           }));
@@ -4631,7 +4636,7 @@ class DeliveryApprovalPage extends StatefulWidget {
 class _DeliveryApprovalPageState extends State<DeliveryApprovalPage> {
   late Future<List<dynamic>> accounts = Api.adminDeliveryAccounts();
   bool busy = false;
-  void reload() => setState(() => accounts = Api.adminDeliveryAccounts());
+  void reload() => setState(() { accounts = Api.adminDeliveryAccounts(); });
   String idOf(Map<String, dynamic> account) =>
       '${account['id'] ?? account['_id']}';
 
@@ -5119,7 +5124,7 @@ class RetailerManagementPage extends StatefulWidget {
 
 class _RetailerManagementPageState extends State<RetailerManagementPage> {
   late Future<Map<String, dynamic>> data = Api.adminRetailers();
-  void reload() => setState(() => data = Api.adminRetailers());
+  void reload() => setState(() { data = Api.adminRetailers(); });
   String rupees(dynamic paise) =>
       '₹${((paise is num ? paise : num.tryParse('$paise') ?? 0) / 100).toStringAsFixed(2)}';
   @override
