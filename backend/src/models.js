@@ -18,6 +18,7 @@ export const Order = mongoose.model('Order', new mongoose.Schema({ orderNo: { ty
 export const OtpChallenge = mongoose.model('OtpChallenge', new mongoose.Schema({
   requestId: { type: String, unique: true, index: true },
   destination: { type: String, required: true, index: true },
+  purpose: { type: String, enum: ['registration', 'password-reset'], default: 'registration', index: true },
   codeHash: { type: String, required: true },
   attempts: { type: Number, default: 0 },
   expiresAt: { type: Date, required: true, index: true },

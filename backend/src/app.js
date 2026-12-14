@@ -97,7 +97,7 @@ app.post('/api/auth/register', async (req, res) => {
     );
     if (!verifiedPhone) return res.status(403).json({ error: 'Please verify your phone with a new OTP before creating an account' });
     const location = body.location || (body.latitude !== undefined ? { latitude: body.latitude, longitude: body.longitude } : {});
-    const user = await User.create({ ...body, ...location, passwordHash: await hash(body.password), approvalStatus: body.role === 'delivery' ? 'pending' : 'approved', locationUpdatedAt: location.latitude !== undefined ? new Date() : undefined });
+    const user = await User.create({ ...body, ...location, passwordHash: await hash(body.password), approvalStatus: ['retailer', 'delivery'].includes(body.role) ? 'pending' : 'approved', locationUpdatedAt: location.latitude !== undefined ? new Date() : undefined });
     res.status(201).json({ token: token(user), user: profile(user) });
   } catch (error) {
     if (error?.code === 11000) return res.status(409).json({ error: 'Phone number is already in use' });
@@ -113,8 +113,8 @@ app.post('/api/auth/login', async (req, res) => {
   const user = await User.findOne({ phone: normalizedPhone });
   if (!user || !(await compare(password, user.passwordHash || ''))) return res.status(401).json({ error: 'Invalid credentials' });
   if ((user.accountStatus || 'active') !== 'active') return res.status(403).json({ error: 'This account is suspended or deleted', code: 'ACCOUNT_INACTIVE' });
-  const deliveryPending = user.role === 'delivery' && (user.approvalStatus || 'approved') !== 'approved';
-  res.json({ token: token(user), user: profile(user), pending: deliveryPending, message: deliveryPending ? 'Your delivery account is awaiting admin approval.' : undefined });
+  const accountPending = ['retailer', 'delivery'].includes(user.role) && (user.approvalStatus || 'approved') !== 'approved';
+  res.json({ token: token(user), user: profile(user), pending: accountPending, message: accountPending ? 'Your account is awaiting admin approval.' : undefined });
 });
 
 const OTP_TTL_MS = 15 * 60 * 1000;
@@ -142,16 +142,17 @@ async function sendTwoFactorOtp(destination, otp) {
 
 const otpSendLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 5, standardHeaders: 'draft-7', legacyHeaders: false, message: { error: 'Too many OTP requests. Try again in 15 minutes.' } });
 
-async function sendOtp(req, res) {
+async function sendOtp(req, res, purpose = 'registration') {
   if (!twoFactorConfigured()) return res.status(503).json({ error: '2Factor SMS OTP service is not configured on the server' });
   let destination;
   try { destination = phoneSchema.parse(req.body?.destination); } catch { return res.status(400).json({ error: 'A valid phone number is required' }); }
+  if (purpose === 'password-reset' && !await User.exists({ phone: destination })) return res.status(404).json({ error: 'No account was found for this phone number' });
   const requestId = randomBytes(18).toString('hex');
   const otp = String(randomInt(100000, 1000000));
   try {
     await sendTwoFactorOtp(destination, otp);
     const expiresAt = new Date(Date.now() + OTP_TTL_MS);
-    await OtpChallenge.create({ requestId, destination, codeHash: hashOtp(requestId, otp), expiresAt });
+    await OtpChallenge.create({ requestId, destination, purpose, codeHash: hashOtp(requestId, otp), expiresAt });
     return res.json({ ok: true, requestId, expiresInSeconds: OTP_TTL_MS / 1000, channel: 'sms' });
   } catch (error) {
     console.error('2Factor SMS OTP send failed:', error.message);
@@ -159,24 +160,55 @@ async function sendOtp(req, res) {
   }
 }
 
-async function verifyOtp(req, res) {
-  let destination;
-  try { destination = phoneSchema.parse(String(req.body?.destination || '')); } catch { return res.status(400).json({ error: 'A valid phone number is required' }); }
+async function consumeOtp(req, purpose) {
+  const destination = phoneSchema.parse(String(req.body?.destination || ''));
   const requestId = String(req.body?.requestId || '').trim();
   const otp = String(req.body?.otp || '').trim();
-  if (!requestId || !otp) return res.status(400).json({ error: 'requestId, destination and otp are required' });
-  const challenge = await OtpChallenge.findOne({ requestId, destination, consumedAt: null });
-  if (!challenge || challenge.expiresAt.getTime() <= Date.now()) return res.status(400).json({ ok: false, error: 'otp_expired_or_not_found' });
+  if (!requestId || !otp) throw new Error('requestId, destination and otp are required');
+  const challenge = await OtpChallenge.findOne({ requestId, destination, purpose, consumedAt: null });
+  if (!challenge || challenge.expiresAt.getTime() <= Date.now()) throw new Error('otp_expired_or_not_found');
   challenge.attempts += 1;
-  if (challenge.attempts > OTP_MAX_ATTEMPTS) { challenge.consumedAt = new Date(); await challenge.save(); return res.status(400).json({ ok: false, error: 'too_many_attempts' }); }
-  if (hashOtp(requestId, otp) !== challenge.codeHash) { await challenge.save(); return res.status(400).json({ ok: false, error: 'invalid_otp', attemptsRemaining: OTP_MAX_ATTEMPTS - challenge.attempts }); }
+  if (challenge.attempts > OTP_MAX_ATTEMPTS) { challenge.consumedAt = new Date(); await challenge.save(); throw new Error('too_many_attempts'); }
+  if (hashOtp(requestId, otp) !== challenge.codeHash) { await challenge.save(); throw new Error(`invalid_otp:${OTP_MAX_ATTEMPTS - challenge.attempts}`); }
   challenge.consumedAt = new Date();
-  const registrationToken = randomBytes(32).toString('hex');
-  challenge.registrationTokenHash = createHash('sha256').update(registrationToken).digest('hex');
-  challenge.registrationTokenExpiresAt = new Date(Date.now() + 15 * 60 * 1000);
+  const registrationToken = purpose === 'registration' ? randomBytes(32).toString('hex') : null;
+  if (registrationToken) {
+    challenge.registrationTokenHash = createHash('sha256').update(registrationToken).digest('hex');
+    challenge.registrationTokenExpiresAt = new Date(Date.now() + 15 * 60 * 1000);
+  }
   await challenge.save();
-  return res.json({ ok: true, verified: true, destination, channel: 'sms', registrationToken });
+  return { destination, registrationToken };
 }
+
+async function verifyOtp(req, res) {
+  try {
+    const result = await consumeOtp(req, 'registration');
+    return res.json({ ok: true, verified: true, destination: result.destination, channel: 'sms', registrationToken: result.registrationToken });
+  } catch (error) {
+    const message = error.message || 'Unable to verify OTP';
+    const [code, remaining] = message.split(':');
+    return res.status(400).json({ ok: false, error: code, ...(remaining ? { attemptsRemaining: Number(remaining) } : {}) });
+  }
+}
+
+app.post('/api/auth/password/forgot', otpSendLimiter, (req, res) => sendOtp(req, res, 'password-reset'));
+app.post('/api/auth/password/reset', async (req, res) => {
+  try {
+    const newPassword = z.string().min(6).parse(req.body?.newPassword);
+    const result = await consumeOtp(req, 'password-reset');
+    const user = await User.findOne({ phone: result.destination, accountStatus: { $ne: 'deleted' } });
+    if (!user) return res.status(404).json({ error: 'Account not found' });
+    user.passwordHash = await hash(newPassword);
+    user.sessionVersion = (user.sessionVersion || 0) + 1;
+    await user.save();
+    return res.json({ ok: true, message: 'Password reset successfully. You can sign in now.' });
+  } catch (error) {
+    const message = error.message || 'Unable to reset password';
+    const [code, remaining] = message.split(':');
+    return res.status(400).json({ error: code, ...(remaining ? { attemptsRemaining: Number(remaining) } : {}) });
+  }
+});
+
 app.post('/api/auth/otp/send', otpSendLimiter, sendOtp);
 app.post('/api/auth/otp/verify', verifyOtp);
 
@@ -327,11 +359,21 @@ const listAdminRetailers = async (_, res) => {
     active: retailers.filter((retailer) => (retailer.accountStatus || 'active') === 'active').length,
     suspended: retailers.filter((retailer) => retailer.accountStatus === 'suspended').length,
     deleted: retailers.filter((retailer) => retailer.accountStatus === 'deleted').length,
+    pending: retailers.filter((retailer) => (retailer.approvalStatus || 'approved') === 'pending').length,
   };
   res.json({ count: counts.active, counts, retailers });
 };
 app.get('/api/admin/retailers', auth, allow('admin'), listAdminRetailers);
 app.get('/api/admin/retailers/list', auth, allow('admin'), listAdminRetailers);
+
+for (const [action, approvalStatus] of [['approve', 'approved'], ['reject', 'rejected']]) {
+  app.patch(`/api/admin/retailers/:id/${action}`, auth, allow('admin'), async (req, res) => {
+    if (!/^[a-f\d]{24}$/i.test(req.params.id)) return res.status(400).json({ error: 'Invalid retailer ID' });
+    const retailer = await User.findOneAndUpdate({ _id: req.params.id, role: 'retailer', accountStatus: { $ne: 'deleted' } }, { $set: { approvalStatus } }, { new: true });
+    if (!retailer) return res.status(404).json({ error: 'Retailer account not found' });
+    res.json(profile(retailer));
+  });
+}
 
 app.get('/api/admin/retailers/:id/orders', auth, allow('admin'), async (req, res) => {
   if (!/^[a-f\d]{24}$/i.test(req.params.id)) return res.status(400).json({ error: 'Invalid retailer ID' });

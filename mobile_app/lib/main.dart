@@ -114,6 +114,23 @@ class Api {
           body: jsonEncode(
               {'destination': phone, 'otp': otp, 'requestId': requestId}))));
 
+  static Future<Map<String, dynamic>> forgotPasswordOtp(String phone) async =>
+      Map<String, dynamic>.from(_decode(await http.post(
+          Uri.parse('$apiRoot/auth/password/forgot'),
+          headers: headers,
+          body: jsonEncode({'destination': phone}))));
+  static Future<Map<String, dynamic>> resetPassword(String phone, String otp,
+          String requestId, String newPassword) async =>
+      Map<String, dynamic>.from(_decode(await http.post(
+          Uri.parse('$apiRoot/auth/password/reset'),
+          headers: headers,
+          body: jsonEncode({
+            'destination': phone,
+            'otp': otp,
+            'requestId': requestId,
+            'newPassword': newPassword
+          }))));
+
   static Future<Map<String, dynamic>> register(
           Map<String, dynamic> body) async =>
       Map<String, dynamic>.from(_decode(await http.post(
@@ -157,6 +174,12 @@ class Api {
       Map<String, dynamic>.from(_decode(await http.get(
           Uri.parse('$apiRoot/admin/retailers/$id/orders'),
           headers: headers)));
+  static Future<void> setRetailerApproval(String id, bool approved) async =>
+      _decode(await http.patch(
+          Uri.parse(
+              '$apiRoot/admin/retailers/$id/${approved ? 'approve' : 'reject'}'),
+          headers: headers,
+          body: jsonEncode(const <String, dynamic>{})));
   static Future<Map<String, dynamic>> updateRetailer(
           String id, Map<String, dynamic> body) async =>
       Map<String, dynamic>.from(_decode(await http.patch(
@@ -489,7 +512,7 @@ class _SplashPageState extends State<SplashPage> {
 Widget accountDestination(Map<String, dynamic> user) {
   final role = '${user['role'] ?? ''}'.toLowerCase();
   final approval = '${user['approvalStatus'] ?? 'approved'}'.toLowerCase();
-  if (role == 'delivery' && approval != 'approved') {
+  if ((role == 'delivery' || role == 'retailer') && approval != 'approved') {
     return PendingApprovalPage(user: user);
   }
   return DashboardPage(user: user);
@@ -542,8 +565,8 @@ class _PendingApprovalPageState extends State<PendingApprovalPage> {
             (_) => false);
       } else if (mounted && !silent) {
         setState(() => error = approval == 'rejected'
-            ? 'Your application was not approved. Please contact the administrator.'
-            : 'Your application is still waiting for admin approval.');
+            ? 'Your account was not approved. Please contact the administrator.'
+            : 'Your account is still waiting for admin approval.');
       }
     } catch (e) {
       if (mounted && !silent) setState(() => error = e.toString());
@@ -576,7 +599,7 @@ class _PendingApprovalPageState extends State<PendingApprovalPage> {
                   const Icon(Icons.hourglass_top_rounded,
                       size: 72, color: blue),
                   const SizedBox(height: 20),
-                  const Text('Waiting for approval',
+                  const Text('Waiting for admin approval',
                       textAlign: TextAlign.center,
                       style: TextStyle(
                           fontSize: 25,
@@ -584,7 +607,7 @@ class _PendingApprovalPageState extends State<PendingApprovalPage> {
                           color: navy)),
                   const SizedBox(height: 10),
                   Text(
-                      'Thanks, ${currentUser['name'] ?? 'there'}. Your delivery account is awaiting admin approval. This page will open the delivery dashboard once it is approved.',
+                      'Thanks, ${currentUser['name'] ?? 'there'}. Your ${currentUser['role'] == 'retailer' ? 'retailer' : 'delivery'} account is awaiting admin approval. This page will open after the administrator approves it.',
                       textAlign: TextAlign.center,
                       style: const TextStyle(height: 1.45)),
                   if (error != null) ...[
@@ -766,7 +789,14 @@ class _LoginPageState extends State<LoginPage> {
                                     child: Text(error!,
                                         style: const TextStyle(
                                             color: Colors.red, fontSize: 13))),
-                              const SizedBox(height: 20),
+                              Align(
+                                alignment: Alignment.centerRight,
+                                child: TextButton(
+                                  onPressed: busy ? null : () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const ForgotPasswordPage())),
+                                  child: const Text('Forgot password?'),
+                                ),
+                              ),
+                              const SizedBox(height: 4),
                               SizedBox(
                                   height: 52,
                                   child: FilledButton(
@@ -816,6 +846,81 @@ class _LoginPageState extends State<LoginPage> {
       height: size,
       decoration: BoxDecoration(
           shape: BoxShape.circle, color: Colors.white.withOpacity(.045)));
+}
+
+class ForgotPasswordPage extends StatefulWidget {
+  const ForgotPasswordPage({super.key});
+  @override
+  State<ForgotPasswordPage> createState() => _ForgotPasswordPageState();
+}
+
+class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
+  final phone = TextEditingController();
+  final otp = TextEditingController();
+  final newPassword = TextEditingController();
+  String? requestId, error;
+  bool sent = false, busy = false, obscure = true;
+
+  @override
+  void dispose() {
+    phone.dispose();
+    otp.dispose();
+    newPassword.dispose();
+    super.dispose();
+  }
+
+  Future<void> submit() async {
+    if (phone.text.trim().isEmpty) {
+      setState(() => error = 'Enter your phone number.');
+      return;
+    }
+    if (sent && (otp.text.trim().isEmpty || newPassword.text.length < 6)) {
+      setState(() => error = 'Enter the SMS OTP and a password of at least 6 characters.');
+      return;
+    }
+    setState(() { busy = true; error = null; });
+    try {
+      if (!sent) {
+        final result = await Api.forgotPasswordOtp(phone.text.trim());
+        requestId = '${result['requestId'] ?? ''}';
+        if (requestId == null || requestId!.isEmpty) throw ApiException('The OTP service did not return a request id.');
+        setState(() => sent = true);
+      } else {
+        await Api.resetPassword(phone.text.trim(), otp.text.trim(), requestId!, newPassword.text);
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Password reset successfully. Please sign in.')));
+        Navigator.of(context).pop();
+      }
+    } catch (e) {
+      if (mounted) setState(() => error = e.toString());
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(title: const Text('Forgot password')),
+        body: ListView(padding: const EdgeInsets.all(22), children: [
+          const Icon(Icons.lock_reset_rounded, size: 68, color: blue),
+          const SizedBox(height: 12),
+          const Text('Reset your password', textAlign: TextAlign.center, style: TextStyle(fontSize: 24, fontWeight: FontWeight.w900, color: navy)),
+          const SizedBox(height: 8),
+          Text(sent ? 'Enter the SMS OTP and choose a new password.' : 'We will send a verification OTP to your registered phone number.', textAlign: TextAlign.center),
+          const SizedBox(height: 24),
+          TextField(controller: phone, keyboardType: TextInputType.phone, readOnly: sent, decoration: const InputDecoration(labelText: 'Phone number', prefixIcon: Icon(Icons.phone))),
+          if (sent) ...[
+            const SizedBox(height: 14),
+            TextField(controller: otp, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'SMS OTP', prefixIcon: Icon(Icons.verified_user))),
+            const SizedBox(height: 14),
+            TextField(controller: newPassword, obscureText: obscure, decoration: InputDecoration(labelText: 'New password (minimum 6 characters)', prefixIcon: const Icon(Icons.lock), suffixIcon: IconButton(onPressed: () => setState(() => obscure = !obscure), icon: Icon(obscure ? Icons.visibility : Icons.visibility_off)))),
+          ],
+          if (error != null) Padding(padding: const EdgeInsets.only(top: 14), child: Text(error!, style: const TextStyle(color: Colors.red))),
+          const SizedBox(height: 22),
+          FilledButton(onPressed: busy ? null : submit, child: busy ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2)) : Text(sent ? 'Reset password' : 'Send SMS OTP')),
+          if (sent) TextButton(onPressed: busy ? null : () => setState(() { sent = false; requestId = null; otp.clear(); error = null; }), child: const Text('Use a different phone number')),
+        ]),
+      );
 }
 
 class RegistrationPage extends StatefulWidget {
@@ -896,32 +1001,60 @@ class _RegistrationPageState extends State<RegistrationPage> {
     }
   }
 
+  Future<bool> verifyOtpInDialog() async {
+    var verifying = false;
+    String? dialogError;
+    return await showDialog<bool>(
+          context: context,
+          barrierDismissible: false,
+          builder: (dialogContext) => StatefulBuilder(
+              builder: (dialogContext, setDialogState) => AlertDialog(
+                    title: const Text('Enter SMS OTP'),
+                    content: Column(mainAxisSize: MainAxisSize.min, children: [
+                      const Text('The OTP was sent to your phone. It is valid for 15 minutes.'),
+                      const SizedBox(height: 14),
+                      TextField(controller: otp, keyboardType: TextInputType.number, autofocus: true, decoration: const InputDecoration(labelText: 'SMS OTP', prefixIcon: Icon(Icons.verified_user))),
+                      if (dialogError != null) Padding(padding: const EdgeInsets.only(top: 10), child: Text(dialogError!, style: const TextStyle(color: Colors.red))),
+                    ]),
+                    actions: [
+                      TextButton(onPressed: verifying ? null : () => Navigator.pop(dialogContext, false), child: const Text('Cancel')),
+                      FilledButton(
+                        onPressed: verifying ? null : () async {
+                          if (otp.text.trim().isEmpty) { setDialogState(() => dialogError = 'Enter the SMS OTP.'); return; }
+                          setDialogState(() { verifying = true; dialogError = null; });
+                          try {
+                            final verified = await Api.verifyPhoneOtp(phone.text.trim(), otp.text.trim(), requestId!);
+                            if (verified['verified'] != true) throw ApiException('The SMS OTP could not be verified.');
+                            registrationToken = verified['registrationToken']?.toString();
+                            if (dialogContext.mounted) Navigator.pop(dialogContext, true);
+                          } catch (e) {
+                            setDialogState(() { verifying = false; dialogError = e.toString(); });
+                          }
+                        },
+                        child: verifying ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Text('Verify OTP'),
+                      ),
+                    ],
+                  ))) ??
+        false;
+  }
+
   Future<void> submit() async {
     if (!(formKey.currentState?.validate() ?? false)) return;
-    setState(() {
-      busy = true;
-      error = null;
-    });
+    setState(() { busy = true; error = null; });
     try {
       if (!otpSent) {
         final sent = await Api.sendPhoneOtp(phone.text.trim());
         requestId = '${sent['requestId'] ?? sent['id'] ?? ''}';
-        if (requestId == null || requestId!.isEmpty)
-          throw ApiException('The OTP service did not return a request id.');
+        if (requestId == null || requestId!.isEmpty) throw ApiException('The OTP service did not return a request id.');
         setState(() => otpSent = true);
-        return;
+        final verified = await verifyOtpInDialog();
+        if (!verified) { if (mounted) setState(() => otpSent = false); return; }
       }
-      final verified = await Api.verifyPhoneOtp(
-          phone.text.trim(), otp.text.trim(), requestId!);
-      if (verified['verified'] != true)
-        throw ApiException('The SMS OTP could not be verified.');
-      registrationToken = verified['registrationToken']?.toString();
       final result = await Api.register({
         'name': name.text.trim(),
         'phone': phone.text.trim(),
         'address': address.text.trim(),
-        if (registrationToken != null && registrationToken!.isNotEmpty)
-          'phoneVerificationToken': registrationToken,
+        if (registrationToken != null && registrationToken!.isNotEmpty) 'phoneVerificationToken': registrationToken,
         'password': password.text,
         'role': role,
         'area': area,
@@ -930,8 +1063,7 @@ class _RegistrationPageState extends State<RegistrationPage> {
       });
       final user = Map<String, dynamic>.from(result['user'] ?? {});
       final token = result['token']?.toString();
-      if (token == null || user.isEmpty)
-        throw ApiException('The server response is missing account details.');
+      if (token == null || user.isEmpty) throw ApiException('The server response is missing account details.');
       Api.token = token;
       if (avatar != null) {
         try {
@@ -943,10 +1075,7 @@ class _RegistrationPageState extends State<RegistrationPage> {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('auth_token', token);
       await prefs.setString('auth_user', jsonEncode(user));
-      if (mounted)
-        Navigator.of(context).pushAndRemoveUntil(
-            MaterialPageRoute(builder: (_) => accountDestination(user)),
-            (_) => false);
+      if (mounted) Navigator.of(context).pushAndRemoveUntil(MaterialPageRoute(builder: (_) => accountDestination(user)), (_) => false);
     } catch (e) {
       if (mounted) setState(() => error = e.toString());
     } finally {
@@ -1059,23 +1188,6 @@ class _RegistrationPageState extends State<RegistrationPage> {
                   suffix: IconButton(
                       onPressed: busy ? null : useLocation,
                       icon: const Icon(Icons.my_location))),
-              if (otpSent) ...[
-                const SizedBox(height: 12),
-                const Text(
-                    'SMS code valid for 15 minutes. If it expires or does not verify, request a new code.',
-                    style: TextStyle(color: Colors.black54)),
-                const SizedBox(height: 10),
-                _field(otp, 'SMS OTP', Icons.verified_user,
-                    required: true, type: TextInputType.number),
-                Row(children: [
-                  TextButton(
-                      onPressed: busy ? null : resendOtp,
-                      child: const Text('Resend OTP')),
-                  TextButton(
-                      onPressed: busy ? null : changeOtpPhone,
-                      child: const Text('Change phone'))
-                ]),
-              ],
               if (error != null)
                 Padding(
                     padding: const EdgeInsets.only(top: 12),
@@ -1092,9 +1204,7 @@ class _RegistrationPageState extends State<RegistrationPage> {
                               height: 22,
                               child: CircularProgressIndicator(
                                   color: Colors.white, strokeWidth: 2))
-                          : Text(otpSent
-                              ? 'Verify and create account'
-                              : 'Send SMS OTP'))),
+                          : const Text('Send SMS OTP'))),
             ])),
       );
 
@@ -5315,7 +5425,22 @@ class RetailerManagementPage extends StatefulWidget {
 
 class _RetailerManagementPageState extends State<RetailerManagementPage> {
   late Future<Map<String, dynamic>> data = Api.adminRetailers();
+  bool busy = false;
   void reload() => setState(() { data = Api.adminRetailers(); });
+  String idOf(Map<String, dynamic> retailer) => '${retailer['id'] ?? retailer['_id']}';
+  Future<void> approval(Map<String, dynamic> retailer, bool approve) async {
+    final name = retailer['name'] ?? 'This retailer';
+    final ok = await showDialog<bool>(context: context, builder: (context) => AlertDialog(
+      title: Text(approve ? 'Approve retailer?' : 'Reject retailer?'),
+      content: Text('$name will ${approve ? 'be allowed to sign in and place orders' : 'remain unable to use the app until approved'}.',),
+      actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')), FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(approve ? 'Approve' : 'Reject'))],
+    )) ?? false;
+    if (!ok) return;
+    setState(() => busy = true);
+    try { await Api.setRetailerApproval(idOf(retailer), approve); reload(); }
+    catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString()))); }
+    finally { if (mounted) setState(() => busy = false); }
+  }
   String rupees(dynamic paise) =>
       '₹${((paise is num ? paise : num.tryParse('$paise') ?? 0) / 100).toStringAsFixed(2)}';
   @override
@@ -5354,7 +5479,7 @@ class _RetailerManagementPageState extends State<RetailerManagementPage> {
                                         fontSize: 19,
                                         fontWeight: FontWeight.w900)),
                                 Text(
-                                    '${counts['suspended'] ?? 0} suspended • ${counts['deleted'] ?? 0} deleted • ${counts['total'] ?? retailers.length} total',
+                                    '${counts['pending'] ?? 0} pending approval • ${counts['suspended'] ?? 0} suspended • ${counts['deleted'] ?? 0} deleted • ${counts['total'] ?? retailers.length} total',
                                     style:
                                         const TextStyle(color: Colors.black54)),
                               ])),
@@ -5379,8 +5504,16 @@ class _RetailerManagementPageState extends State<RetailerManagementPage> {
                     title: Text(
                         '${retailer['name'] ?? 'Retailer'} • ${retailer['accountStatus'] ?? 'active'}',
                         style: const TextStyle(fontWeight: FontWeight.w800)),
-                    subtitle: Text(
-                        '${retailer['phone'] ?? ''} • ${retailer['orderCount'] ?? 0} orders • ${retailer['unitsPurchased'] ?? 0} units\nSpent ${rupees(retailer['totalSpentPaise'])}'),
+                    subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text('${retailer['phone'] ?? ''} • ${retailer['orderCount'] ?? 0} orders • ${retailer['unitsPurchased'] ?? 0} units\nSpent ${rupees(retailer['totalSpentPaise'])}'),
+                      const SizedBox(height: 5),
+                      Chip(label: Text('Approval: ${retailer['approvalStatus'] ?? 'pending'}')),
+                      if (retailer['approvalStatus'] != 'approved' && (retailer['accountStatus'] ?? 'active') != 'deleted')
+                        Wrap(spacing: 6, children: [
+                          TextButton(onPressed: busy ? null : () => approval(retailer, false), child: const Text('Reject')),
+                          FilledButton(onPressed: busy ? null : () => approval(retailer, true), child: const Text('Approve')),
+                        ]),
+                    ]),
                     isThreeLine: true,
                     trailing: const Icon(Icons.chevron_right),
                     onTap: () => Navigator.push(
