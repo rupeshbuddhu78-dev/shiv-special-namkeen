@@ -1136,6 +1136,7 @@ class DashboardPage extends StatefulWidget {
 class _DashboardPageState extends State<DashboardPage> {
   late Map<String, dynamic> user = Map<String, dynamic>.from(widget.user);
   int tab = 0;
+  int dashboardVersion = 0;
   bool busy = false;
   String get role => (user['role'] ?? '').toString().toLowerCase();
   bool get admin => role == 'admin';
@@ -1174,6 +1175,7 @@ class _DashboardPageState extends State<DashboardPage> {
         ? <Widget>[
             DashboardHome(
                 user: user,
+                key: ValueKey('dashboard-$dashboardVersion'),
                 admin: true,
                 delivery: false,
                 onProducts: () => setState(() => tab = 1),
@@ -1192,6 +1194,7 @@ class _DashboardPageState extends State<DashboardPage> {
         : <Widget>[
             DashboardHome(
                 user: user,
+                key: ValueKey('dashboard-$dashboardVersion'),
                 admin: false,
                 delivery: delivery,
                 onProducts: () => setState(() => tab = 1),
@@ -1274,7 +1277,10 @@ class _DashboardPageState extends State<DashboardPage> {
         ),
         child: NavigationBar(
             selectedIndex: tab,
-            onDestinationSelected: (v) => setState(() => tab = v),
+            onDestinationSelected: (v) => setState(() {
+              tab = v;
+              if (v == 0) dashboardVersion++;
+            }),
             destinations: admin
                 ? const [
                     NavigationDestination(
@@ -3061,6 +3067,16 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
     return value;
   }
 
+  Widget _contactRow(IconData icon, String label, String value) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Icon(icon, size: 19, color: blue),
+          const SizedBox(width: 8),
+          SizedBox(width: 62, child: Text(label, style: const TextStyle(color: Colors.black54, fontWeight: FontWeight.w600))),
+          Expanded(child: SelectableText(value, style: const TextStyle(fontWeight: FontWeight.w700))),
+        ]),
+      );
+
   Future<void> _dispatch() async {
     final accounts = await Api.adminDeliveryAccounts();
     final available = accounts.whereType<Map>().where((a) =>
@@ -3128,20 +3144,22 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
         ])),
         const SizedBox(height: 12),
         Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('Customer & delivery', style: TextStyle(color: navy, fontSize: 17, fontWeight: FontWeight.w900)),
+          const Text('Customer details', style: TextStyle(color: navy, fontSize: 17, fontWeight: FontWeight.w900)),
           const SizedBox(height: 10),
-          Text('${retailer['name'] ?? 'Retailer'} • ${retailer['phone'] ?? 'Phone not available'}', style: const TextStyle(fontWeight: FontWeight.w700)),
-          if ('${retailer['address'] ?? ''}'.trim().isNotEmpty) ...[const SizedBox(height: 5), Text('${retailer['address']}')],
-          if ('${retailer['area'] ?? ''}'.trim().isNotEmpty) Text('Area: ${retailer['area']}', style: const TextStyle(color: Colors.black54)),
-          if (order['deliveryAgent'] is Map) ...[
-            const Divider(height: 20),
-            const Text('Assigned delivery partner', style: TextStyle(color: navy, fontWeight: FontWeight.w800)),
-            const SizedBox(height: 4),
-            Text('${order['deliveryAgent']['name'] ?? 'Delivery partner'} • ${order['deliveryAgent']['phone'] ?? ''}', style: const TextStyle(fontWeight: FontWeight.w700)),
-            if ('${order['deliveryAgent']['area'] ?? ''}'.trim().isNotEmpty) Text('Area: ${order['deliveryAgent']['area']}', style: const TextStyle(color: Colors.black54)),
-          ],
+          _contactRow(Icons.person_outline, 'Name', '${retailer['name'] ?? 'Retailer'}'),
+          _contactRow(Icons.phone_outlined, 'Phone', '${retailer['phone'] ?? 'Phone not available'}'),
+          if ('${retailer['address'] ?? ''}'.trim().isNotEmpty) _contactRow(Icons.home_outlined, 'Address', '${retailer['address']}'),
+          if ('${retailer['area'] ?? ''}'.trim().isNotEmpty) _contactRow(Icons.location_on_outlined, 'Area', '${retailer['area']}'),
+          const Divider(height: 24),
+          const Text('Delivery partner', style: TextStyle(color: navy, fontSize: 17, fontWeight: FontWeight.w900)),
           const SizedBox(height: 8),
-          Text(order['paymentMethod'] == 'upi' ? 'Online payment' : 'Cash on delivery', style: const TextStyle(color: Colors.black54))
+          if (order['deliveryAgent'] is Map) ...[
+            _contactRow(Icons.person_pin_circle_outlined, 'Name', '${order['deliveryAgent']['name'] ?? 'Delivery partner'}'),
+            _contactRow(Icons.phone_outlined, 'Phone', '${order['deliveryAgent']['phone'] ?? 'Phone not available'}'),
+            if ('${order['deliveryAgent']['area'] ?? ''}'.trim().isNotEmpty) _contactRow(Icons.location_on_outlined, 'Area', '${order['deliveryAgent']['area']}'),
+          ] else const Text('Not assigned yet', style: TextStyle(color: Colors.black54)),
+          const SizedBox(height: 8),
+          Text(order['paymentMethod'] == 'upi' ? 'Payment: Online payment' : 'Payment: Cash on delivery', style: const TextStyle(color: Colors.black54, fontWeight: FontWeight.w700))
         ]))),
         const SizedBox(height: 12),
         Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -3743,6 +3761,7 @@ class _CartPageState extends State<CartPage> {
   String paymentMethod = 'cod';
   List<dynamic> coupons = [];
   Map<String, dynamic>? selectedCoupon;
+  Timer? _couponRefreshTimer;
   int get couponDiscountPaise {
     final discount = int.tryParse('${selectedCoupon?['discountPaise'] ?? 0}') ?? 0;
     final minimum = int.tryParse('${selectedCoupon?['minOrderPaise'] ?? 0}') ?? 0;
@@ -3754,9 +3773,21 @@ class _CartPageState extends State<CartPage> {
   @override
   void initState() {
     super.initState();
-    unawaited(Api.availableCoupons().then((v) {
-      if (mounted) setState(() => coupons = v);
-    }).catchError((_) {}));
+    _loadCoupons();
+    _couponRefreshTimer = Timer.periodic(const Duration(seconds: 15), (_) => _loadCoupons());
+  }
+
+  Future<void> _loadCoupons() async {
+    try {
+      final latest = await Api.availableCoupons();
+      if (mounted) setState(() => coupons = latest);
+    } catch (_) {}
+  }
+
+  @override
+  void dispose() {
+    _couponRefreshTimer?.cancel();
+    super.dispose();
   }
 
   final CFPaymentGatewayService _cashfree = CFPaymentGatewayService();
@@ -3991,6 +4022,10 @@ class _CartPageState extends State<CartPage> {
                                           style: TextStyle(
                                               color: navy,
                                               fontWeight: FontWeight.w900))),
+                                  IconButton(
+                                      tooltip: 'Refresh active coupons',
+                                      onPressed: busy ? null : _loadCoupons,
+                                      icon: const Icon(Icons.refresh_rounded)),
                                   if (selectedCoupon != null)
                                     TextButton(
                                         onPressed: () => setState(
@@ -4017,7 +4052,7 @@ class _CartPageState extends State<CartPage> {
                                           DropdownMenuItem<String>(
                                               value: '${c['code']}',
                                               child: Text(
-                                                  '${c['name']} • ${_money(c['discountPaise'])} off'))
+                                                  '${c['name']} • ${_money(c['discountPaise'])} off • Min ${_money(c['minOrderPaise'] ?? 0)}'))
                                       ],
                                       onChanged: (v) => setState(() => selectedCoupon =
                                           v == null || v.isEmpty
