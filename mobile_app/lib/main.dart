@@ -4664,16 +4664,44 @@ class _CouponPageState extends State<CouponPage> {
         name = TextEditingController(),
         discount = TextEditingController(),
         minimum = TextEditingController();
+    DateTime startsAt = DateTime.now();
+    DateTime endsAt = DateTime.now().add(const Duration(days: 365));
     final ok = await showDialog<bool>(
         context: context,
-        builder: (c) => AlertDialog(
+        builder: (c) => StatefulBuilder(builder: (c, setDialog) => AlertDialog(
                 title: const Text('Create coupon'),
                 content: SingleChildScrollView(
                     child: Column(children: [
                   _field(code, 'Coupon code'),
                   _field(name, 'Coupon name'),
                   _field(discount, 'Discount (₹)', numeric: true),
-                  _field(minimum, 'Minimum order (₹)', numeric: true)
+                  _field(minimum, 'Minimum order (₹)', numeric: true),
+                  ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.event_available_outlined),
+                      title: const Text('Start date'),
+                      subtitle: Text(_couponDateLabel(startsAt)),
+                      onTap: () async {
+                        final picked = await showDatePicker(
+                            context: c,
+                            initialDate: startsAt,
+                            firstDate: DateTime.now().subtract(const Duration(days: 1)),
+                            lastDate: DateTime(2100));
+                        if (picked != null) setDialog(() => startsAt = DateTime(picked.year, picked.month, picked.day));
+                      }),
+                  ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.event_outlined),
+                      title: const Text('End date'),
+                      subtitle: Text(_couponDateLabel(endsAt)),
+                      onTap: () async {
+                        final picked = await showDatePicker(
+                            context: c,
+                            initialDate: endsAt,
+                            firstDate: startsAt,
+                            lastDate: DateTime(2100));
+                        if (picked != null) setDialog(() => endsAt = DateTime(picked.year, picked.month, picked.day, 23, 59, 59));
+                      })
                 ])),
                 actions: [
                   TextButton(
@@ -4682,7 +4710,7 @@ class _CouponPageState extends State<CouponPage> {
                   FilledButton(
                       onPressed: () => Navigator.pop(c, true),
                       child: const Text('Save'))
-                ]));
+                ])));
     if (ok != true) return;
     try {
       await Api.saveCoupon({
@@ -4690,15 +4718,24 @@ class _CouponPageState extends State<CouponPage> {
         'name': name.text.trim(),
         'discountPaise': ((num.tryParse(discount.text) ?? 0) * 100).round(),
         'minOrderPaise': ((num.tryParse(minimum.text) ?? 0) * 100).round(),
-        'startsAt': DateTime.now().toIso8601String(),
-        'endsAt':
-            DateTime.now().add(const Duration(days: 365)).toIso8601String(),
+        // Explicit UTC prevents Render (UTC) from treating an India local
+        // timestamp as a future start time.
+        'startsAt': startsAt.toUtc().toIso8601String(),
+        'endsAt': endsAt.toUtc().toIso8601String(),
         'active': true
       });
       setState(() { future = Api.adminCoupons(); });
     } catch (e) {
       if (mounted) _snack(context, e.toString());
     }
+  }
+
+  String _couponDateLabel(DateTime value) =>
+      '${value.day.toString().padLeft(2, '0')}/${value.month.toString().padLeft(2, '0')}/${value.year}';
+
+  String _couponDate(dynamic raw) {
+    final parsed = DateTime.tryParse('$raw')?.toLocal();
+    return parsed == null ? '—' : _couponDateLabel(parsed);
   }
 
   Widget _field(TextEditingController c, String label,
@@ -4738,7 +4775,8 @@ class _CouponPageState extends State<CouponPage> {
                     child: ListTile(
                         title: Text('${c['code']} • ${c['name']}'),
                         subtitle: Text(
-                            '${_money(c['discountPaise'])} off • minimum ${_money(c['minOrderPaise'])}'),
+                            '${_money(c['discountPaise'])} off • minimum ${_money(c['minOrderPaise'])}\nValid: ${_couponDate(c['startsAt'])} to ${_couponDate(c['endsAt'])}'),
+                        isThreeLine: true,
                         trailing: IconButton(
                             icon: const Icon(Icons.delete_outline,
                                 color: Colors.red),
