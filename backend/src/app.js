@@ -42,7 +42,6 @@ const cloudinaryUrl = z.string().url().refine(
 
 app.get('/', (_, res) => res.json({ ok: true, name: 'Shiv Special API', message: 'API is running', health: '/health', version: '1.2.0' }));
 const cashfreeConfigured = () => Boolean(config.cashfree.environment === 'sandbox' && config.cashfree.appId && config.cashfree.secretKey);
-const brevoConfigured = () => Boolean(config.brevo.apiKey && config.brevo.senderEmail);
 const cashfreeBaseUrl = 'https://sandbox.cashfree.com/pg';
 app.get('/health', (_, res) => res.json({ ok: true, name: 'Shiv Special API', version: '1.2.0', imageStorage: cloudinaryConfigured() ? 'cloudinary' : 'not-configured', cashfree: cashfreeConfigured() ? 'sandbox-configured' : 'not-configured', otp: twoFactorConfigured() ? '2factor-configured' : 'not-configured' }));
 app.get('/api/payments/config', auth, allow('retailer'), (_, res) => res.json({ enabled: cashfreeConfigured(), environment: config.cashfree.environment }));
@@ -51,7 +50,6 @@ const profile = (user) => ({
   id: user._id.toString(),
   name: user.name || '',
   phone: user.phone || '',
-  email: user.email || '',
   address: user.address || '',
   avatarUrl: user.avatarUrl || '',
   role: user.role,
@@ -71,7 +69,7 @@ export const phoneSchema = z.string().transform(normalizePhone)
   .refine((value) => /^\+?[1-9]\d{7,14}$/.test(value), 'phone must be a valid international number');
 const locationSchema = z.object({ latitude: z.number().finite().min(-90).max(90), longitude: z.number().finite().min(-180).max(180) });
 const registrationSchema = z.object({
-  name: z.string().trim().min(2), phone: phoneSchema, email: z.string().trim().email().transform((value) => value.toLowerCase()), phoneVerificationToken: z.string().min(32), address: z.string().max(1000).optional(),
+  name: z.string().trim().min(2), phone: phoneSchema, phoneVerificationToken: z.string().min(32), address: z.string().max(1000).optional(),
   password: z.string().min(6), avatarUrl: cloudinaryUrl.or(z.literal('')).optional(), area: serviceAreaSchema,
   latitude: z.number().finite().min(-90).max(90).optional(), longitude: z.number().finite().min(-180).max(180).optional(),
   location: locationSchema.optional(), role: z.enum(['retailer', 'delivery']).default('retailer'),
@@ -79,7 +77,6 @@ const registrationSchema = z.object({
 export const profileUpdateSchema = z.object({
   name: z.string().min(2).optional(),
   phone: phoneSchema.optional(),
-  email: z.string().email().or(z.literal('')).optional(),
   address: z.string().max(1000).optional(),
   avatarUrl: cloudinaryUrl.or(z.literal('')).optional(),
 }).strict();
@@ -249,7 +246,7 @@ app.get('/api/admin/delivery-accounts/:id/details', auth, allow('admin'), async 
   if (!/^[a-f\d]{24}$/i.test(req.params.id)) return res.status(400).json({ error: 'Invalid delivery account ID' });
   const account = await User.findOne({ _id: req.params.id, role: 'delivery' }).select(deliveryProjection).lean();
   if (!account) return res.status(404).json({ error: 'Delivery account not found' });
-  const orders = await Order.find({ deliveryAgent: account._id }).populate('retailer', 'name phone email').sort({ createdAt: -1 }).limit(100).lean();
+  const orders = await Order.find({ deliveryAgent: account._id }).populate('retailer', 'name phone').sort({ createdAt: -1 }).limit(100).lean();
   const summary = { orderCount: orders.length, deliveredCount: orders.filter((order) => order.status === 'delivered').length, activeCount: orders.filter((order) => !['delivered', 'cancelled'].includes(order.status)).length };
   res.json({ account: profile(account), summary, orders });
 });
@@ -540,7 +537,7 @@ app.get('/api/orders', auth, approvedDelivery, async (req, res) => {
     ? { retailer: req.user.sub }
     : req.user.role === 'delivery' ? { deliveryAgent: req.user.sub, status: { $in: ['confirmed', 'packed', 'assigned', 'dispatched', 'delivered'] } } : { status: { $ne: 'payment_pending' } };
   const orders = await Order.find(query)
-    .populate('retailer', 'name phone email address area')
+    .populate('retailer', 'name phone address area')
     .populate('deliveryAgent', 'name phone area address')
     .populate('items.product', 'name imageUrl imageUrls')
     .sort({ createdAt: -1 })
@@ -641,7 +638,7 @@ app.post('/api/payments/cashfree/session', auth, allow('retailer'), async (req, 
     const response = await fetch(`${cashfreeBaseUrl}/orders`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-api-version': '2023-08-01', 'x-client-id': config.cashfree.appId, 'x-client-secret': config.cashfree.secretKey },
-      body: JSON.stringify({ order_id: order.orderNo, order_amount: Number((order.totalPaise / 100).toFixed(2)), order_currency: 'INR', customer_details: { customer_id: req.user.sub, customer_name: req.account.name, customer_phone: req.account.phone, customer_email: req.account.email || undefined }, order_meta: req.body?.returnUrl ? { return_url: req.body.returnUrl } : undefined }),
+      body: JSON.stringify({ order_id: order.orderNo, order_amount: Number((order.totalPaise / 100).toFixed(2)), order_currency: 'INR', customer_details: { customer_id: req.user.sub, customer_name: req.account.name, customer_phone: req.account.phone }, order_meta: req.body?.returnUrl ? { return_url: req.body.returnUrl } : undefined }),
     });
     const data = await response.json();
     if (!response.ok || !data.payment_session_id) {

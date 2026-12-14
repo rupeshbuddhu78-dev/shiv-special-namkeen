@@ -827,7 +827,7 @@ class RegistrationPage extends StatefulWidget {
 class _RegistrationPageState extends State<RegistrationPage> {
   final formKey = GlobalKey<FormState>();
   final name = TextEditingController(), phone = TextEditingController();
-  final address = TextEditingController(), email = TextEditingController();
+  final address = TextEditingController();
   final password = TextEditingController(), otp = TextEditingController();
   String role = 'retailer', area = serviceAreas.first;
   XFile? avatar;
@@ -840,7 +840,6 @@ class _RegistrationPageState extends State<RegistrationPage> {
     name.dispose();
     phone.dispose();
     address.dispose();
-    email.dispose();
     password.dispose();
     otp.dispose();
     super.dispose();
@@ -921,7 +920,6 @@ class _RegistrationPageState extends State<RegistrationPage> {
         'name': name.text.trim(),
         'phone': phone.text.trim(),
         'address': address.text.trim(),
-        'email': email.text.trim(),
         if (registrationToken != null && registrationToken!.isNotEmpty)
           'phoneVerificationToken': registrationToken,
         'password': password.text,
@@ -984,7 +982,7 @@ class _RegistrationPageState extends State<RegistrationPage> {
     }
   }
 
-  void changeOtpEmail() {
+  void changeOtpPhone() {
     setState(() {
       otpSent = false;
       requestId = null;
@@ -1018,9 +1016,6 @@ class _RegistrationPageState extends State<RegistrationPage> {
               const SizedBox(height: 12),
               _field(phone, 'Phone number', Icons.phone,
                   required: true, type: TextInputType.phone),
-              const SizedBox(height: 12),
-              _field(email, 'Email address', Icons.email,
-                  required: true, type: TextInputType.emailAddress),
               const SizedBox(height: 12),
               _field(password, 'Password (minimum 6 characters)', Icons.lock,
                   required: true,
@@ -1077,7 +1072,7 @@ class _RegistrationPageState extends State<RegistrationPage> {
                       onPressed: busy ? null : resendOtp,
                       child: const Text('Resend OTP')),
                   TextButton(
-                      onPressed: busy ? null : changeOtpEmail,
+                      onPressed: busy ? null : changeOtpPhone,
                       child: const Text('Change phone'))
                 ]),
               ],
@@ -2379,8 +2374,6 @@ class _ProfilePageState extends State<ProfilePage> {
   late final name = TextEditingController(text: '${widget.user['name'] ?? ''}');
   late final phone =
       TextEditingController(text: '${widget.user['phone'] ?? ''}');
-  late final email =
-      TextEditingController(text: '${widget.user['email'] ?? ''}');
   late final address =
       TextEditingController(text: '${widget.user['address'] ?? ''}');
   late String? avatar = widget.user['avatarUrl']?.toString();
@@ -2390,7 +2383,6 @@ class _ProfilePageState extends State<ProfilePage> {
   void dispose() {
     name.dispose();
     phone.dispose();
-    email.dispose();
     address.dispose();
     super.dispose();
   }
@@ -2404,7 +2396,6 @@ class _ProfilePageState extends State<ProfilePage> {
       final payload = <String, dynamic>{
         'name': name.text.trim(),
         'phone': phone.text.trim(),
-        'email': email.text.trim(),
         'address': address.text.trim()
       };
       if (avatar != null) payload['avatarUrl'] = avatar;
@@ -2459,9 +2450,6 @@ class _ProfilePageState extends State<ProfilePage> {
         const SizedBox(height: 12),
         _field(phone, 'Phone number', Icons.phone_outlined,
             type: TextInputType.phone),
-        const SizedBox(height: 12),
-        _field(email, 'Email address', Icons.email_outlined,
-            type: TextInputType.emailAddress),
         const SizedBox(height: 12),
         _field(address, 'Business address', Icons.location_on_outlined,
             lines: 3),
@@ -4965,7 +4953,7 @@ class _DeliveryApprovalPageState extends State<DeliveryApprovalPage> {
                                           '${account['accountStatus'] ?? 'active'}'))
                                 ]),
                                 Text(
-                                    '${account['phone'] ?? ''} • ${account['email'] ?? ''}'),
+                                    '${account['phone'] ?? ''}'),
                                 if ('${account['address'] ?? ''}'.isNotEmpty)
                                   Text('${account['address']}'),
                                 if ('${account['area'] ?? ''}'.isNotEmpty)
@@ -5033,7 +5021,6 @@ class _AdminDeliveryDetailPageState extends State<AdminDeliveryDetailPage> {
   final form = GlobalKey<FormState>();
   final name = TextEditingController(),
       phone = TextEditingController(),
-      email = TextEditingController(),
       address = TextEditingController(),
       area = TextEditingController();
   bool editing = false, saving = false;
@@ -5043,7 +5030,6 @@ class _AdminDeliveryDetailPageState extends State<AdminDeliveryDetailPage> {
     account = Map<String, dynamic>.from(result['account'] ?? {});
     name.text = '${account['name'] ?? ''}';
     phone.text = '${account['phone'] ?? ''}';
-    email.text = '${account['email'] ?? ''}';
     address.text = '${account['address'] ?? ''}';
     area.text = '${account['area'] ?? ''}';
     return result;
@@ -5053,7 +5039,6 @@ class _AdminDeliveryDetailPageState extends State<AdminDeliveryDetailPage> {
   void dispose() {
     name.dispose();
     phone.dispose();
-    email.dispose();
     address.dispose();
     area.dispose();
     super.dispose();
@@ -5082,7 +5067,6 @@ class _AdminDeliveryDetailPageState extends State<AdminDeliveryDetailPage> {
       await Api.updateDeliveryProfile(widget.id, {
         'name': name.text.trim(),
         'phone': phone.text.trim(),
-        'email': email.text.trim(),
         'address': address.text.trim(),
         'area': area.text.trim()
       });
@@ -5209,7 +5193,7 @@ class _AdminDeliveryDetailPageState extends State<AdminDeliveryDetailPage> {
                                       fontSize: 21,
                                       fontWeight: FontWeight.w900)),
                               Text(
-                                  '${account['phone'] ?? ''} • ${account['email'] ?? ''}'),
+                                  '${account['phone'] ?? ''}'),
                               Text(
                                   '${account['address'] ?? ''} • ${account['area'] ?? ''}'),
                               Wrap(spacing: 6, children: [
@@ -5275,10 +5259,6 @@ class _AdminDeliveryDetailPageState extends State<AdminDeliveryDetailPage> {
                                     validator: (v) => (v ?? '').trim().isEmpty
                                         ? 'Phone is required'
                                         : null),
-                                TextFormField(
-                                    controller: email,
-                                    decoration: const InputDecoration(
-                                        labelText: 'Email')),
                                 TextFormField(
                                     controller: address,
                                     decoration: const InputDecoration(
@@ -5432,8 +5412,6 @@ class _RetailerDetailPageState extends State<RetailerDetailPage> {
       TextEditingController(text: '${widget.retailer['name'] ?? ''}');
   late final phone =
       TextEditingController(text: '${widget.retailer['phone'] ?? ''}');
-  late final email =
-      TextEditingController(text: '${widget.retailer['email'] ?? ''}');
   late final address =
       TextEditingController(text: '${widget.retailer['address'] ?? ''}');
   late final area =
@@ -5444,7 +5422,6 @@ class _RetailerDetailPageState extends State<RetailerDetailPage> {
   void dispose() {
     name.dispose();
     phone.dispose();
-    email.dispose();
     address.dispose();
     area.dispose();
     super.dispose();
@@ -5458,7 +5435,6 @@ class _RetailerDetailPageState extends State<RetailerDetailPage> {
           '${widget.retailer['id'] ?? widget.retailer['_id']}', {
         'name': name.text.trim(),
         'phone': phone.text.trim(),
-        'email': email.text.trim(),
         'address': address.text.trim(),
         'area': area.text.trim()
       });
@@ -5574,7 +5550,7 @@ class _RetailerDetailPageState extends State<RetailerDetailPage> {
                                       fontSize: 21,
                                       fontWeight: FontWeight.w900)),
                               Text(
-                                  '${retailer['phone'] ?? ''} • ${retailer['email'] ?? ''}'),
+                                  '${retailer['phone'] ?? ''}'),
                               Text(
                                   '${retailer['address'] ?? ''} • ${retailer['area'] ?? ''}'),
                               const Divider(),
@@ -5629,10 +5605,6 @@ class _RetailerDetailPageState extends State<RetailerDetailPage> {
                                     validator: (v) => (v ?? '').trim().isEmpty
                                         ? 'Phone is required'
                                         : null),
-                                TextFormField(
-                                    controller: email,
-                                    decoration: const InputDecoration(
-                                        labelText: 'Email')),
                                 TextFormField(
                                     controller: address,
                                     decoration: const InputDecoration(

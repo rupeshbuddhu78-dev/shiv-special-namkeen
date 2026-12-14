@@ -26,7 +26,7 @@ test('product contract rejects invalid packaging and negative pricing', () => {
 });
 
 test('profile response contract includes required public user fields', () => {
-  const fields = ['id', 'name', 'phone', 'email', 'address', 'avatarUrl', 'role'];
+  const fields = ['id', 'name', 'phone', 'address', 'avatarUrl', 'role'];
   const user = Object.fromEntries(fields.map((field) => [field, '']));
   assert.deepEqual(Object.keys(user), fields);
 });

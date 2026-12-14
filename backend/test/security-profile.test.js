@@ -47,7 +47,7 @@ test('production config accepts a sufficiently long secret without logging it', 
 });
 
 test('admin retailer edits accept allowed profile and service-area fields only', () => {
-  const parsed = adminRetailerUpdateSchema.parse({ name: 'Retail Shop', phone: '9876543210', email: 'shop@example.com', area: 'Samastipur' });
+  const parsed = adminRetailerUpdateSchema.parse({ name: 'Retail Shop', phone: '9876543210', area: 'Samastipur' });
   assert.equal(parsed.phone, '9876543210');
   assert.equal(parsed.area, 'Samastipur');
   assert.throws(() => adminRetailerUpdateSchema.parse({ role: 'admin' }));
