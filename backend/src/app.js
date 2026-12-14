@@ -58,7 +58,9 @@ const profile = (user) => ({
   latitude: user.latitude ?? null,
   longitude: user.longitude ?? null,
   locationUpdatedAt: user.locationUpdatedAt || null,
-  approvalStatus: user.approvalStatus || (user.role === 'delivery' ? 'pending' : 'approved'),
+  // Older delivery records predate approvalStatus/accountStatus. Treat only missing
+  // values as the legacy defaults; explicit pending/rejected/suspended values remain enforced.
+  approvalStatus: user.approvalStatus || 'approved',
   accountStatus: user.accountStatus || 'active',
   deliveryStats: user.deliveryStats || { ordersDelivered: 0 },
 });
@@ -113,7 +115,8 @@ app.post('/api/auth/login', async (req, res) => {
   const user = await User.findOne({ phone: normalizedPhone });
   if (!user || !(await compare(password, user.passwordHash || ''))) return res.status(401).json({ error: 'Invalid credentials' });
   if ((user.accountStatus || 'active') !== 'active') return res.status(403).json({ error: 'This account is suspended or deleted', code: 'ACCOUNT_INACTIVE' });
-  res.json({ token: token(user), user: profile(user), pending: user.role === 'delivery' && user.approvalStatus !== 'approved', message: user.role === 'delivery' && user.approvalStatus !== 'approved' ? 'Your delivery account is awaiting admin approval.' : undefined });
+  const deliveryPending = user.role === 'delivery' && (user.approvalStatus || 'approved') !== 'approved';
+  res.json({ token: token(user), user: profile(user), pending: deliveryPending, message: deliveryPending ? 'Your delivery account is awaiting admin approval.' : undefined });
 });
 
 const OTP_TTL_MS = 15 * 60 * 1000;
@@ -183,7 +186,7 @@ app.post('/api/auth/otp/send', otpSendLimiter, sendOtp);
 app.post('/api/auth/otp/verify', verifyOtp);
 
 const approvedDelivery = (req, res, next) => {
-  if (req.user.role === 'delivery' && req.account.approvalStatus !== 'approved') return res.status(403).json({ error: 'Your delivery account is awaiting admin approval', approvalStatus: req.account.approvalStatus });
+  if (req.user.role === 'delivery' && (req.account.approvalStatus || 'approved') !== 'approved') return res.status(403).json({ error: 'Your delivery account is awaiting admin approval', approvalStatus: req.account.approvalStatus || 'pending' });
   next();
 };
 
@@ -525,12 +528,13 @@ app.delete('/api/products/:id', auth, allow('admin'), async (req, res) => {
   res.json({ ok: true, product });
 });
 
-const couponInput = z.object({ code: z.string().trim().min(2).max(40), name: z.string().trim().min(2).max(80), discountPaise: z.number().int().positive(), minOrderPaise: z.number().int().nonnegative().default(0), startsAt: z.coerce.date(), endsAt: z.coerce.date(), active: z.boolean().default(true) }).refine((v) => v.endsAt > v.startsAt, 'End date must be after start date');
+const couponFields = z.object({ code: z.string().trim().min(2).max(40), name: z.string().trim().min(2).max(80), discountPaise: z.number().int().positive(), minOrderPaise: z.number().int().nonnegative().default(0), startsAt: z.coerce.date(), endsAt: z.coerce.date(), active: z.boolean().default(true) });
+const couponInput = couponFields.refine((v) => v.endsAt > v.startsAt, 'End date must be after start date');
 const couponPublic = (coupon) => ({ id: coupon._id, code: coupon.code, name: coupon.name, discountPaise: coupon.discountPaise, minOrderPaise: coupon.minOrderPaise, startsAt: coupon.startsAt, endsAt: coupon.endsAt, active: coupon.active });
 app.get('/api/coupons/available', auth, allow('retailer'), async (_, res) => { const now = new Date(); const coupons = await Coupon.find({ active: true, startsAt: { $lte: now }, endsAt: { $gte: now } }).sort({ discountPaise: -1 }).lean(); res.json({ coupons: coupons.map(couponPublic) }); });
 app.get('/api/admin/coupons', auth, allow('admin'), async (_, res) => res.json({ coupons: (await Coupon.find().sort({ createdAt: -1 }).lean()).map(couponPublic) }));
 app.post('/api/admin/coupons', auth, allow('admin'), async (req, res) => { try { const body = couponInput.parse(req.body); const coupon = await Coupon.create({ ...body, code: body.code.toUpperCase() }); res.status(201).json(couponPublic(coupon.toObject())); } catch (error) { res.status(400).json({ error: error.message }); } });
-app.patch('/api/admin/coupons/:id', auth, allow('admin'), async (req, res) => { try { const body = couponInput.partial().parse(req.body); if (body.code) body.code = body.code.toUpperCase(); const coupon = await Coupon.findByIdAndUpdate(req.params.id, body, { new: true, runValidators: true }); if (!coupon) return res.status(404).json({ error: 'Coupon not found' }); res.json(couponPublic(coupon.toObject())); } catch (error) { res.status(400).json({ error: error.message }); } });
+app.patch('/api/admin/coupons/:id', auth, allow('admin'), async (req, res) => { try { const body = couponFields.partial().parse(req.body); if (body.code) body.code = body.code.toUpperCase(); if (body.startsAt && body.endsAt && body.endsAt <= body.startsAt) return res.status(400).json({ error: 'End date must be after start date' }); const coupon = await Coupon.findByIdAndUpdate(req.params.id, body, { new: true, runValidators: true }); if (!coupon) return res.status(404).json({ error: 'Coupon not found' }); res.json(couponPublic(coupon.toObject())); } catch (error) { res.status(400).json({ error: error.message }); } });
 app.delete('/api/admin/coupons/:id', auth, allow('admin'), async (req, res) => { const coupon = await Coupon.findByIdAndDelete(req.params.id); if (!coupon) return res.status(404).json({ error: 'Coupon not found' }); res.json({ ok: true }); });
 
 app.get('/api/orders', auth, approvedDelivery, async (req, res) => {
@@ -585,8 +589,8 @@ app.post('/api/orders', auth, allow('retailer'), async (req, res) => {
     let discountPaise = 0; let couponCode = '';
     if (body.couponCode) {
       const coupon = await Coupon.findOne({ code: body.couponCode.toUpperCase(), active: true, startsAt: { $lte: new Date() }, endsAt: { $gte: new Date() } });
-      if (!coupon) return res.status(400).json({ error: 'Coupon is invalid or expired' });
-      if (totalPaise < coupon.minOrderPaise) return res.status(400).json({ error: `Minimum order for this coupon is ₹${coupon.minOrderPaise / 100}` });
+      if (!coupon) throw Object.assign(new Error('Coupon is invalid or expired'), { statusCode: 400 });
+      if (totalPaise < coupon.minOrderPaise) throw Object.assign(new Error(`Minimum order for this coupon is ₹${coupon.minOrderPaise / 100}`), { statusCode: 400 });
       discountPaise = Math.min(coupon.discountPaise, totalPaise); couponCode = coupon.code; totalPaise -= discountPaise;
     }
     const orderNo = `SHIV-${new Date().getFullYear()}-${Date.now().toString().slice(-8)}-${randomBytes(2).toString().toUpperCase()}`;
@@ -609,7 +613,7 @@ app.patch('/api/orders/:id/dispatch', auth, allow('admin'), async (req, res) => 
   try {
     const deliveryAgentId = z.string().regex(/^[a-f\d]{24}$/i, 'Invalid delivery partner ID').parse(req.body?.deliveryAgentId);
     const note = z.string().trim().max(300).optional().parse(req.body?.note) || '';
-    const agent = await User.findOne({ _id: deliveryAgentId, role: 'delivery', approvalStatus: 'approved', accountStatus: 'active' });
+    const agent = await User.findOne({ _id: deliveryAgentId, role: 'delivery', approvalStatus: { $in: ['approved', null] }, accountStatus: { $nin: ['suspended', 'deleted'] } });
     if (!agent) return res.status(409).json({ error: 'Selected delivery partner is not approved or active.' });
     const order = await Order.findOne({ _id: req.params.id, status: { $in: ['confirmed', 'packed', 'assigned'] } }).populate('retailer', 'name address area');
     if (!order) return res.status(404).json({ error: 'Order is not ready for dispatch or was already cancelled.' });

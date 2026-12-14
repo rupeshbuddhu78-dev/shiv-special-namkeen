@@ -3064,7 +3064,8 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
   Future<void> _dispatch() async {
     final accounts = await Api.adminDeliveryAccounts();
     final available = accounts.whereType<Map>().where((a) =>
-        '${a['approvalStatus'] ?? ''}' == 'approved' && '${a['accountStatus'] ?? 'active'}' == 'active').toList();
+        '${a['approvalStatus'] ?? 'approved'}' == 'approved' &&
+        !['suspended', 'deleted'].contains('${a['accountStatus'] ?? 'active'}')).toList();
     if (!mounted) return;
     if (available.isEmpty) {
       _snack(context, 'No approved active delivery partner is available.');
