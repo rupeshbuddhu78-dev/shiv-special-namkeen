@@ -16,9 +16,8 @@ export const config = {
     environment: 'sandbox',
   },
   firebaseServiceAccountJson: process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '',
-  brevo: {
-    apiKey: (process.env.BREVO_API_KEY || '').trim(),
-    senderEmail: (process.env.BREVO_SENDER_EMAIL || '').trim(),
-    senderName: (process.env.BREVO_SENDER_NAME || 'Shiv Special').trim(),
+  twoFactor: {
+    apiKey: (process.env.TWO_FACTOR_API_KEY || '').trim(),
+    otpTemplate: (process.env.TWO_FACTOR_OTP_TEMPLATE || '').trim(),
   },
 };

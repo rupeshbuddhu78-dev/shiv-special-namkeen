@@ -100,19 +100,19 @@ class Api {
       _decode(await http.post(Uri.parse('$apiRoot/auth/login'),
           headers: headers,
           body: jsonEncode({'phone': phone, 'password': password})));
-  static Future<Map<String, dynamic>> sendEmailOtp(String email) async =>
+  static Future<Map<String, dynamic>> sendPhoneOtp(String phone) async =>
       Map<String, dynamic>.from(_decode(await http.post(
           Uri.parse('$apiRoot/auth/otp/send'),
           headers: headers,
-          body: jsonEncode({'destination': email}))));
+          body: jsonEncode({'destination': phone}))));
 
-  static Future<Map<String, dynamic>> verifyEmailOtp(
-          String email, String otp, String requestId) async =>
+  static Future<Map<String, dynamic>> verifyPhoneOtp(
+          String phone, String otp, String requestId) async =>
       Map<String, dynamic>.from(_decode(await http.post(
           Uri.parse('$apiRoot/auth/otp/verify'),
           headers: headers,
           body: jsonEncode(
-              {'destination': email, 'otp': otp, 'requestId': requestId}))));
+              {'destination': phone, 'otp': otp, 'requestId': requestId}))));
 
   static Future<Map<String, dynamic>> register(
           Map<String, dynamic> body) async =>
@@ -905,17 +905,17 @@ class _RegistrationPageState extends State<RegistrationPage> {
     });
     try {
       if (!otpSent) {
-        final sent = await Api.sendEmailOtp(email.text.trim());
+        final sent = await Api.sendPhoneOtp(phone.text.trim());
         requestId = '${sent['requestId'] ?? sent['id'] ?? ''}';
         if (requestId == null || requestId!.isEmpty)
           throw ApiException('The OTP service did not return a request id.');
         setState(() => otpSent = true);
         return;
       }
-      final verified = await Api.verifyEmailOtp(
-          email.text.trim(), otp.text.trim(), requestId!);
+      final verified = await Api.verifyPhoneOtp(
+          phone.text.trim(), otp.text.trim(), requestId!);
       if (verified['verified'] != true)
-        throw ApiException('The email OTP could not be verified.');
+        throw ApiException('The SMS OTP could not be verified.');
       registrationToken = verified['registrationToken']?.toString();
       final result = await Api.register({
         'name': name.text.trim(),
@@ -923,7 +923,7 @@ class _RegistrationPageState extends State<RegistrationPage> {
         'address': address.text.trim(),
         'email': email.text.trim(),
         if (registrationToken != null && registrationToken!.isNotEmpty)
-          'emailVerificationToken': registrationToken,
+          'phoneVerificationToken': registrationToken,
         'password': password.text,
         'role': role,
         'area': area,
@@ -964,7 +964,7 @@ class _RegistrationPageState extends State<RegistrationPage> {
       otp.clear();
     });
     try {
-      final sent = await Api.sendEmailOtp(email.text.trim());
+      final sent = await Api.sendPhoneOtp(phone.text.trim());
       final nextRequestId = '${sent['requestId'] ?? sent['id'] ?? ''}';
       if (nextRequestId.isEmpty)
         throw ApiException('The OTP service did not return a request id.');
@@ -1020,9 +1020,7 @@ class _RegistrationPageState extends State<RegistrationPage> {
                   required: true, type: TextInputType.phone),
               const SizedBox(height: 12),
               _field(email, 'Email address', Icons.email,
-                  required: true,
-                  type: TextInputType.emailAddress,
-                  readOnly: otpSent),
+                  required: true, type: TextInputType.emailAddress),
               const SizedBox(height: 12),
               _field(password, 'Password (minimum 6 characters)', Icons.lock,
                   required: true,
@@ -1069,10 +1067,10 @@ class _RegistrationPageState extends State<RegistrationPage> {
               if (otpSent) ...[
                 const SizedBox(height: 12),
                 const Text(
-                    'This code is valid for 15 minutes. If it expires or does not verify, request a new code.',
+                    'SMS code valid for 15 minutes. If it expires or does not verify, request a new code.',
                     style: TextStyle(color: Colors.black54)),
                 const SizedBox(height: 10),
-                _field(otp, 'Email OTP', Icons.verified_user,
+                _field(otp, 'SMS OTP', Icons.verified_user,
                     required: true, type: TextInputType.number),
                 Row(children: [
                   TextButton(
@@ -1080,7 +1078,7 @@ class _RegistrationPageState extends State<RegistrationPage> {
                       child: const Text('Resend OTP')),
                   TextButton(
                       onPressed: busy ? null : changeOtpEmail,
-                      child: const Text('Change email'))
+                      child: const Text('Change phone'))
                 ]),
               ],
               if (error != null)
@@ -1101,7 +1099,7 @@ class _RegistrationPageState extends State<RegistrationPage> {
                                   color: Colors.white, strokeWidth: 2))
                           : Text(otpSent
                               ? 'Verify and create account'
-                              : 'Send email OTP'))),
+                              : 'Send SMS OTP'))),
             ])),
       );
 

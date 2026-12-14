@@ -44,7 +44,7 @@ app.get('/', (_, res) => res.json({ ok: true, name: 'Shiv Special API', message:
 const cashfreeConfigured = () => Boolean(config.cashfree.environment === 'sandbox' && config.cashfree.appId && config.cashfree.secretKey);
 const brevoConfigured = () => Boolean(config.brevo.apiKey && config.brevo.senderEmail);
 const cashfreeBaseUrl = 'https://sandbox.cashfree.com/pg';
-app.get('/health', (_, res) => res.json({ ok: true, name: 'Shiv Special API', version: '1.2.0', imageStorage: cloudinaryConfigured() ? 'cloudinary' : 'not-configured', cashfree: cashfreeConfigured() ? 'sandbox-configured' : 'not-configured', otp: brevoConfigured() ? 'brevo-configured' : 'not-configured' }));
+app.get('/health', (_, res) => res.json({ ok: true, name: 'Shiv Special API', version: '1.2.0', imageStorage: cloudinaryConfigured() ? 'cloudinary' : 'not-configured', cashfree: cashfreeConfigured() ? 'sandbox-configured' : 'not-configured', otp: twoFactorConfigured() ? '2factor-configured' : 'not-configured' }));
 app.get('/api/payments/config', auth, allow('retailer'), (_, res) => res.json({ enabled: cashfreeConfigured(), environment: config.cashfree.environment }));
 
 const profile = (user) => ({
@@ -71,7 +71,7 @@ export const phoneSchema = z.string().transform(normalizePhone)
   .refine((value) => /^\+?[1-9]\d{7,14}$/.test(value), 'phone must be a valid international number');
 const locationSchema = z.object({ latitude: z.number().finite().min(-90).max(90), longitude: z.number().finite().min(-180).max(180) });
 const registrationSchema = z.object({
-  name: z.string().trim().min(2), phone: phoneSchema, email: z.string().trim().email().transform((value) => value.toLowerCase()), emailVerificationToken: z.string().min(32), address: z.string().max(1000).optional(),
+  name: z.string().trim().min(2), phone: phoneSchema, email: z.string().trim().email().transform((value) => value.toLowerCase()), phoneVerificationToken: z.string().min(32), address: z.string().max(1000).optional(),
   password: z.string().min(6), avatarUrl: cloudinaryUrl.or(z.literal('')).optional(), area: serviceAreaSchema,
   latitude: z.number().finite().min(-90).max(90).optional(), longitude: z.number().finite().min(-180).max(180).optional(),
   location: locationSchema.optional(), role: z.enum(['retailer', 'delivery']).default('retailer'),
@@ -92,13 +92,13 @@ export const accountStatusSchema = z.enum(['active', 'suspended']);
 app.post('/api/auth/register', async (req, res) => {
   try {
     const body = registrationSchema.parse(req.body);
-    const verificationHash = createHash('sha256').update(body.emailVerificationToken).digest('hex');
-    const verifiedEmail = await OtpChallenge.findOneAndUpdate(
-      { destination: body.email, consumedAt: { $ne: null }, registrationTokenHash: verificationHash, registrationTokenExpiresAt: { $gt: new Date() } },
+    const verificationHash = createHash('sha256').update(body.phoneVerificationToken).digest('hex');
+    const verifiedPhone = await OtpChallenge.findOneAndUpdate(
+      { destination: body.phone, consumedAt: { $ne: null }, registrationTokenHash: verificationHash, registrationTokenExpiresAt: { $gt: new Date() } },
       { $unset: { registrationTokenHash: 1, registrationTokenExpiresAt: 1 } },
       { new: true },
     );
-    if (!verifiedEmail) return res.status(403).json({ error: 'Please verify your email with a new OTP before creating an account' });
+    if (!verifiedPhone) return res.status(403).json({ error: 'Please verify your phone with a new OTP before creating an account' });
     const location = body.location || (body.latitude !== undefined ? { latitude: body.latitude, longitude: body.longitude } : {});
     const user = await User.create({ ...body, ...location, passwordHash: await hash(body.password), approvalStatus: body.role === 'delivery' ? 'pending' : 'approved', locationUpdatedAt: location.latitude !== undefined ? new Date() : undefined });
     res.status(201).json({ token: token(user), user: profile(user) });
@@ -122,27 +122,23 @@ app.post('/api/auth/login', async (req, res) => {
 
 const OTP_TTL_MS = 15 * 60 * 1000;
 const OTP_MAX_ATTEMPTS = 5;
-const otpEmailSchema = z.string().trim().email();
 const hashOtp = (requestId, otp) => createHash('sha256').update(`${requestId}:${otp}:${config.jwtSecret}`).digest('hex');
+const twoFactorConfigured = () => Boolean(config.twoFactor.apiKey);
 
-async function sendBrevoOtp(destination, requestId, otp) {
-  const response = await fetch('https://api.brevo.com/v3/smtp/email', {
-    method: 'POST',
-    headers: { accept: 'application/json', 'api-key': config.brevo.apiKey, 'content-type': 'application/json' },
-    body: JSON.stringify({
-      sender: { email: config.brevo.senderEmail, name: config.brevo.senderName },
-      to: [{ email: destination }],
-      subject: 'Your Shiv Special verification code',
-      textContent: `Your Shiv Special verification code is ${otp}. It expires in 15 minutes. Do not share this code.`,
-      htmlContent: `<p>Your Shiv Special verification code is <strong>${otp}</strong>.</p><p>It expires in 15 minutes. Do not share this code.</p>`,
-    }),
-  });
-  if (!response.ok) {
-    const text = await response.text();
-    let message = 'Brevo email service rejected the request';
-    try { message = JSON.parse(text)?.message || message; } catch (_) {}
-    const error = new Error(message);
-    error.status = response.status;
+const providerPhone = (phone) => phone.startsWith('+91') ? phone.slice(3) : phone.replace(/^91(?=\d{10}$)/, '');
+
+async function sendTwoFactorOtp(destination, otp) {
+  const phone = providerPhone(destination);
+  const templatePart = config.twoFactor.otpTemplate ? `/${encodeURIComponent(config.twoFactor.otpTemplate)}` : '';
+  const url = `https://2factor.in/API/V1/${encodeURIComponent(config.twoFactor.apiKey)}/SMS/${encodeURIComponent(phone)}/${encodeURIComponent(otp)}${templatePart}`;
+  const response = await fetch(url);
+  const text = await response.text();
+  let payload;
+  try { payload = JSON.parse(text); } catch (_) { payload = {}; }
+  const status = String(payload.Status || payload.status || '').toLowerCase();
+  if (!response.ok || (status && status !== 'success')) {
+    const error = new Error(payload.Details || payload.details || '2Factor rejected the OTP request');
+    error.status = response.status || 502;
     throw error;
   }
 }
@@ -150,27 +146,28 @@ async function sendBrevoOtp(destination, requestId, otp) {
 const otpSendLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 5, standardHeaders: 'draft-7', legacyHeaders: false, message: { error: 'Too many OTP requests. Try again in 15 minutes.' } });
 
 async function sendOtp(req, res) {
-  if (!brevoConfigured()) return res.status(503).json({ error: 'Brevo OTP service is not configured on the server' });
+  if (!twoFactorConfigured()) return res.status(503).json({ error: '2Factor SMS OTP service is not configured on the server' });
   let destination;
-  try { destination = otpEmailSchema.parse(req.body?.destination).toLowerCase(); } catch { return res.status(400).json({ error: 'A valid email address is required' }); }
+  try { destination = phoneSchema.parse(req.body?.destination); } catch { return res.status(400).json({ error: 'A valid phone number is required' }); }
   const requestId = randomBytes(18).toString('hex');
   const otp = String(randomInt(100000, 1000000));
   try {
-    await sendBrevoOtp(destination, requestId, otp);
+    await sendTwoFactorOtp(destination, otp);
     const expiresAt = new Date(Date.now() + OTP_TTL_MS);
     await OtpChallenge.create({ requestId, destination, codeHash: hashOtp(requestId, otp), expiresAt });
-    return res.json({ ok: true, requestId, expiresInSeconds: OTP_TTL_MS / 1000, channel: 'email' });
+    return res.json({ ok: true, requestId, expiresInSeconds: OTP_TTL_MS / 1000, channel: 'sms' });
   } catch (error) {
-    console.error('Brevo OTP send failed:', error.message);
-    return res.status(error.status && error.status < 500 ? 502 : 503).json({ error: error.status === 401 ? 'Brevo API key is invalid' : error.status === 400 ? 'Brevo rejected the sender email or recipient address' : 'Unable to send OTP email right now' });
+    console.error('2Factor SMS OTP send failed:', error.message);
+    return res.status(error.status && error.status < 500 ? 502 : 503).json({ error: 'Unable to send SMS OTP right now' });
   }
 }
 
 async function verifyOtp(req, res) {
+  let destination;
+  try { destination = phoneSchema.parse(String(req.body?.destination || '')); } catch { return res.status(400).json({ error: 'A valid phone number is required' }); }
   const requestId = String(req.body?.requestId || '').trim();
-  const destination = String(req.body?.destination || '').trim().toLowerCase();
   const otp = String(req.body?.otp || '').trim();
-  if (!requestId || !destination || !otp) return res.status(400).json({ error: 'requestId, destination and otp are required' });
+  if (!requestId || !otp) return res.status(400).json({ error: 'requestId, destination and otp are required' });
   const challenge = await OtpChallenge.findOne({ requestId, destination, consumedAt: null });
   if (!challenge || challenge.expiresAt.getTime() <= Date.now()) return res.status(400).json({ ok: false, error: 'otp_expired_or_not_found' });
   challenge.attempts += 1;
@@ -181,7 +178,7 @@ async function verifyOtp(req, res) {
   challenge.registrationTokenHash = createHash('sha256').update(registrationToken).digest('hex');
   challenge.registrationTokenExpiresAt = new Date(Date.now() + 15 * 60 * 1000);
   await challenge.save();
-  return res.json({ ok: true, verified: true, destination, channel: 'email', registrationToken });
+  return res.json({ ok: true, verified: true, destination, channel: 'sms', registrationToken });
 }
 app.post('/api/auth/otp/send', otpSendLimiter, sendOtp);
 app.post('/api/auth/otp/verify', verifyOtp);
