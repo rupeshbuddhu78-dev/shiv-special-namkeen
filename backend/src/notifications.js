@@ -34,6 +34,14 @@ export async function unregisterAdminDevice(userId, token) {
   await User.updateOne({ _id: userId, role: 'admin' }, { $pull: { fcmTokens: token } });
 }
 
+export async function registerDevice(userId, token) {
+  await User.updateOne({ _id: userId, role: { $in: ['admin', 'delivery'] } }, { $addToSet: { fcmTokens: token } });
+}
+
+export async function unregisterDevice(userId, token) {
+  await User.updateOne({ _id: userId, role: { $in: ['admin', 'delivery'] } }, { $pull: { fcmTokens: token } });
+}
+
 export async function notifyAdminsOfNewOrder(order, retailerName) {
   const admins = await User.find({ role: 'admin', 'fcmTokens.0': { $exists: true } }).select('_id fcmTokens').lean();
   const devices = admins.flatMap((admin) => admin.fcmTokens.map((token) => ({ userId: admin._id, token })));
@@ -75,4 +83,27 @@ export async function notifyAdminsOfNewOrder(order, retailerName) {
     ));
   }
   return { sent };
+}
+
+
+export async function notifyDeliveryAgent(agentId, order, retailerName, address) {
+  const agent = await User.findOne({ _id: agentId, role: 'delivery', 'fcmTokens.0': { $exists: true } }).select('_id fcmTokens').lean();
+  if (!agent?.fcmTokens?.length) return { sent: 0, reason: 'no-delivery-device-registered' };
+  const messaging = messagingClient();
+  if (!messaging) return { sent: 0, reason: 'firebase-admin-credentials-not-configured' };
+  try {
+    const result = await messaging.sendEachForMulticast({
+      tokens: agent.fcmTokens,
+      notification: {
+        title: 'New delivery assigned',
+        body: `${retailerName || 'Retailer'} order ${order.orderNo} • ${address || 'Open order for address'}`,
+      },
+      data: { type: 'delivery_assigned', orderId: order._id.toString(), orderNo: order.orderNo },
+      android: { priority: 'high', notification: { sound: 'default' } },
+    });
+    return { sent: result.successCount };
+  } catch (error) {
+    console.error('Delivery notification send failed:', error.message);
+    return { sent: 0, reason: 'firebase-send-failed' };
+  }
 }

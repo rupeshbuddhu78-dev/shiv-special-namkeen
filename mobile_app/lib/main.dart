@@ -239,6 +239,13 @@ class Api {
       _decode(await http.patch(Uri.parse('$apiRoot/orders/$id/status'),
           headers: headers,
           body: jsonEncode({'status': status, 'note': note})));
+  static Future<Map<String, dynamic>> dispatchOrder(String id,
+          String deliveryAgentId, {String note = ''}) async =>
+      Map<String, dynamic>.from(_decode(await http.patch(
+          Uri.parse('$apiRoot/orders/$id/dispatch'),
+          headers: headers,
+          body: jsonEncode(
+              {'deliveryAgentId': deliveryAgentId, 'note': note}))));
 
   static Future<List<dynamic>> routeReports() async {
     final d = _decode(await http.get(Uri.parse('$apiRoot/admin/reports/routes'),
@@ -1136,13 +1143,13 @@ class _DashboardPageState extends State<DashboardPage> {
   @override
   void initState() {
     super.initState();
-    if (admin) unawaited(AdminPushNotifications.initialize());
+    if (admin || delivery) unawaited(AdminPushNotifications.initialize());
   }
 
   Future<void> logout() async {
     setState(() => busy = true);
     try {
-      if (admin) await AdminPushNotifications.unregister();
+      if (admin || delivery) await AdminPushNotifications.unregister();
       await Api.logout();
     } catch (_) {/* local logout still works when server is unavailable */}
     final prefs = await SharedPreferences.getInstance();
@@ -2869,214 +2876,70 @@ class _OrdersPageState extends State<OrdersPage> {
                 children: [for (final o in list) _orderCard(o)]));
       });
   Widget _orderCard(dynamic data) {
-    final o = data is Map ? data : {};
-    final id =
-        '${o['orderNo'] ?? o['orderNumber'] ?? o['id'] ?? o['_id'] ?? 'Order'}';
+    final o = data is Map ? Map<String, dynamic>.from(data) : <String, dynamic>{};
     final orderId = '${o['id'] ?? o['_id'] ?? ''}';
+    final number = '${o['orderNo'] ?? o['orderNumber'] ?? orderId}';
     final status = '${o['status'] ?? 'pending'}';
-    final totalPaise = num.tryParse('${o['totalPaise'] ?? ''}');
-    final totalLabel =
-        totalPaise == null ? '' : '₹${(totalPaise / 100).toStringAsFixed(2)}';
-    final customer = o['retailer'] is Map
-        ? '${o['retailer']['name'] ?? 'Retailer'}'
-        : 'Retailer';
+    final total = _money(o['totalPaise'] ?? 0);
+    final customer = o['retailer'] is Map ? '${o['retailer']['name'] ?? 'Retailer'}' : 'Your order';
     final items = o['items'] is List ? o['items'] as List : const [];
-    final dateLabel = _dateTimeLabel(o['createdAt']);
-    final expanded = _expandedOrders.contains(orderId);
-    final menuItems = widget.deliveryMode
-        ? const [
-            PopupMenuItem(value: 'dispatched', child: Text('Out for delivery')),
-            PopupMenuItem(value: 'delivered', child: Text('Mark delivered'))
-          ]
-        : const [
-            PopupMenuItem(value: 'confirmed', child: Text('Confirm order')),
-            PopupMenuItem(value: 'packed', child: Text('Mark packed')),
-            PopupMenuItem(value: 'dispatched', child: Text('Dispatch order')),
-            PopupMenuItem(value: 'delivered', child: Text('Mark delivered')),
-            PopupMenuItem(value: 'cancelled', child: Text('Cancel order'))
-          ];
+    final first = items.isNotEmpty && items.first is Map ? items.first as Map : const {};
+    final itemCount = items.fold<int>(0, (sum, item) => sum + (int.tryParse('${item['quantity'] ?? 1}') ?? 1));
+    final product = <String, dynamic>{
+      'imageUrl': first['imageUrl'] ?? (first['product'] is Map ? first['product']['imageUrl'] : null),
+      'imageUrls': first['imageUrls'] ?? (first['product'] is Map ? first['product']['imageUrls'] : null),
+      'name': first['name']
+    };
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [
-            const CircleAvatar(
-                backgroundColor: Color(0xFFEAF2FF),
-                child: Icon(Icons.receipt_long, color: navy)),
-            const SizedBox(width: 10),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () async {
+          final changed = await Navigator.push<bool>(context,
+              MaterialPageRoute(builder: (_) => OrderDetailPage(
+                  order: o,
+                  adminMode: widget.adminMode,
+                  deliveryMode: widget.deliveryMode)));
+          if (changed == true) await refresh();
+        },
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
+            SizedBox(
+                width: 76,
+                height: 82,
+                child: ClipRRect(
+                    borderRadius: BorderRadius.circular(14),
+                    child: ProductPhoto(product: product, fit: BoxFit.contain))),
+            const SizedBox(width: 12),
             Expanded(
-                child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                  Text(id,
-                      style: const TextStyle(
-                          fontWeight: FontWeight.w800, color: navy)),
-                  Text(widget.adminMode ? customer : 'Your order',
-                      style:
-                          const TextStyle(fontSize: 12, color: Colors.black54))
-                ])),
-            if ((widget.deliveryMode || widget.adminMode) &&
-                status != 'delivered' &&
-                status != 'cancelled')
-              PopupMenuButton<String>(
-                tooltip: 'Update order status',
-                onSelected: (value) async {
-                  try {
-                    final noteController = TextEditingController();
-                    final note = await showDialog<String>(
-                        context: context,
-                        builder: (dialogContext) => AlertDialog(
-                              title:
-                                  Text('Update ${value.replaceAll('_', ' ')}'),
-                              content: TextField(
-                                  controller: noteController,
-                                  maxLines: 3,
-                                  decoration: const InputDecoration(
-                                      labelText: 'Note (optional)',
-                                      hintText:
-                                          'Delivery note, receiver name, or remark')),
-                              actions: [
-                                TextButton(
-                                    onPressed: () =>
-                                        Navigator.pop(dialogContext, ''),
-                                    child: const Text('Skip')),
-                                FilledButton(
-                                    onPressed: () => Navigator.pop(
-                                        dialogContext,
-                                        noteController.text.trim()),
-                                    child: const Text('Save'))
-                              ],
-                            ));
-                    noteController.dispose();
-                    if (note == null) return;
-                    await Api.updateOrderStatus(orderId, value, note: note);
-                    await refresh();
-                    if (mounted) _snack(context, 'Order status updated');
-                  } catch (e) {
-                    if (mounted) _snack(context, e.toString());
-                  }
-                },
-                itemBuilder: (_) => menuItems,
-                child: const Icon(Icons.more_vert, color: navy),
-              )
-          ]),
-          const SizedBox(height: 10),
-          Wrap(spacing: 8, runSpacing: 6, children: [
-            Chip(
-                label: Text(
-                    status == 'payment_pending'
-                        ? 'PAYMENT VERIFYING'
-                        : status.toUpperCase(),
-                    style: const TextStyle(
-                        color: Colors.white, fontWeight: FontWeight.w800)),
-                backgroundColor: _orderStatusColor(status),
-                visualDensity: VisualDensity.compact),
-            if (dateLabel.isNotEmpty)
-              Chip(
-                  label: Text(dateLabel), visualDensity: VisualDensity.compact),
-            Chip(
-                label: Text(totalLabel.isEmpty ? '₹0' : totalLabel),
-                visualDensity: VisualDensity.compact,
-                backgroundColor: const Color(0xFFFFF4D5))
-          ]),
-          Align(
-            alignment: Alignment.centerRight,
-            child: TextButton.icon(
-              onPressed: () => setState(() {
-                if (expanded) {
-                  _expandedOrders.remove(orderId);
-                } else {
-                  _expandedOrders.add(orderId);
-                }
-              }),
-              icon: Icon(expanded
-                  ? Icons.keyboard_arrow_up
-                  : Icons.keyboard_arrow_down),
-              label:
-                  Text(expanded ? 'Hide details' : 'View full order details'),
-            ),
-          ),
-          if (expanded) ...[
-            const Divider(height: 18),
-            if (widget.adminMode && o['retailer'] is Map) ...[
-              Row(children: [
-                const Icon(Icons.person_outline, size: 18, color: blue),
-                const SizedBox(width: 6),
-                Expanded(
-                    child: Text(
-                        '${o['retailer']['name'] ?? 'Retailer'} • ${o['retailer']['phone'] ?? 'No phone'}',
-                        style: const TextStyle(fontWeight: FontWeight.w700))),
-              ]),
-              if ('${o['retailer']['address'] ?? ''}'.trim().isNotEmpty) ...[
-                const SizedBox(height: 5),
-                Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  const Icon(Icons.location_on_outlined, size: 18, color: blue),
-                  const SizedBox(width: 6),
-                  Expanded(child: Text('${o['retailer']['address']}'))
-                ]),
-              ],
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(number, maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: navy, fontWeight: FontWeight.w900, fontSize: 15)),
+              const SizedBox(height: 3),
+              Text(customer, maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Colors.black54, fontSize: 12)),
               const SizedBox(height: 7),
-              Chip(
-                  avatar: const Icon(Icons.payments_outlined, size: 16),
-                  label: Text(
-                      '${o['paymentMethod'] == 'upi' ? 'Online payment' : 'Cash on delivery'} • ${status.toUpperCase()}'),
-                  visualDensity: VisualDensity.compact),
-              const Divider(height: 18),
-            ],
-            for (final item in items)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 7),
-                child: Row(children: [
-                  SizedBox(
-                      width: 56,
-                      height: 56,
-                      child: ClipRRect(
-                          borderRadius: BorderRadius.circular(10),
-                          child: ProductPhoto(
-                              product: item is Map
-                                  ? {
-                                      'imageUrl': item['imageUrl'] ??
-                                          (item['product'] is Map
-                                              ? item['product']['imageUrl']
-                                              : null)
-                                    }
-                                  : <String, dynamic>{},
-                              fit: BoxFit.cover))),
-                  const SizedBox(width: 9),
-                  Expanded(
-                      child: Text(
-                          '${item['name'] ?? 'Namkeen'} • ${item['packaging'] ?? ''}\nQty: ${item['quantity'] ?? 1}  •  Unit: ${_money(item['unitPricePaise'] ?? 0)}',
-                          style: const TextStyle(fontSize: 13))),
-                  Text(
-                      _money((num.tryParse('${item['unitPricePaise'] ?? 0}') ??
-                              0) *
-                          (num.tryParse('${item['quantity'] ?? 1}') ?? 1)),
-                      style: const TextStyle(fontWeight: FontWeight.w700))
-                ]),
-              ),
-            const SizedBox(height: 5),
-            Align(
-              alignment: Alignment.centerRight,
-              child: OutlinedButton.icon(
-                icon: const Icon(Icons.download_rounded, size: 18),
-                label: const Text('Download Bill'),
-                onPressed: () async {
-                  try {
-                    await InvoiceService.download(o);
-                    if (mounted)
-                      _snack(context, 'Invoice ready to save or share');
-                  } catch (e) {
-                    if (mounted)
-                      _snack(context, 'Could not create invoice: $e');
-                  }
-                },
-              ),
-            ),
-            const SizedBox(height: 12),
-            _statusTimeline(o),
-          ]
-        ]),
+              Text('${first['name'] ?? 'Order items'} • Qty $itemCount',
+                  maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w700)),
+              const SizedBox(height: 7),
+              Wrap(spacing: 6, runSpacing: 4, children: [
+                Chip(label: Text(status == 'payment_pending' ? 'PAYMENT VERIFYING' : status.replaceAll('_', ' ').toUpperCase()),
+                    backgroundColor: _orderStatusColor(status),
+                    labelStyle: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w800),
+                    visualDensity: VisualDensity.compact),
+                Text(_dateTimeLabel(o['createdAt']), style: const TextStyle(color: Colors.black54, fontSize: 11))
+              ])
+            ])),
+            const SizedBox(width: 8),
+            Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+              Text(total, style: const TextStyle(color: navy, fontWeight: FontWeight.w900, fontSize: 16)),
+              const SizedBox(height: 8),
+              const Icon(Icons.chevron_right_rounded, color: blue)
+            ])
+          ]),
+        ),
       ),
     );
   }
@@ -3135,6 +2998,177 @@ class _OrdersPageState extends State<OrdersPage> {
                       ]))),
         ]),
     ]);
+  }
+}
+
+class OrderDetailPage extends StatefulWidget {
+  const OrderDetailPage({super.key, required this.order, this.adminMode = false, this.deliveryMode = false});
+  final Map<String, dynamic> order;
+  final bool adminMode, deliveryMode;
+  @override
+  State<OrderDetailPage> createState() => _OrderDetailPageState();
+}
+
+class _OrderDetailPageState extends State<OrderDetailPage> {
+  bool busy = false;
+  Map<String, dynamic> get order => widget.order;
+  String get orderId => '${order['id'] ?? order['_id'] ?? ''}';
+  String get status => '${order['status'] ?? 'pending'}';
+  List<dynamic> get items => order['items'] is List ? order['items'] as List : const [];
+
+  Future<void> _update(String next) async {
+    if (orderId.isEmpty) return;
+    String? note;
+    if (next == 'cancelled' || next == 'dispatched') {
+      note = await _noteDialog(next == 'cancelled' ? 'Cancellation note' : 'Delivery note');
+      if (note == null) return;
+    }
+    setState(() => busy = true);
+    try {
+      await Api.updateOrderStatus(orderId, next, note: note ?? '');
+      if (mounted) Navigator.pop(context, true);
+    } catch (e) {
+      if (mounted) _snack(context, e.toString());
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<String?> _noteDialog(String title) async {
+    final controller = TextEditingController();
+    final value = await showDialog<String>(
+        context: context,
+        builder: (c) => AlertDialog(
+              title: Text(title),
+              content: TextField(controller: controller, maxLines: 3,
+                  decoration: const InputDecoration(hintText: 'Optional note')),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(c, ''), child: const Text('Skip')),
+                FilledButton(onPressed: () => Navigator.pop(c, controller.text.trim()), child: const Text('Continue'))
+              ]));
+    controller.dispose();
+    return value;
+  }
+
+  Future<void> _dispatch() async {
+    final accounts = await Api.adminDeliveryAccounts();
+    final available = accounts.whereType<Map>().where((a) =>
+        '${a['approvalStatus'] ?? ''}' == 'approved' && '${a['accountStatus'] ?? 'active'}' == 'active').toList();
+    if (!mounted) return;
+    if (available.isEmpty) {
+      _snack(context, 'No approved active delivery partner is available.');
+      return;
+    }
+    final selected = await showModalBottomSheet<Map>(
+        context: context,
+        showDragHandle: true,
+        builder: (c) => SafeArea(
+            child: ListView(padding: const EdgeInsets.all(16), shrinkWrap: true, children: [
+              const Text('Assign delivery partner', style: TextStyle(color: navy, fontSize: 20, fontWeight: FontWeight.w900)),
+              const SizedBox(height: 5),
+              const Text('Choose who will deliver this order. The selected partner will receive a notification.', style: TextStyle(color: Colors.black54)),
+              const SizedBox(height: 12),
+              for (final a in available)
+                Card(child: ListTile(
+                    leading: const CircleAvatar(backgroundColor: Color(0xFFEAF2FF), child: Icon(Icons.delivery_dining, color: blue)),
+                    title: Text('${a['name'] ?? 'Delivery partner'}', style: const TextStyle(fontWeight: FontWeight.w800)),
+                    subtitle: Text('${a['area'] ?? 'Area not set'}\n${a['address'] ?? 'Address not set'}'),
+                    isThreeLine: true,
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => Navigator.pop(c, Map<String, dynamic>.from(a))))
+            ])));
+    if (selected == null || !mounted) return;
+    setState(() => busy = true);
+    try {
+      await Api.dispatchOrder(orderId, '${selected['id'] ?? selected['_id']}');
+      if (mounted) {
+        _snack(context, 'Order assigned to ${selected['name'] ?? 'delivery partner'}');
+        Navigator.pop(context, true);
+      }
+    } catch (e) {
+      if (mounted) _snack(context, e.toString());
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final retailer = order['retailer'] is Map ? order['retailer'] as Map : const {};
+    final first = items.isNotEmpty && items.first is Map ? items.first as Map : const {};
+    final gallery = <String, dynamic>{
+      'imageUrl': first['imageUrl'] ?? (first['product'] is Map ? first['product']['imageUrl'] : null),
+      'imageUrls': first['imageUrls'] ?? (first['product'] is Map ? first['product']['imageUrls'] : null),
+      'name': first['name']
+    };
+    return Scaffold(
+      appBar: AppBar(title: const Text('Order details'), backgroundColor: navy, foregroundColor: Colors.white),
+      body: ListView(padding: const EdgeInsets.fromLTRB(16, 16, 16, 30), children: [
+        Card(clipBehavior: Clip.antiAlias, child: Column(children: [
+          SizedBox(height: 220, child: ProductPhoto(product: gallery, fit: BoxFit.contain)),
+          Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('${order['orderNo'] ?? order['orderNumber'] ?? orderId}', style: const TextStyle(color: navy, fontSize: 20, fontWeight: FontWeight.w900)),
+            const SizedBox(height: 6),
+            Text(_dateTimeLabel(order['createdAt']), style: const TextStyle(color: Colors.black54)),
+            const SizedBox(height: 10),
+            Chip(label: Text(status.replaceAll('_', ' ').toUpperCase(), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800)), backgroundColor: _orderStatusColor(status)),
+          ]))
+        ])),
+        const SizedBox(height: 12),
+        Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('Customer & delivery', style: TextStyle(color: navy, fontSize: 17, fontWeight: FontWeight.w900)),
+          const SizedBox(height: 10),
+          Text('${retailer['name'] ?? 'Retailer'} • ${retailer['phone'] ?? 'Phone not available'}', style: const TextStyle(fontWeight: FontWeight.w700)),
+          if ('${retailer['address'] ?? ''}'.trim().isNotEmpty) ...[const SizedBox(height: 5), Text('${retailer['address']}')],
+          if ('${retailer['area'] ?? ''}'.trim().isNotEmpty) Text('Area: ${retailer['area']}', style: const TextStyle(color: Colors.black54)),
+          const SizedBox(height: 8),
+          Text(order['paymentMethod'] == 'upi' ? 'Online payment' : 'Cash on delivery', style: const TextStyle(color: Colors.black54))
+        ]))),
+        const SizedBox(height: 12),
+        Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('Items & price', style: TextStyle(color: navy, fontSize: 17, fontWeight: FontWeight.w900)),
+          const SizedBox(height: 8),
+          for (final item in items.whereType<Map>())
+            Padding(padding: const EdgeInsets.symmetric(vertical: 7), child: Row(children: [
+              Expanded(child: Text('${item['name'] ?? 'Product'}\n${item['packaging'] ?? ''} • Qty ${item['quantity'] ?? 1}', style: const TextStyle(fontWeight: FontWeight.w600))),
+              Text(_money((num.tryParse('${item['unitPricePaise'] ?? 0}') ?? 0) * (num.tryParse('${item['quantity'] ?? 1}') ?? 1)), style: const TextStyle(color: navy, fontWeight: FontWeight.w900))
+            ])),
+          const Divider(),
+          Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [const Text('Total', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900)), Text(_money(order['totalPaise'] ?? 0), style: const TextStyle(color: navy, fontSize: 20, fontWeight: FontWeight.w900))])
+        ]))),
+        const SizedBox(height: 12),
+        _timeline(),
+        const SizedBox(height: 14),
+        OutlinedButton.icon(onPressed: busy ? null : () async { try { await InvoiceService.download(order); } catch (e) { if (mounted) _snack(context, '$e'); } }, icon: const Icon(Icons.download_rounded), label: const Text('Download bill')),
+        if (widget.adminMode) ...[
+          const SizedBox(height: 10),
+          if (status == 'confirmed') _action('Mark packed', Icons.inventory_2_outlined, () => _update('packed')),
+          if (status == 'confirmed' || status == 'packed' || status == 'assigned') _action('Dispatch & assign delivery partner', Icons.delivery_dining, _dispatch),
+          if (!['cancelled', 'delivered'].contains(status)) _action('Cancel order', Icons.cancel_outlined, () => _update('cancelled'), danger: true),
+        ],
+        if (widget.deliveryMode) ...[
+          const SizedBox(height: 10),
+          if (status == 'assigned' || status == 'confirmed' || status == 'packed') _action('Out for delivery', Icons.local_shipping_outlined, () => _update('dispatched')),
+          if (status == 'dispatched') _action('Mark delivered', Icons.check_circle_outline, () => _update('delivered')),
+        ]
+      ]),
+    );
+  }
+
+  Widget _action(String title, IconData icon, VoidCallback onTap, {bool danger = false}) => Padding(padding: const EdgeInsets.only(top: 8), child: SizedBox(width: double.infinity, child: FilledButton.icon(style: FilledButton.styleFrom(backgroundColor: danger ? Colors.red.shade700 : navy, padding: const EdgeInsets.symmetric(vertical: 14)), onPressed: busy ? null : onTap, icon: Icon(icon), label: Text(title))));
+
+  Widget _timeline() {
+    final history = order['statusHistory'] is List ? order['statusHistory'] as List : const [];
+    final events = history.isNotEmpty ? history : [{'status': status, 'note': 'Current order status', 'at': order['updatedAt'] ?? order['createdAt']}];
+    return Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      const Text('Order tracking', style: TextStyle(color: navy, fontSize: 17, fontWeight: FontWeight.w900)),
+      const SizedBox(height: 10),
+      for (final event in events)
+        Padding(padding: const EdgeInsets.only(bottom: 10), child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Icon(Icons.check_circle, color: _orderStatusColor('${event['status']}'), size: 20), const SizedBox(width: 9),
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('${event['status'] ?? ''}'.replaceAll('_', ' ').toUpperCase(), style: const TextStyle(color: navy, fontWeight: FontWeight.w800)), Text(_dateTimeLabel(event['at']), style: const TextStyle(fontSize: 12, color: Colors.black54)), if ('${event['note'] ?? ''}'.isNotEmpty) Text('${event['note']}')]))
+        ]))
+    ])));
   }
 }
 

@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { User, Product, Order, OtpChallenge, Coupon } from './models.js';
 import { auth, allow, hash, compare, token } from './auth.js';
 import { config } from './config.js';
-import { notifyAdminsOfNewOrder, registerAdminDevice, unregisterAdminDevice } from './notifications.js';
+import { notifyAdminsOfNewOrder, notifyDeliveryAgent, registerDevice, registerAdminDevice, unregisterDevice, unregisterAdminDevice } from './notifications.js';
 
 export const app = express();
 export const SAMASTIPUR_SERVICE_AREAS = Object.freeze([
@@ -191,19 +191,19 @@ app.post('/api/auth/logout', auth, async (req, res) => {
   await User.updateOne({ _id: req.user.sub }, { $inc: { sessionVersion: 1 } });
   res.json({ ok: true });
 });
-app.put('/api/notifications/token', auth, allow('admin'), async (req, res) => {
+app.put('/api/notifications/token', auth, allow('admin', 'delivery'), async (req, res) => {
   try {
     const deviceToken = z.string().trim().min(20).max(8192).parse(req.body?.token);
-    await registerAdminDevice(req.user.sub, deviceToken);
+    await registerDevice(req.user.sub, deviceToken);
     res.json({ ok: true });
   } catch (error) {
     res.status(400).json({ error: error.message });
   }
 });
-app.delete('/api/notifications/token', auth, allow('admin'), async (req, res) => {
+app.delete('/api/notifications/token', auth, allow('admin', 'delivery'), async (req, res) => {
   try {
     const deviceToken = z.string().trim().min(20).max(8192).parse(req.body?.token);
-    await unregisterAdminDevice(req.user.sub, deviceToken);
+    await unregisterDevice(req.user.sub, deviceToken);
     res.json({ ok: true });
   } catch (error) {
     res.status(400).json({ error: error.message });
@@ -605,6 +605,24 @@ app.post('/api/orders', auth, allow('retailer'), async (req, res) => {
 });
 
 const orderStatuses = z.enum(['confirmed', 'packed', 'assigned', 'dispatched', 'delivered', 'cancelled']);
+app.patch('/api/orders/:id/dispatch', auth, allow('admin'), async (req, res) => {
+  try {
+    const deliveryAgentId = z.string().regex(/^[a-f\d]{24}$/i, 'Invalid delivery partner ID').parse(req.body?.deliveryAgentId);
+    const note = z.string().trim().max(300).optional().parse(req.body?.note) || '';
+    const agent = await User.findOne({ _id: deliveryAgentId, role: 'delivery', approvalStatus: 'approved', accountStatus: 'active' });
+    if (!agent) return res.status(409).json({ error: 'Selected delivery partner is not approved or active.' });
+    const order = await Order.findOne({ _id: req.params.id, status: { $in: ['confirmed', 'packed', 'assigned'] } }).populate('retailer', 'name address area');
+    if (!order) return res.status(404).json({ error: 'Order is not ready for dispatch or was already cancelled.' });
+    order.deliveryAgent = agent._id;
+    order.status = 'assigned';
+    order.statusHistory.push({ status: 'assigned', note: note || `Assigned to ${agent.name} (${agent.area || 'area not set'})`, changedBy: req.user.sub, at: new Date() });
+    await order.save();
+    await notifyDeliveryAgent(agent._id, order, order.retailer?.name, order.retailer?.address).catch((error) => console.error('Delivery assignment notification failed:', error.message));
+    res.json(order);
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
 app.post('/api/payments/cashfree/session', auth, allow('retailer'), async (req, res) => {
   try {
     if (!cashfreeConfigured()) return res.status(503).json({ error: 'Cashfree sandbox is not configured on the server' });
@@ -717,14 +735,8 @@ app.patch('/api/orders/:id/status', auth, allow('admin', 'delivery'), approvedDe
       ? { _id: req.params.id, deliveryAgent: req.user.sub, status: { $in: ['confirmed', 'packed', 'assigned', 'dispatched'] } }
       : { _id: req.params.id };
     if (status === 'cancelled') query.status = { $ne: 'cancelled' };
-    let dispatchAgent = null;
-    if (req.user.role === 'admin' && ['assigned', 'dispatched'].includes(status)) {
-      const existing = await Order.findById(req.params.id).select('retailer');
-      const retailer = existing ? await User.findById(existing.retailer).select('area') : null;
-      if (retailer?.area) dispatchAgent = await User.findOne({ role: 'delivery', approvalStatus: 'approved', area: retailer.area });
-      if (!dispatchAgent) return res.status(409).json({ error: `No approved delivery partner is registered for route ${retailer?.area || 'unknown'}` });
-    }
-    const update = { $set: { status, ...(req.user.role === 'delivery' ? { deliveryAgent: req.user.sub } : {}), ...(dispatchAgent ? { deliveryAgent: dispatchAgent._id } : {}) }, $push: { statusHistory: { status, note: note || (dispatchAgent ? `Route dispatch: ${dispatchAgent.area}` : ''), changedBy: req.user.sub, at: new Date() } } };
+    if (req.user.role === 'admin' && ['assigned', 'dispatched'].includes(status)) return res.status(400).json({ error: 'Choose a delivery partner using Dispatch order.' });
+    const update = { $set: { status, ...(req.user.role === 'delivery' ? { deliveryAgent: req.user.sub } : {}) }, $push: { statusHistory: { status, note, changedBy: req.user.sub, at: new Date() } } };
     const order = await Order.findOneAndUpdate(query, update, { new: true, runValidators: true });
     if (!order) return res.status(404).json({ error: 'Order not found, already cancelled, or not assigned to this delivery user' });
     if (status === 'delivered' && order.deliveryAgent) await User.updateOne({ _id: order.deliveryAgent }, { $inc: { 'deliveryStats.ordersDelivered': 1 } });
