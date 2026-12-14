@@ -198,12 +198,14 @@ class Api {
   }
 
   static Future<Map<String, dynamic>> createOrder(List<CartLine> lines,
-          {String paymentMethod = 'cod'}) async =>
+          {String paymentMethod = 'cod', String? couponCode}) async =>
       Map<String, dynamic>.from(
           _decode(await http.post(Uri.parse('$apiRoot/orders'),
               headers: headers,
               body: jsonEncode({
                 'paymentMethod': paymentMethod,
+                if (couponCode != null && couponCode.isNotEmpty)
+                  'couponCode': couponCode,
                 'items': [
                   for (final line in lines)
                     {
@@ -244,6 +246,30 @@ class Api {
     final v = d is Map ? d['routes'] : d;
     return v is List ? v : <dynamic>[];
   }
+
+  static Future<List<dynamic>> availableCoupons() async {
+    final d = _decode(await http.get(Uri.parse('$apiRoot/coupons/available'),
+        headers: headers));
+    final v = d is Map ? d['coupons'] : d;
+    return v is List ? v : <dynamic>[];
+  }
+
+  static Future<List<dynamic>> adminCoupons() async {
+    final d = _decode(
+        await http.get(Uri.parse('$apiRoot/admin/coupons'), headers: headers));
+    final v = d is Map ? d['coupons'] : d;
+    return v is List ? v : <dynamic>[];
+  }
+
+  static Future<Map<String, dynamic>> saveCoupon(Map<String, dynamic> body,
+          [String? id]) async =>
+      Map<String, dynamic>.from(_decode(await (id == null
+          ? http.post(Uri.parse('$apiRoot/admin/coupons'),
+              headers: headers, body: jsonEncode(body))
+          : http.patch(Uri.parse('$apiRoot/admin/coupons/$id'),
+              headers: headers, body: jsonEncode(body)))));
+  static Future<void> deleteCoupon(String id) async => _decode(await http
+      .delete(Uri.parse('$apiRoot/admin/coupons/$id'), headers: headers));
 
   static Future<void> saveProduct(Map<String, dynamic> body,
           [String? id]) async =>
@@ -769,7 +795,7 @@ class _LoginPageState extends State<LoginPage> {
                               ),
                             ])),
                     const SizedBox(height: 18),
-                    Text('Secure access for Shiv Special Namkeen',
+                    Text('Secure access for Shiv Special',
                         textAlign: TextAlign.center,
                         style: TextStyle(
                             color: Colors.white.withOpacity(.74),
@@ -1137,6 +1163,8 @@ class _DashboardPageState extends State<DashboardPage> {
             'Orders',
             'Notifications',
             'Finance',
+            'Reports',
+            'Coupons',
             'Manage',
             'Account'
           ]
@@ -1152,6 +1180,9 @@ class _DashboardPageState extends State<DashboardPage> {
           onOrders: () => setState(() => tab = delivery ? 1 : 2),
           onNotifications: () => setState(() => tab = admin ? 3 : 0),
           onFinance: () => setState(() => tab = 4),
+          onReports: () => setState(() => tab = 5),
+          onSettings: () => setState(() => tab = 8),
+          onCoupons: () => setState(() => tab = 6),
           onLogout: logout),
       if (admin)
         const ProductListPage()
@@ -1163,8 +1194,12 @@ class _DashboardPageState extends State<DashboardPage> {
       if (!delivery) OrdersPage(adminMode: admin),
       if (admin) const NotificationsPage(),
       if (admin) const FinancePage(),
+      if (admin) const ReportsPage(),
+      if (admin) const CouponPage(),
       if (admin) const AdminManagementPage(),
-      ProfilePage(user: user, onSaved: (v) => setState(() => user = v))
+      if (admin) const SettingsPage(),
+      if (!admin)
+        ProfilePage(user: user, onSaved: (v) => setState(() => user = v))
     ];
     return Scaffold(
       appBar: tab == 0
@@ -1257,11 +1292,18 @@ class _DashboardPageState extends State<DashboardPage> {
                     icon: Icon(Icons.account_balance_wallet_outlined),
                     label: 'Finance'),
                 const NavigationDestination(
+                    icon: Icon(Icons.analytics_outlined), label: 'Reports'),
+                const NavigationDestination(
+                    icon: Icon(Icons.local_offer_outlined), label: 'Coupons'),
+                const NavigationDestination(
                     icon: Icon(Icons.manage_accounts_outlined),
                     label: 'Manage'),
+                const NavigationDestination(
+                    icon: Icon(Icons.settings_outlined), label: 'Settings'),
               ],
-              const NavigationDestination(
-                  icon: Icon(Icons.person_outline), label: 'Account')
+              if (!admin)
+                const NavigationDestination(
+                    icon: Icon(Icons.person_outline), label: 'Account')
             ]),
       ),
     );
@@ -1277,11 +1319,21 @@ class DashboardHome extends StatefulWidget {
       required this.onProducts,
       required this.onOrders,
       required this.onFinance,
+      required this.onReports,
+      required this.onCoupons,
+      required this.onSettings,
       required this.onNotifications,
       required this.onLogout});
   final Map<String, dynamic> user;
   final bool admin, delivery;
-  final VoidCallback onProducts, onOrders, onFinance, onNotifications, onLogout;
+  final VoidCallback onProducts,
+      onOrders,
+      onFinance,
+      onReports,
+      onCoupons,
+      onSettings,
+      onNotifications,
+      onLogout;
   @override
   State<DashboardHome> createState() => _DashboardHomeState();
 }
@@ -1808,7 +1860,7 @@ class _DashboardHomeState extends State<DashboardHome> {
                         fontSize: 17,
                         fontWeight: FontWeight.w900)),
                 SizedBox(height: 4),
-                Text('Sell more with Shiv Special Namkeen',
+                Text('Sell more with Shiv Special',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(color: Colors.white70, fontSize: 11)),
@@ -1915,7 +1967,7 @@ class _DashboardHomeState extends State<DashboardHome> {
                                 decoration: BoxDecoration(
                                     color: Colors.white,
                                     borderRadius: BorderRadius.circular(18)),
-                                child: const Text('Shiv Special Namkeen',
+                                child: const Text('Shiv Special',
                                     style: TextStyle(
                                         color: navy,
                                         fontSize: 11,
@@ -2728,7 +2780,7 @@ class InvoiceService {
     final file = File('${directory.path}/Invoice-$invoiceNo.pdf');
     await file.writeAsBytes(await document.save());
     await Share.shareXFiles([XFile(file.path)],
-        text: 'Shiv Special Namkeen invoice $invoiceNo');
+        text: 'Shiv Special invoice $invoiceNo');
   }
 }
 
@@ -3626,6 +3678,16 @@ class _CartPageState extends State<CartPage> {
   bool busy = false;
   bool _orderFinished = false;
   String paymentMethod = 'cod';
+  List<dynamic> coupons = [];
+  Map<String, dynamic>? selectedCoupon;
+  @override
+  void initState() {
+    super.initState();
+    unawaited(Api.availableCoupons().then((v) {
+      if (mounted) setState(() => coupons = v);
+    }).catchError((_) {}));
+  }
+
   final CFPaymentGatewayService _cashfree = CFPaymentGatewayService();
 
   Future<void> placeOrder() async {
@@ -3633,12 +3695,13 @@ class _CartPageState extends State<CartPage> {
     Map<String, dynamic>? createdOrder;
     try {
       createdOrder = await Api.createOrder(CartStore.lines.value,
-          paymentMethod: paymentMethod);
+          paymentMethod: paymentMethod,
+          couponCode: selectedCoupon?['code']?.toString());
       if (paymentMethod == 'upi') {
         await _startCashfree(createdOrder);
       } else {
         await _finishOrder('Order placed',
-            'Your COD order has been sent to Shiv Special Namkeen. Track confirmation in My Orders.');
+            'Your COD order has been sent to Shiv Special. Track confirmation in My Orders.');
       }
     } catch (e) {
       final orderId = createdOrder?['_id']?.toString();
@@ -3669,7 +3732,7 @@ class _CartPageState extends State<CartPage> {
         await Api.verifyCashfreePayment(mongoId);
         if (mounted && !_orderFinished)
           await _finishOrder('Payment successful',
-              'Your online payment was verified and the order was sent to Shiv Special Namkeen.');
+              'Your online payment was verified and the order was sent to Shiv Special.');
       } catch (error) {
         unawaited(_reconcilePayment(mongoId));
         if (mounted)
@@ -3706,7 +3769,7 @@ class _CartPageState extends State<CartPage> {
         await Api.verifyCashfreePayment(orderId);
         if (mounted && !_orderFinished) {
           await _finishOrder('Payment successful',
-              'Your online payment was verified and the order was sent to Shiv Special Namkeen.');
+              'Your online payment was verified and the order was sent to Shiv Special.');
         }
         return;
       } on ApiException catch (error) {
@@ -3826,6 +3889,28 @@ class _CartPageState extends State<CartPage> {
                                               fontWeight: FontWeight.w900))
                                     ]),
                               ]))),
+                      if (coupons.isNotEmpty) ...[
+                        const SizedBox(height: 14),
+                        DropdownButtonFormField<String>(
+                            value: selectedCoupon?['code']?.toString(),
+                            decoration: const InputDecoration(
+                                labelText: 'Apply coupon',
+                                prefixIcon: Icon(Icons.local_offer_outlined)),
+                            items: [
+                              const DropdownMenuItem<String>(
+                                  value: '', child: Text('No coupon')),
+                              for (final c in coupons.whereType<Map>())
+                                DropdownMenuItem<String>(
+                                    value: '${c['code']}',
+                                    child: Text(
+                                        '${c['name']} • ${_money(c['discountPaise'])} off'))
+                            ],
+                            onChanged: (v) => setState(() => selectedCoupon =
+                                v == null || v.isEmpty
+                                    ? null
+                                    : Map<String, dynamic>.from(coupons
+                                        .firstWhere((c) => c['code'] == v)))),
+                      ],
                       const SizedBox(height: 18),
                       const Text('Choose payment method',
                           style: TextStyle(
@@ -4318,6 +4403,167 @@ Widget _state(String title, String message,
             ])));
 void _snack(BuildContext context, String text) =>
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+
+class ReportsPage extends StatelessWidget {
+  const ReportsPage({super.key});
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        body: FutureBuilder<List<dynamic>>(
+          future: Api.routeReports(),
+          builder: (_, snap) {
+            final rows = snap.data ?? [];
+            return ListView(
+              padding: const EdgeInsets.all(18),
+              children: [
+                const Text('Route Reports',
+                    style: TextStyle(
+                        fontSize: 25,
+                        fontWeight: FontWeight.w900,
+                        color: navy)),
+                const SizedBox(height: 8),
+                const Text(
+                    'Orders and value grouped by delivery route and status.'),
+                const SizedBox(height: 16),
+                if (snap.hasError)
+                  Text('${snap.error}',
+                      style: const TextStyle(color: Colors.red)),
+                for (final r in rows.whereType<Map>())
+                  Card(
+                      child: ListTile(
+                          leading: const Icon(Icons.route, color: blue),
+                          title: Text('${r['area']} • ${r['status']}'),
+                          subtitle: Text('${r['orders']} orders'),
+                          trailing: Text(_money(r['valuePaise']),
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.bold))))
+              ],
+            );
+          },
+        ),
+      );
+}
+
+class SettingsPage extends StatelessWidget {
+  const SettingsPage({super.key});
+  @override
+  Widget build(BuildContext context) => ListView(
+        padding: const EdgeInsets.all(18),
+        children: [
+          const Text('Settings',
+              style: TextStyle(
+                  fontSize: 25, fontWeight: FontWeight.w900, color: navy)),
+          const SizedBox(height: 14),
+          const Card(
+              child: ListTile(
+                  leading: Icon(Icons.branding_watermark, color: blue),
+                  title: Text('Shiv Special branding'),
+                  subtitle: Text('The app is branded as Shiv Special.'))),
+          Card(
+              child: ListTile(
+                  leading: const Icon(Icons.local_offer_outlined, color: blue),
+                  title: const Text('Coupons'),
+                  subtitle:
+                      const Text('Create, edit or delete discount coupons'),
+                  onTap: () => Navigator.push(context,
+                      MaterialPageRoute(builder: (_) => const CouponPage())))),
+        ],
+      );
+}
+
+class CouponPage extends StatefulWidget {
+  const CouponPage({super.key});
+  @override
+  State<CouponPage> createState() => _CouponPageState();
+}
+
+class _CouponPageState extends State<CouponPage> {
+  late Future<List<dynamic>> future = Api.adminCoupons();
+  Future<void> add() async {
+    final code = TextEditingController(),
+        name = TextEditingController(),
+        discount = TextEditingController(),
+        minimum = TextEditingController();
+    final ok = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+                title: const Text('Create coupon'),
+                content: SingleChildScrollView(
+                    child: Column(children: [
+                  _field(code, 'Coupon code'),
+                  _field(name, 'Coupon name'),
+                  _field(discount, 'Discount (₹)', numeric: true),
+                  _field(minimum, 'Minimum order (₹)', numeric: true)
+                ])),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(c, false),
+                      child: const Text('Cancel')),
+                  FilledButton(
+                      onPressed: () => Navigator.pop(c, true),
+                      child: const Text('Save'))
+                ]));
+    if (ok != true) return;
+    try {
+      await Api.saveCoupon({
+        'code': code.text.trim(),
+        'name': name.text.trim(),
+        'discountPaise': ((num.tryParse(discount.text) ?? 0) * 100).round(),
+        'minOrderPaise': ((num.tryParse(minimum.text) ?? 0) * 100).round(),
+        'startsAt': DateTime.now().toIso8601String(),
+        'endsAt':
+            DateTime.now().add(const Duration(days: 365)).toIso8601String(),
+        'active': true
+      });
+      setState(() => future = Api.adminCoupons());
+    } catch (e) {
+      if (mounted) _snack(context, e.toString());
+    }
+  }
+
+  Widget _field(TextEditingController c, String label,
+          {bool numeric = false}) =>
+      Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: TextField(
+              controller: c,
+              keyboardType: numeric ? TextInputType.number : null,
+              decoration: InputDecoration(labelText: label)));
+  @override
+  Widget build(BuildContext context) => Scaffold(
+      body: FutureBuilder<List<dynamic>>(
+          future: future,
+          builder: (_, snap) {
+            final rows = snap.data ?? [];
+            return ListView(padding: const EdgeInsets.all(18), children: [
+              Row(children: [
+                const Expanded(
+                    child: Text('Coupons',
+                        style: TextStyle(
+                            fontSize: 25,
+                            fontWeight: FontWeight.w900,
+                            color: navy))),
+                FilledButton.icon(
+                    onPressed: add,
+                    icon: const Icon(Icons.add),
+                    label: const Text('New'))
+              ]),
+              const SizedBox(height: 14),
+              for (final c in rows.whereType<Map>())
+                Card(
+                    child: ListTile(
+                        title: Text('${c['code']} • ${c['name']}'),
+                        subtitle: Text(
+                            '${_money(c['discountPaise'])} off • minimum ${_money(c['minOrderPaise'])}'),
+                        trailing: IconButton(
+                            icon: const Icon(Icons.delete_outline,
+                                color: Colors.red),
+                            onPressed: () async {
+                              await Api.deleteCoupon('${c['id'] ?? c['_id']}');
+                              setState(() => future = Api.adminCoupons());
+                            })))
+            ]);
+          }));
+}
 
 class AdminManagementPage extends StatelessWidget {
   const AdminManagementPage({super.key});

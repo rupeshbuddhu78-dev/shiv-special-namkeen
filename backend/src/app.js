@@ -6,7 +6,7 @@ import multer from 'multer';
 import { v2 as cloudinary } from 'cloudinary';
 import { createHash, randomBytes, randomInt } from 'node:crypto';
 import { z } from 'zod';
-import { User, Product, Order, OtpChallenge } from './models.js';
+import { User, Product, Order, OtpChallenge, Coupon } from './models.js';
 import { auth, allow, hash, compare, token } from './auth.js';
 import { config } from './config.js';
 import { notifyAdminsOfNewOrder, registerAdminDevice, unregisterAdminDevice } from './notifications.js';
@@ -39,11 +39,11 @@ const cloudinaryUrl = z.string().url().refine(
   'image must be a Cloudinary URL',
 );
 
-app.get('/', (_, res) => res.json({ ok: true, name: 'Shiv Special Namkeen API', message: 'API is running', health: '/health', version: '1.2.0' }));
+app.get('/', (_, res) => res.json({ ok: true, name: 'Shiv Special API', message: 'API is running', health: '/health', version: '1.2.0' }));
 const cashfreeConfigured = () => Boolean(config.cashfree.environment === 'sandbox' && config.cashfree.appId && config.cashfree.secretKey);
 const brevoConfigured = () => Boolean(config.brevo.apiKey && config.brevo.senderEmail);
 const cashfreeBaseUrl = 'https://sandbox.cashfree.com/pg';
-app.get('/health', (_, res) => res.json({ ok: true, name: 'Shiv Special Namkeen API', version: '1.2.0', imageStorage: cloudinaryConfigured() ? 'cloudinary' : 'not-configured', cashfree: cashfreeConfigured() ? 'sandbox-configured' : 'not-configured', otp: brevoConfigured() ? 'brevo-configured' : 'not-configured' }));
+app.get('/health', (_, res) => res.json({ ok: true, name: 'Shiv Special API', version: '1.2.0', imageStorage: cloudinaryConfigured() ? 'cloudinary' : 'not-configured', cashfree: cashfreeConfigured() ? 'sandbox-configured' : 'not-configured', otp: brevoConfigured() ? 'brevo-configured' : 'not-configured' }));
 app.get('/api/payments/config', auth, allow('retailer'), (_, res) => res.json({ enabled: cashfreeConfigured(), environment: config.cashfree.environment }));
 
 const profile = (user) => ({
@@ -128,9 +128,9 @@ async function sendBrevoOtp(destination, requestId, otp) {
     body: JSON.stringify({
       sender: { email: config.brevo.senderEmail, name: config.brevo.senderName },
       to: [{ email: destination }],
-      subject: 'Your Shiv Special Namkeen verification code',
-      textContent: `Your Shiv Special Namkeen verification code is ${otp}. It expires in 15 minutes. Do not share this code.`,
-      htmlContent: `<p>Your Shiv Special Namkeen verification code is <strong>${otp}</strong>.</p><p>It expires in 15 minutes. Do not share this code.</p>`,
+      subject: 'Your Shiv Special verification code',
+      textContent: `Your Shiv Special verification code is ${otp}. It expires in 15 minutes. Do not share this code.`,
+      htmlContent: `<p>Your Shiv Special verification code is <strong>${otp}</strong>.</p><p>It expires in 15 minutes. Do not share this code.</p>`,
     }),
   });
   if (!response.ok) {
@@ -525,6 +525,14 @@ app.delete('/api/products/:id', auth, allow('admin'), async (req, res) => {
   res.json({ ok: true, product });
 });
 
+const couponInput = z.object({ code: z.string().trim().min(2).max(40), name: z.string().trim().min(2).max(80), discountPaise: z.number().int().positive(), minOrderPaise: z.number().int().nonnegative().default(0), startsAt: z.coerce.date(), endsAt: z.coerce.date(), active: z.boolean().default(true) }).refine((v) => v.endsAt > v.startsAt, 'End date must be after start date');
+const couponPublic = (coupon) => ({ id: coupon._id, code: coupon.code, name: coupon.name, discountPaise: coupon.discountPaise, minOrderPaise: coupon.minOrderPaise, startsAt: coupon.startsAt, endsAt: coupon.endsAt, active: coupon.active });
+app.get('/api/coupons/available', auth, allow('retailer'), async (_, res) => { const now = new Date(); const coupons = await Coupon.find({ active: true, startsAt: { $lte: now }, endsAt: { $gte: now } }).sort({ discountPaise: -1 }).lean(); res.json({ coupons: coupons.map(couponPublic) }); });
+app.get('/api/admin/coupons', auth, allow('admin'), async (_, res) => res.json({ coupons: (await Coupon.find().sort({ createdAt: -1 }).lean()).map(couponPublic) }));
+app.post('/api/admin/coupons', auth, allow('admin'), async (req, res) => { try { const body = couponInput.parse(req.body); const coupon = await Coupon.create({ ...body, code: body.code.toUpperCase() }); res.status(201).json(couponPublic(coupon.toObject())); } catch (error) { res.status(400).json({ error: error.message }); } });
+app.patch('/api/admin/coupons/:id', auth, allow('admin'), async (req, res) => { try { const body = couponInput.partial().parse(req.body); if (body.code) body.code = body.code.toUpperCase(); const coupon = await Coupon.findByIdAndUpdate(req.params.id, body, { new: true, runValidators: true }); if (!coupon) return res.status(404).json({ error: 'Coupon not found' }); res.json(couponPublic(coupon.toObject())); } catch (error) { res.status(400).json({ error: error.message }); } });
+app.delete('/api/admin/coupons/:id', auth, allow('admin'), async (req, res) => { const coupon = await Coupon.findByIdAndDelete(req.params.id); if (!coupon) return res.status(404).json({ error: 'Coupon not found' }); res.json({ ok: true }); });
+
 app.get('/api/orders', auth, approvedDelivery, async (req, res) => {
   const query = req.user.role === 'retailer'
     ? { retailer: req.user.sub }
@@ -545,6 +553,7 @@ const orderRequestSchema = z.object({
     quantity: z.number().int().positive().max(1000),
   })).min(1).max(100),
   paymentMethod: z.enum(['cod', 'upi']).default('cod'),
+  couponCode: z.string().trim().max(40).optional(),
 });
 app.post('/api/orders', auth, allow('retailer'), async (req, res) => {
   const decremented = [];
@@ -573,9 +582,16 @@ app.post('/api/orders', auth, allow('retailer'), async (req, res) => {
       decremented.push({ productId, units });
     }
 
-    const orderNo = `SHIV-${new Date().getFullYear()}-${Date.now().toString().slice(-8)}-${randomBytes(2).toString('hex').toUpperCase()}`;
+    let discountPaise = 0; let couponCode = '';
+    if (body.couponCode) {
+      const coupon = await Coupon.findOne({ code: body.couponCode.toUpperCase(), active: true, startsAt: { $lte: new Date() }, endsAt: { $gte: new Date() } });
+      if (!coupon) return res.status(400).json({ error: 'Coupon is invalid or expired' });
+      if (totalPaise < coupon.minOrderPaise) return res.status(400).json({ error: `Minimum order for this coupon is ₹${coupon.minOrderPaise / 100}` });
+      discountPaise = Math.min(coupon.discountPaise, totalPaise); couponCode = coupon.code; totalPaise -= discountPaise;
+    }
+    const orderNo = `SHIV-${new Date().getFullYear()}-${Date.now().toString().slice(-8)}-${randomBytes(2).toString().toUpperCase()}`;
     const initialStatus = body.paymentMethod === 'upi' ? 'payment_pending' : 'confirmed';
-    const order = await Order.create({ orderNo, retailer: req.user.sub, items: snapshots, totalPaise, paymentMethod: body.paymentMethod, status: initialStatus, statusHistory: [{ status: initialStatus, note: initialStatus === 'confirmed' ? 'Order placed and auto-confirmed' : 'Payment started', changedBy: req.user.sub }] });
+    const order = await Order.create({ orderNo, retailer: req.user.sub, items: snapshots, totalPaise, discountPaise, couponCode, paymentMethod: body.paymentMethod, status: initialStatus, statusHistory: [{ status: initialStatus, note: initialStatus === 'confirmed' ? 'Order placed and auto-confirmed' : 'Payment started', changedBy: req.user.sub }] });
     if (body.paymentMethod === 'cod') await notifyAdminsOfNewOrder(order, req.account.name).then((result) => {
       if (!result.sent && result.reason) console.warn(`Order push not sent: ${result.reason}`);
     }).catch((error) => console.error('Order push failed:', error.message));

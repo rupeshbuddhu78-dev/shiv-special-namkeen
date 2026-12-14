@@ -19,6 +19,6 @@ export const config = {
   brevo: {
     apiKey: (process.env.BREVO_API_KEY || '').trim(),
     senderEmail: (process.env.BREVO_SENDER_EMAIL || '').trim(),
-    senderName: (process.env.BREVO_SENDER_NAME || 'Shiv Special Namkeen').trim(),
+    senderName: (process.env.BREVO_SENDER_NAME || 'Shiv Special').trim(),
   },
 };

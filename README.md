@@ -1,4 +1,4 @@
-# Shiv Special Namkeen
+# Shiv Special
 
 Flutter app for admins, retailers and delivery staff, backed by a Node.js/Express API and MongoDB. The app opens directly on the phone/password login screen (the previous blue splash delay has been removed). The blue-and-gold brand assets are reused across admin and retailer dashboards.
 
