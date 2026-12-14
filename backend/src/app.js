@@ -224,7 +224,7 @@ app.patch('/api/users/me', auth, async (req, res) => {
 
 const deliveryProjection = '-passwordHash -fcmTokens';
 app.get('/api/admin/delivery-accounts', auth, allow('admin'), async (_, res) => {
-  const accounts = await User.find({ role: 'delivery' }).select(deliveryProjection).sort({ createdAt: -1 }).lean();
+  const accounts = await User.find({ role: 'delivery', accountStatus: { $ne: 'deleted' } }).select(deliveryProjection).sort({ createdAt: -1 }).lean();
   res.json(accounts);
 });
 app.get('/api/admin/delivery-accounts/stats', auth, allow('admin'), async (_, res) => {
@@ -538,8 +538,8 @@ app.get('/api/orders', auth, approvedDelivery, async (req, res) => {
     ? { retailer: req.user.sub }
     : req.user.role === 'delivery' ? { deliveryAgent: req.user.sub, status: { $in: ['confirmed', 'packed', 'assigned', 'dispatched', 'delivered'] } } : { status: { $ne: 'payment_pending' } };
   const orders = await Order.find(query)
-    .populate('retailer', 'name phone email address')
-    .populate('deliveryAgent', 'name phone')
+    .populate('retailer', 'name phone email address area')
+    .populate('deliveryAgent', 'name phone area address')
     .populate('items.product', 'name imageUrl imageUrls')
     .sort({ createdAt: -1 })
     .lean();

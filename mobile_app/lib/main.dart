@@ -2925,7 +2925,7 @@ class _OrdersPageState extends State<OrdersPage> {
                   style: const TextStyle(fontWeight: FontWeight.w700)),
               const SizedBox(height: 7),
               Wrap(spacing: 6, runSpacing: 4, children: [
-                Chip(label: Text(status == 'payment_pending' ? 'PAYMENT VERIFYING' : status.replaceAll('_', ' ').toUpperCase()),
+                Chip(label: Text(status == 'payment_pending' ? 'PAYMENT VERIFYING' : _orderDisplayStatus(status)),
                     backgroundColor: _orderStatusColor(status),
                     labelStyle: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w800),
                     visualDensity: VisualDensity.compact),
@@ -2998,6 +2998,17 @@ class _OrdersPageState extends State<OrdersPage> {
                       ]))),
         ]),
     ]);
+  }
+}
+
+String _orderDisplayStatus(String raw) {
+  switch (raw) {
+    case 'assigned':
+      return 'DISPATCHED';
+    case 'dispatched':
+      return 'OUT FOR DELIVERY';
+    default:
+      return raw.replaceAll('_', ' ').toUpperCase();
   }
 }
 
@@ -3111,7 +3122,7 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
             const SizedBox(height: 6),
             Text(_dateTimeLabel(order['createdAt']), style: const TextStyle(color: Colors.black54)),
             const SizedBox(height: 10),
-            Chip(label: Text(status.replaceAll('_', ' ').toUpperCase(), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800)), backgroundColor: _orderStatusColor(status)),
+            Chip(label: Text(_orderDisplayStatus(status), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800)), backgroundColor: _orderStatusColor(status)),
           ]))
         ])),
         const SizedBox(height: 12),
@@ -3121,6 +3132,13 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
           Text('${retailer['name'] ?? 'Retailer'} • ${retailer['phone'] ?? 'Phone not available'}', style: const TextStyle(fontWeight: FontWeight.w700)),
           if ('${retailer['address'] ?? ''}'.trim().isNotEmpty) ...[const SizedBox(height: 5), Text('${retailer['address']}')],
           if ('${retailer['area'] ?? ''}'.trim().isNotEmpty) Text('Area: ${retailer['area']}', style: const TextStyle(color: Colors.black54)),
+          if (order['deliveryAgent'] is Map) ...[
+            const Divider(height: 20),
+            const Text('Assigned delivery partner', style: TextStyle(color: navy, fontWeight: FontWeight.w800)),
+            const SizedBox(height: 4),
+            Text('${order['deliveryAgent']['name'] ?? 'Delivery partner'} • ${order['deliveryAgent']['phone'] ?? ''}', style: const TextStyle(fontWeight: FontWeight.w700)),
+            if ('${order['deliveryAgent']['area'] ?? ''}'.trim().isNotEmpty) Text('Area: ${order['deliveryAgent']['area']}', style: const TextStyle(color: Colors.black54)),
+          ],
           const SizedBox(height: 8),
           Text(order['paymentMethod'] == 'upi' ? 'Online payment' : 'Cash on delivery', style: const TextStyle(color: Colors.black54))
         ]))),
@@ -3159,17 +3177,51 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
 
   Widget _timeline() {
     final history = order['statusHistory'] is List ? order['statusHistory'] as List : const [];
-    final events = history.isNotEmpty ? history : [{'status': status, 'note': 'Current order status', 'at': order['updatedAt'] ?? order['createdAt']}];
+    Map? eventFor(String raw) {
+      for (final event in history.reversed) {
+        final value = '${event['status']}';
+        if (raw == 'confirmed' && value == 'confirmed') return event;
+        if (raw == 'dispatched' && value == 'assigned') return event;
+        if (raw == 'out_for_delivery' && value == 'dispatched') return event;
+        if (raw == 'delivered' && value == 'delivered') return event;
+      }
+      return null;
+    }
+    final actual = status;
+    final steps = <Map<String, dynamic>>[
+      {'key': 'confirmed', 'label': 'Confirmed', 'icon': Icons.check_circle_outline},
+      {'key': 'dispatched', 'label': 'Dispatched', 'icon': Icons.inventory_2_outlined},
+      {'key': 'out_for_delivery', 'label': 'Out for delivery', 'icon': Icons.local_shipping_outlined},
+      {'key': 'delivered', 'label': 'Delivered', 'icon': Icons.done_all_rounded},
+    ];
+    final progress = actual == 'delivered' ? 3 : actual == 'dispatched' ? 2 : actual == 'assigned' ? 1 : (actual == 'packed' || actual == 'confirmed') ? 0 : -1;
     return Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       const Text('Order tracking', style: TextStyle(color: navy, fontSize: 17, fontWeight: FontWeight.w900)),
-      const SizedBox(height: 10),
-      for (final event in events)
-        Padding(padding: const EdgeInsets.only(bottom: 10), child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Icon(Icons.check_circle, color: _orderStatusColor('${event['status']}'), size: 20), const SizedBox(width: 9),
-          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('${event['status'] ?? ''}'.replaceAll('_', ' ').toUpperCase(), style: const TextStyle(color: navy, fontWeight: FontWeight.w800)), Text(_dateTimeLabel(event['at']), style: const TextStyle(fontSize: 12, color: Colors.black54)), if ('${event['note'] ?? ''}'.isNotEmpty) Text('${event['note']}')]))
-        ]))
+      const SizedBox(height: 14),
+      for (var i = 0; i < steps.length; i++) ...[
+        Builder(builder: (_) {
+          final step = steps[i];
+          final done = progress >= i;
+          final active = progress == i;
+          final event = eventFor('${step['key']}');
+          final at = event?['at'] ?? (active ? order['updatedAt'] : null);
+          return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Column(children: [
+              Icon(done ? Icons.check_circle : step['icon'] as IconData, color: done ? Colors.green.shade600 : Colors.black26, size: 24),
+              if (i < steps.length - 1) Container(width: 3, height: 34, color: progress > i ? Colors.green.shade400 : Colors.black12)
+            ]),
+            const SizedBox(width: 10),
+            Expanded(child: Padding(padding: const EdgeInsets.only(top: 2), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('${step['label']}', style: TextStyle(color: done ? navy : Colors.black38, fontWeight: FontWeight.w900, fontSize: 15)),
+              if (at != null) Text(_dateTimeLabel(at), style: const TextStyle(fontSize: 12, color: Colors.black54)),
+              if (event?['note'] != null && '${event?['note']}'.trim().isNotEmpty) Text('${event?['note']}', style: const TextStyle(fontSize: 12))
+            ])))
+          ]);
+        })
+      ]
     ])));
   }
+
 }
 
 class NotificationsPage extends StatefulWidget {
