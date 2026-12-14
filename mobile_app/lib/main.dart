@@ -16,9 +16,8 @@ import 'package:flutter_cashfree_pg_sdk/api/cfpaymentgateway/cfpaymentgatewayser
 import 'package:flutter_cashfree_pg_sdk/api/cfsession/cfsession.dart';
 import 'package:flutter_cashfree_pg_sdk/api/cferrorresponse/cferrorresponse.dart';
 import 'package:flutter_cashfree_pg_sdk/utils/cfenums.dart';
-import 'package:flutter_cashfree_pg_sdk/api/cfpaymentcomponents/cfpaymentcomponent.dart';
 import 'package:flutter_cashfree_pg_sdk/api/cftheme/cftheme.dart';
-import 'package:flutter_cashfree_pg_sdk/api/cfpayment/cfdropcheckoutpayment.dart';
+import 'package:flutter_cashfree_pg_sdk/api/cfpayment/cfwebcheckoutpayment.dart';
 import 'package:pdf/pdf.dart' as pdf;
 import 'package:pdf/widgets.dart' as pw;
 import 'package:path_provider/path_provider.dart';
@@ -325,7 +324,7 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   await Firebase.initializeApp();
 }
 
-class AdminPushNotifications {
+class AppPushNotifications {
   static bool _initialized = false;
   static String? _deviceToken;
 
@@ -361,7 +360,7 @@ class AdminPushNotifications {
         await Api.registerPushToken(deviceToken);
       }
     } catch (error) {
-      debugPrint('Admin push setup failed: $error');
+      debugPrint('Push notification setup failed: $error');
     }
   }
 
@@ -1144,13 +1143,13 @@ class _DashboardPageState extends State<DashboardPage> {
   @override
   void initState() {
     super.initState();
-    if (admin || delivery) unawaited(AdminPushNotifications.initialize());
+    unawaited(AppPushNotifications.initialize());
   }
 
   Future<void> logout() async {
     setState(() => busy = true);
     try {
-      if (admin || delivery) await AdminPushNotifications.unregister();
+      await AppPushNotifications.unregister();
       await Api.logout();
     } catch (_) {/* local logout still works when server is unavailable */}
     final prefs = await SharedPreferences.getInstance();
@@ -3849,16 +3848,12 @@ class _CartPageState extends State<CartPage> {
               context, 'Payment is being verified. Please do not pay again.');
       }());
     });
-    final components = <CFPaymentModes>[CFPaymentModes.UPI];
-    final component =
-        CFPaymentComponentBuilder().setComponents(components).build();
     final theme = CFThemeBuilder()
         .setNavigationBarBackgroundColorColor('#0B45C3')
         .setNavigationBarTextColor('#FFFFFF')
         .build();
-    final payment = CFDropCheckoutPaymentBuilder()
+    final payment = CFWebCheckoutPaymentBuilder()
         .setSession(session)
-        .setPaymentComponent(component)
         .setTheme(theme)
         .build();
     _cashfree.doPayment(payment);

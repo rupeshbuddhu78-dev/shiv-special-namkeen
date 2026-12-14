@@ -9,7 +9,8 @@ import { z } from 'zod';
 import { User, Product, Order, OtpChallenge, Coupon } from './models.js';
 import { auth, allow, hash, compare, token } from './auth.js';
 import { config } from './config.js';
-import { notifyAdminsOfNewOrder, notifyDeliveryAgent, registerDevice, registerAdminDevice, unregisterDevice, unregisterAdminDevice } from './notifications.js';
+import { notifyAdminsOfNewOrder, notifyAdminsOfOrderUpdate, notifyDeliveryAgent, notifyRetailerOfOrderUpdate, registerDevice, unregisterDevice } from './notifications.js';
+import { createOrderNumber } from './order-number.js';
 
 export const app = express();
 export const SAMASTIPUR_SERVICE_AREAS = Object.freeze([
@@ -194,7 +195,7 @@ app.post('/api/auth/logout', auth, async (req, res) => {
   await User.updateOne({ _id: req.user.sub }, { $inc: { sessionVersion: 1 } });
   res.json({ ok: true });
 });
-app.put('/api/notifications/token', auth, allow('admin', 'delivery'), async (req, res) => {
+app.put('/api/notifications/token', auth, allow('admin', 'retailer', 'delivery'), async (req, res) => {
   try {
     const deviceToken = z.string().trim().min(20).max(8192).parse(req.body?.token);
     await registerDevice(req.user.sub, deviceToken);
@@ -203,7 +204,7 @@ app.put('/api/notifications/token', auth, allow('admin', 'delivery'), async (req
     res.status(400).json({ error: error.message });
   }
 });
-app.delete('/api/notifications/token', auth, allow('admin', 'delivery'), async (req, res) => {
+app.delete('/api/notifications/token', auth, allow('admin', 'retailer', 'delivery'), async (req, res) => {
   try {
     const deviceToken = z.string().trim().min(20).max(8192).parse(req.body?.token);
     await unregisterDevice(req.user.sub, deviceToken);
@@ -593,7 +594,7 @@ app.post('/api/orders', auth, allow('retailer'), async (req, res) => {
       if (totalPaise < coupon.minOrderPaise) throw Object.assign(new Error(`Minimum order for this coupon is ₹${coupon.minOrderPaise / 100}`), { statusCode: 400 });
       discountPaise = Math.min(coupon.discountPaise, totalPaise); couponCode = coupon.code; totalPaise -= discountPaise;
     }
-    const orderNo = `SHIV-${new Date().getFullYear()}-${Date.now().toString().slice(-8)}-${randomBytes(2).toString().toUpperCase()}`;
+    const orderNo = createOrderNumber();
     const initialStatus = body.paymentMethod === 'upi' ? 'payment_pending' : 'confirmed';
     const order = await Order.create({ orderNo, retailer: req.user.sub, items: snapshots, totalPaise, discountPaise, couponCode, paymentMethod: body.paymentMethod, status: initialStatus, statusHistory: [{ status: initialStatus, note: initialStatus === 'confirmed' ? 'Order placed and auto-confirmed' : 'Payment started', changedBy: req.user.sub }] });
     if (body.paymentMethod === 'cod') await notifyAdminsOfNewOrder(order, req.account.name).then((result) => {
@@ -621,7 +622,14 @@ app.patch('/api/orders/:id/dispatch', auth, allow('admin'), async (req, res) => 
     order.status = 'assigned';
     order.statusHistory.push({ status: 'assigned', note: note || `Assigned to ${agent.name} (${agent.area || 'area not set'})`, changedBy: req.user.sub, at: new Date() });
     await order.save();
-    await notifyDeliveryAgent(agent._id, order, order.retailer?.name, order.retailer?.address).catch((error) => console.error('Delivery assignment notification failed:', error.message));
+    await Promise.all([
+      notifyDeliveryAgent(agent._id, order, order.retailer?.name, order.retailer?.address)
+        .then((result) => { if (!result.sent && result.reason) console.warn(`Delivery assignment push not sent: ${result.reason}`); })
+        .catch((error) => console.error('Delivery assignment notification failed:', error.message)),
+      notifyRetailerOfOrderUpdate(order, 'assigned')
+        .then((result) => { if (!result.sent && result.reason) console.warn(`Retailer assignment push not sent: ${result.reason}`); })
+        .catch((error) => console.error('Retailer assignment notification failed:', error.message)),
+    ]);
     res.json(order);
   } catch (error) {
     res.status(400).json({ error: error.message });
@@ -741,7 +749,7 @@ app.patch('/api/orders/:id/status', auth, allow('admin', 'delivery'), approvedDe
     if (status === 'cancelled') query.status = { $ne: 'cancelled' };
     if (req.user.role === 'admin' && ['assigned', 'dispatched'].includes(status)) return res.status(400).json({ error: 'Choose a delivery partner using Dispatch order.' });
     const update = { $set: { status, ...(req.user.role === 'delivery' ? { deliveryAgent: req.user.sub } : {}) }, $push: { statusHistory: { status, note, changedBy: req.user.sub, at: new Date() } } };
-    const order = await Order.findOneAndUpdate(query, update, { new: true, runValidators: true });
+    const order = await Order.findOneAndUpdate(query, update, { new: true, runValidators: true }).populate('retailer', 'name address area');
     if (!order) return res.status(404).json({ error: 'Order not found, already cancelled, or not assigned to this delivery user' });
     if (status === 'delivered' && order.deliveryAgent) await User.updateOne({ _id: order.deliveryAgent }, { $inc: { 'deliveryStats.ordersDelivered': 1 } });
     if (status === 'cancelled') {
@@ -750,6 +758,15 @@ app.patch('/api/orders/:id/status', auth, allow('admin', 'delivery'), approvedDe
         { $inc: { stockUnits: item.conversionUnits * item.quantity } },
       )));
     }
+    const pushes = [notifyRetailerOfOrderUpdate(order, status)
+      .then((result) => { if (!result.sent && result.reason) console.warn(`Retailer order-status push not sent: ${result.reason}`); })
+      .catch((error) => console.error('Retailer order-status notification failed:', error.message))];
+    if (req.user.role === 'delivery') {
+      pushes.push(notifyAdminsOfOrderUpdate(order, status)
+        .then((result) => { if (!result.sent && result.reason) console.warn(`Admin delivery-update push not sent: ${result.reason}`); })
+        .catch((error) => console.error('Admin delivery-update notification failed:', error.message)));
+    }
+    await Promise.all(pushes);
     res.json(order);
   } catch (error) {
     res.status(400).json({ error: error.message });

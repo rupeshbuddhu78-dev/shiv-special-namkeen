@@ -26,26 +26,31 @@ function messagingClient() {
   }
 }
 
-export async function registerAdminDevice(userId, token) {
-  await User.updateOne({ _id: userId, role: 'admin' }, { $addToSet: { fcmTokens: token } });
-}
-
-export async function unregisterAdminDevice(userId, token) {
-  await User.updateOne({ _id: userId, role: 'admin' }, { $pull: { fcmTokens: token } });
-}
-
 export async function registerDevice(userId, token) {
-  await User.updateOne({ _id: userId, role: { $in: ['admin', 'delivery'] } }, { $addToSet: { fcmTokens: token } });
+  await User.updateOne({ _id: userId, role: { $in: ['admin', 'retailer', 'delivery'] } }, { $addToSet: { fcmTokens: token } });
 }
 
 export async function unregisterDevice(userId, token) {
-  await User.updateOne({ _id: userId, role: { $in: ['admin', 'delivery'] } }, { $pull: { fcmTokens: token } });
+  await User.updateOne({ _id: userId, role: { $in: ['admin', 'retailer', 'delivery'] } }, { $pull: { fcmTokens: token } });
 }
 
-export async function notifyAdminsOfNewOrder(order, retailerName) {
-  const admins = await User.find({ role: 'admin', 'fcmTokens.0': { $exists: true } }).select('_id fcmTokens').lean();
-  const devices = admins.flatMap((admin) => admin.fcmTokens.map((token) => ({ userId: admin._id, token })));
-  if (!devices.length) return { sent: 0, reason: 'no-admin-devices-registered' };
+const statusLabels = Object.freeze({
+  payment_pending: 'Payment is being verified',
+  confirmed: 'Order confirmed',
+  packed: 'Order packed',
+  assigned: 'Delivery partner assigned',
+  dispatched: 'Out for delivery',
+  delivered: 'Order delivered',
+  cancelled: 'Order cancelled',
+});
+
+export function orderStatusLabel(status) {
+  return statusLabels[status] || String(status || 'updated').replaceAll('_', ' ');
+}
+
+async function sendToUsers(users, notification, data) {
+  const devices = users.flatMap((user) => (user.fcmTokens || []).map((token) => ({ userId: user._id, token })));
+  if (!devices.length) return { sent: 0, reason: 'no-device-registered' };
 
   const messaging = messagingClient();
   if (!messaging) return { sent: 0, reason: 'firebase-admin-credentials-not-configured' };
@@ -57,11 +62,8 @@ export async function notifyAdminsOfNewOrder(order, retailerName) {
     try {
       result = await messaging.sendEachForMulticast({
         tokens: batch.map(({ token }) => token),
-        notification: {
-          title: 'New order placed',
-          body: `${retailerName || 'A retailer'} placed order ${order.orderNo}`,
-        },
-        data: { type: 'new_order', orderId: order._id.toString(), orderNo: order.orderNo },
+        notification,
+        data: Object.fromEntries(Object.entries(data).map(([key, value]) => [key, String(value ?? '')])),
         android: { priority: 'high', notification: { sound: 'default' } },
       });
     } catch (error) {
@@ -85,25 +87,43 @@ export async function notifyAdminsOfNewOrder(order, retailerName) {
   return { sent };
 }
 
+async function notifyRole(role, notification, data) {
+  const users = await User.find({ role, 'fcmTokens.0': { $exists: true } }).select('_id fcmTokens').lean();
+  return sendToUsers(users, notification, data);
+}
+
+export async function notifyAdminsOfNewOrder(order, retailerName) {
+  return notifyRole('admin', {
+    title: 'New order placed',
+    body: `${retailerName || 'A retailer'} placed order ${order.orderNo}`,
+  }, { type: 'new_order', orderId: order._id, orderNo: order.orderNo });
+}
 
 export async function notifyDeliveryAgent(agentId, order, retailerName, address) {
   const agent = await User.findOne({ _id: agentId, role: 'delivery', 'fcmTokens.0': { $exists: true } }).select('_id fcmTokens').lean();
-  if (!agent?.fcmTokens?.length) return { sent: 0, reason: 'no-delivery-device-registered' };
-  const messaging = messagingClient();
-  if (!messaging) return { sent: 0, reason: 'firebase-admin-credentials-not-configured' };
-  try {
-    const result = await messaging.sendEachForMulticast({
-      tokens: agent.fcmTokens,
-      notification: {
-        title: 'New delivery assigned',
-        body: `${retailerName || 'Retailer'} order ${order.orderNo} • ${address || 'Open order for address'}`,
-      },
-      data: { type: 'delivery_assigned', orderId: order._id.toString(), orderNo: order.orderNo },
-      android: { priority: 'high', notification: { sound: 'default' } },
-    });
-    return { sent: result.successCount };
-  } catch (error) {
-    console.error('Delivery notification send failed:', error.message);
-    return { sent: 0, reason: 'firebase-send-failed' };
-  }
+  if (!agent) return { sent: 0, reason: 'no-delivery-device-registered' };
+  return sendToUsers([agent], {
+    title: 'New delivery assigned',
+    body: `${retailerName || 'Retailer'} order ${order.orderNo} • ${address || 'Open order for address'}`,
+  }, { type: 'delivery_assigned', orderId: order._id, orderNo: order.orderNo });
+}
+
+export async function notifyRetailerOfOrderUpdate(order, status) {
+  const retailerId = order.retailer?._id ?? order.retailer;
+  if (!retailerId) return { sent: 0, reason: 'retailer-not-found' };
+  const retailer = await User.findOne({ _id: retailerId, role: 'retailer', 'fcmTokens.0': { $exists: true } }).select('_id fcmTokens').lean();
+  if (!retailer) return { sent: 0, reason: 'no-retailer-device-registered' };
+  const label = orderStatusLabel(status);
+  return sendToUsers([retailer], {
+    title: label,
+    body: `Order ${order.orderNo} is now ${label.toLowerCase()}.`,
+  }, { type: 'order_status', orderId: order._id, orderNo: order.orderNo, status });
+}
+
+export async function notifyAdminsOfOrderUpdate(order, status) {
+  const label = orderStatusLabel(status);
+  return notifyRole('admin', {
+    title: 'Delivery update',
+    body: `Order ${order.orderNo} is now ${label.toLowerCase()}.`,
+  }, { type: 'order_status', orderId: order._id, orderNo: order.orderNo, status });
 }
