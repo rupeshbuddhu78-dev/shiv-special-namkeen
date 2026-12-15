@@ -19,6 +19,7 @@ test('JWT includes current session version for revocation checks', () => {
   const payload = jwt.verify(jwtToken, config.jwtSecret);
   assert.equal(payload.sub, 'user-123');
   assert.equal(payload.sessionVersion, 7);
+  assert.equal(payload.exp, undefined, 'persistent sessions must not expire by time');
 });
 
 test('production config rejects absent and weak JWT secrets without revealing secret values', () => {

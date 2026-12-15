@@ -853,6 +853,11 @@ class _PendingApprovalPageState extends State<PendingApprovalPage> {
   }
 
   Future<void> signOut(BuildContext context) async {
+    try {
+      await Api.logout();
+    } catch (_) {
+      // Local cleanup still completes if the server is unavailable.
+    }
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('auth_token');
     await prefs.remove('auth_user');

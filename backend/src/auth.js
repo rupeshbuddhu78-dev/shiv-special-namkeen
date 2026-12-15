@@ -1,4 +1,8 @@
 import jwt from 'jsonwebtoken'; import bcrypt from 'bcryptjs'; import {config} from './config.js'; import {User} from './models.js';
-export const hash=p=>bcrypt.hash(p,12); export const compare=(p,h)=>bcrypt.compare(p,h); export const token=u=>jwt.sign({sub:u._id.toString(),role:u.role,sessionVersion:u.sessionVersion||0},config.jwtSecret,{expiresIn:'2h'});
+export const hash=p=>bcrypt.hash(p,12); export const compare=(p,h)=>bcrypt.compare(p,h);
+// Sessions intentionally have no time-based JWT expiry. The persisted sessionVersion
+// is the revocation control: logout, password reset, suspension and deletion all
+// invalidate the token server-side while the Flutter app keeps it locally.
+export const token=u=>jwt.sign({sub:u._id.toString(),role:u.role,sessionVersion:u.sessionVersion||0},config.jwtSecret);
 export async function auth(req,res,next){try{const h=req.headers.authorization||'';const payload=jwt.verify(h.replace(/^Bearer\s+/i,'').trim(),config.jwtSecret);const u=await User.findById(payload.sub);if(!u||u.sessionVersion!==(payload.sessionVersion||0)||u.role!==payload.role)return res.status(401).json({error:'Authentication required'});if((u.accountStatus||'active')!=='active')return res.status(403).json({error:'This account is suspended or deleted',code:'ACCOUNT_INACTIVE'});if(['retailer','delivery'].includes(u.role)&&(u.approvalStatus||'approved')!=='approved'&&!['/api/users/me','/api/auth/logout'].includes(req.path))return res.status(403).json({error:'Your account is awaiting admin approval',approvalStatus:u.approvalStatus||'pending',code:'ACCOUNT_PENDING'});req.user={sub:u._id.toString(),role:u.role};req.account=u;next()}catch{res.status(401).json({error:'Authentication required'})}}
 export const allow=(...roles)=>(req,res,next)=>roles.includes(req.user.role)?next():res.status(403).json({error:'Forbidden for this role'});

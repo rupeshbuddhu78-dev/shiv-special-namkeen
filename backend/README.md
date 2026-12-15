@@ -5,7 +5,7 @@ Copy `.env.example` to `.env`, set `MONGODB_URI` and a strong `JWT_SECRET`, then
 
 ## API contract
 - `POST /api/auth/login` accepts `{phone,password}` and returns `{token,user:{id,name,phone,email,address,avatarUrl,role}}`.
-- `POST /api/auth/logout` revokes the caller's current token by incrementing the persisted session version.
+- `POST /api/auth/logout` revokes the caller's current token by incrementing the persisted session version. Login tokens do not expire by time; they remain valid until the user logs out, resets their password, or an administrator suspends/deletes the account.
 - `PUT/DELETE /api/notifications/token` register or remove an FCM device registration token for the authenticated admin only. A successful retailer order triggers a push to registered admin devices when Firebase Admin credentials are configured.
 - `GET/PATCH /api/users/me` reads or updates the caller's name, email, address, and avatar URL.
 - `POST /api/uploads/image` requires an authenticated caller and multipart field `image`. JPEG, PNG, and WebP images up to 5 MB are accepted; the optional `folder` field may be `products` or `profiles`. Images are stored only in Cloudinary under `shiv-special-namkeen/products` or `shiv-special-namkeen/profiles`; if Cloudinary is unavailable the endpoint returns an error and does not save a database fallback. Response is `{url}`.
@@ -14,7 +14,7 @@ Copy `.env.example` to `.env`, set `MONGODB_URI` and a strong `JWT_SECRET`, then
 - The retailer directory is available at both `GET /api/admin/retailers` and `GET /api/admin/retailers/list`; it returns active retailer count, lifecycle counts, and per-account order/spend/unit summaries. `GET /api/admin/retailers/:id/orders` returns the profile, aggregate purchase summary and detailed order history. `PATCH /api/admin/retailers/:id` edits allowlisted profile fields (name, phone, email, address, avatar URL and service area), and the same `/:id/status` endpoint suspends/reactivates an account.
 - `DELETE /api/admin/delivery-accounts/:id` and `DELETE /api/admin/retailers/:id` soft-delete account access, revoke existing sessions and preserve historical orders; delivery orders that are not complete are unassigned for reassignment. Suspended or deleted accounts cannot log in or use existing tokens. Deleted accounts remain visible to admins for audit/history.
 
-All protected APIs use `Authorization: Bearer <token>`. Newly-issued tokens are invalidated by logout. Set an assignment via an order's `deliveryAgent` field when assigning delivery work.
+All protected APIs use `Authorization: Bearer <token>`. Newly-issued persistent tokens are invalidated by logout and other server-side session revocation events. Set an assignment via an order's `deliveryAgent` field when assigning delivery work.
 
 ## Account approval, service areas, returns
 - New public retailer and delivery registrations are created with `approvalStatus: pending`; the app keeps the account on its waiting screen until an admin approves it. Admin review uses `GET /api/admin/accounts/pending` and `PATCH /api/admin/accounts/:id/approve|reject`.
