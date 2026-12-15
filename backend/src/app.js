@@ -12,6 +12,7 @@ import { auth, allow, hash, compare, token } from './auth.js';
 import { config } from './config.js';
 import { notifyAdminsOfNewOrder, notifyAdminsOfOrderUpdate, notifyDeliveryAgent, notifyRetailerOfOrderUpdate, registerDevice, unregisterDevice } from './notifications.js';
 import { createOrderNumber } from './order-number.js';
+import { createOtpSendHandler } from './otp-send-handler.js';
 
 export const app = express();
 export const SAMASTIPUR_SERVICE_AREAS = Object.freeze([
@@ -163,7 +164,7 @@ async function sendOtp(req, res, purpose = 'registration') {
     await OtpChallenge.create({ requestId, destination, purpose, codeHash: hashOtp(requestId, otp), expiresAt: new Date(Date.now() + OTP_TTL_MS) });
     return res.json({ ok: true, requestId, expiresInSeconds: OTP_TTL_MS / 1000, channel: 'sms' });
   } catch (error) {
-    console.error('2Factor SMS OTP send failed:', error.message);
+    console.error('OTP send flow failed:', error.message);
     return res.status(error.status && error.status < 500 ? 502 : 503).json({ error: 'Unable to send SMS OTP right now' });
   }
 }
@@ -199,7 +200,7 @@ async function verifyOtp(req, res) {
   }
 }
 
-app.post('/api/auth/password/forgot', otpSendLimiter, (req, res) => sendOtp(req, res, 'password-reset'));
+app.post('/api/auth/password/forgot', otpSendLimiter, createOtpSendHandler(sendOtp, 'password-reset'));
 app.post('/api/auth/password/reset', otpVerifyLimiter, async (req, res) => {
   try {
     const newPassword = z.string().min(6).max(200).parse(req.body?.newPassword);
@@ -216,7 +217,7 @@ app.post('/api/auth/password/reset', otpVerifyLimiter, async (req, res) => {
     return res.status(400).json({ error: code, ...(remaining ? { attemptsRemaining: Number(remaining) } : {}) });
   }
 });
-app.post('/api/auth/otp/send', otpSendLimiter, sendOtp);
+app.post('/api/auth/otp/send', otpSendLimiter, createOtpSendHandler(sendOtp));
 app.post('/api/auth/otp/verify', otpVerifyLimiter, verifyOtp);
 
 const approvedDelivery = (req, res, next) => {
