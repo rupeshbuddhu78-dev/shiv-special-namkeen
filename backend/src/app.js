@@ -5,8 +5,9 @@ import rateLimit from 'express-rate-limit';
 import multer from 'multer';
 import { v2 as cloudinary } from 'cloudinary';
 import { createHash, randomBytes, randomInt } from 'node:crypto';
+import DEFAULT_LOCATIONS from '../data/default-locations.json' with { type: 'json' };
 import { z } from 'zod';
-import { User, Product, Order, OtpChallenge, Coupon } from './models.js';
+import { User, Product, Order, OtpChallenge, Coupon, AppSetting } from './models.js';
 import { auth, allow, hash, compare, token } from './auth.js';
 import { config } from './config.js';
 import { notifyAdminsOfNewOrder, notifyAdminsOfOrderUpdate, notifyDeliveryAgent, notifyRetailerOfOrderUpdate, registerDevice, unregisterDevice } from './notifications.js';
@@ -18,7 +19,7 @@ export const SAMASTIPUR_SERVICE_AREAS = Object.freeze([
   'Dalsinghsarai', 'Ujiarpur', 'Bibhutipur', 'Rosera', 'Singhia', 'Shivajinagar', 'Hasanpur', 'Bithan', 'Sarairanjan', 'Musri Gharari',
 ]);
 export const SERVICE_AREAS = SAMASTIPUR_SERVICE_AREAS;
-const serviceAreaSchema = z.string().trim().refine((value) => SAMASTIPUR_SERVICE_AREAS.includes(value), 'Address is outside the Samastipur service area');
+const serviceAreaSchema = z.string().trim().min(1).max(100);
 app.set('trust proxy', 1);
 app.use(helmet());
 app.use(cors({ origin: config.corsOrigin === '*' ? true : config.corsOrigin }));
@@ -54,6 +55,7 @@ const profile = (user) => ({
   avatarUrl: user.avatarUrl || '',
   role: user.role,
   area: user.area || '',
+  state: user.state || '', district: user.district || '', block: user.block || '',
   latitude: user.latitude ?? null,
   longitude: user.longitude ?? null,
   locationUpdatedAt: user.locationUpdatedAt || null,
@@ -70,7 +72,7 @@ export const phoneSchema = z.string().transform(normalizePhone)
 const locationSchema = z.object({ latitude: z.number().finite().min(-90).max(90), longitude: z.number().finite().min(-180).max(180) });
 const registrationSchema = z.object({
   name: z.string().trim().min(2), phone: phoneSchema, phoneVerificationToken: z.string().min(32), address: z.string().max(1000).optional(),
-  password: z.string().min(6), avatarUrl: cloudinaryUrl.or(z.literal('')).optional(), area: serviceAreaSchema,
+  password: z.string().min(6), avatarUrl: cloudinaryUrl.or(z.literal('')).optional(), area: serviceAreaSchema, state: z.string().trim().min(2).max(80), district: z.string().trim().min(2).max(100), block: z.string().trim().min(2).max(100),
   latitude: z.number().finite().min(-90).max(90).optional(), longitude: z.number().finite().min(-180).max(180).optional(),
   location: locationSchema.optional(), role: z.enum(['retailer', 'delivery']).default('retailer'),
 }).superRefine((value, ctx) => { if ((value.latitude === undefined) !== (value.longitude === undefined) && !value.location) ctx.addIssue({ code: 'custom', message: 'latitude and longitude must be provided together', path: ['location'] }); });
@@ -81,7 +83,7 @@ export const profileUpdateSchema = z.object({
   avatarUrl: cloudinaryUrl.or(z.literal('')).optional(),
 }).strict();
 export const adminAccountUpdateSchema = profileUpdateSchema.extend({
-  area: serviceAreaSchema.optional(),
+  area: z.string().trim().refine((value) => SAMASTIPUR_SERVICE_AREAS.includes(value), 'Address is outside the Samastipur service area').optional(),
 }).refine((body) => Object.keys(body).length > 0, 'At least one account field must be updated');
 export const adminRetailerUpdateSchema = adminAccountUpdateSchema;
 export const accountStatusSchema = z.enum(['active', 'suspended']);
@@ -89,9 +91,15 @@ export const accountStatusSchema = z.enum(['active', 'suspended']);
 app.post('/api/auth/register', async (req, res) => {
   try {
     const body = registrationSchema.parse(req.body);
+    const settings = await AppSetting.findOne({ key: 'locations' }).lean();
+    const locations = settings ? settings.locations : DEFAULT_LOCATIONS;
+    const state = locations.find((item) => item.state === body.state && item.enabled);
+    const district = state?.districts?.find((item) => item.name === body.district && item.enabled);
+    const block = district?.blocks?.find((item) => item.name === body.block && item.enabled);
+    if (!block) return res.status(400).json({ error: 'Selected state, district or block is unavailable' });
     const verificationHash = createHash('sha256').update(body.phoneVerificationToken).digest('hex');
     const verifiedPhone = await OtpChallenge.findOneAndUpdate(
-      { destination: body.phone, consumedAt: { $ne: null }, registrationTokenHash: verificationHash, registrationTokenExpiresAt: { $gt: new Date() } },
+      { destination: body.phone, purpose: 'registration', consumedAt: { $ne: null }, registrationTokenHash: verificationHash, registrationTokenExpiresAt: { $gt: new Date() } },
       { $unset: { registrationTokenHash: 1, registrationTokenExpiresAt: 1 } },
       { new: true },
     );
@@ -117,11 +125,10 @@ app.post('/api/auth/login', async (req, res) => {
   res.json({ token: token(user), user: profile(user), pending: accountPending, message: accountPending ? 'Your account is awaiting admin approval.' : undefined });
 });
 
-const OTP_TTL_MS = 15 * 60 * 1000;
+const OTP_TTL_MS = 5 * 60 * 1000;
 const OTP_MAX_ATTEMPTS = 5;
 const hashOtp = (requestId, otp) => createHash('sha256').update(`${requestId}:${otp}:${config.jwtSecret}`).digest('hex');
 const twoFactorConfigured = () => Boolean(config.twoFactor.apiKey);
-
 const providerPhone = (phone) => phone.startsWith('+91') ? phone.slice(3) : phone.replace(/^91(?=\d{10}$)/, '');
 
 async function sendTwoFactorOtp(destination, otp) {
@@ -141,18 +148,19 @@ async function sendTwoFactorOtp(destination, otp) {
 }
 
 const otpSendLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 5, standardHeaders: 'draft-7', legacyHeaders: false, message: { error: 'Too many OTP requests. Try again in 15 minutes.' } });
+const otpVerifyLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: 'draft-7', legacyHeaders: false, message: { error: 'Too many OTP attempts. Try again in 15 minutes.' } });
 
 async function sendOtp(req, res, purpose = 'registration') {
   if (!twoFactorConfigured()) return res.status(503).json({ error: '2Factor SMS OTP service is not configured on the server' });
   let destination;
-  try { destination = phoneSchema.parse(req.body?.destination); } catch { return res.status(400).json({ error: 'A valid phone number is required' }); }
-  if (purpose === 'password-reset' && !await User.exists({ phone: destination })) return res.status(404).json({ error: 'No account was found for this phone number' });
+  try { destination = phoneSchema.parse(purpose === 'password-reset' ? req.body?.phone : req.body?.destination); } catch { return res.status(400).json({ error: 'A valid phone number is required' }); }
+  if (purpose === 'registration' && await User.exists({ phone: destination })) return res.status(409).json({ error: 'Phone number is already in use' });
+  if (purpose === 'password-reset' && !await User.exists({ phone: destination, accountStatus: { $ne: 'deleted' } })) return res.status(404).json({ error: 'No account was found for this phone number' });
   const requestId = randomBytes(18).toString('hex');
   const otp = String(randomInt(100000, 1000000));
   try {
     await sendTwoFactorOtp(destination, otp);
-    const expiresAt = new Date(Date.now() + OTP_TTL_MS);
-    await OtpChallenge.create({ requestId, destination, purpose, codeHash: hashOtp(requestId, otp), expiresAt });
+    await OtpChallenge.create({ requestId, destination, purpose, codeHash: hashOtp(requestId, otp), expiresAt: new Date(Date.now() + OTP_TTL_MS) });
     return res.json({ ok: true, requestId, expiresInSeconds: OTP_TTL_MS / 1000, channel: 'sms' });
   } catch (error) {
     console.error('2Factor SMS OTP send failed:', error.message);
@@ -161,29 +169,29 @@ async function sendOtp(req, res, purpose = 'registration') {
 }
 
 async function consumeOtp(req, purpose) {
-  const destination = phoneSchema.parse(String(req.body?.destination || ''));
+  const destination = phoneSchema.parse(String(req.body?.destination || req.body?.phone || ''));
   const requestId = String(req.body?.requestId || '').trim();
   const otp = String(req.body?.otp || '').trim();
-  if (!requestId || !otp) throw new Error('requestId, destination and otp are required');
+  if (!requestId || !/^\d{4,8}$/.test(otp)) throw new Error('requestId, destination and otp are required');
   const challenge = await OtpChallenge.findOne({ requestId, destination, purpose, consumedAt: null });
   if (!challenge || challenge.expiresAt.getTime() <= Date.now()) throw new Error('otp_expired_or_not_found');
   challenge.attempts += 1;
   if (challenge.attempts > OTP_MAX_ATTEMPTS) { challenge.consumedAt = new Date(); await challenge.save(); throw new Error('too_many_attempts'); }
   if (hashOtp(requestId, otp) !== challenge.codeHash) { await challenge.save(); throw new Error(`invalid_otp:${OTP_MAX_ATTEMPTS - challenge.attempts}`); }
   challenge.consumedAt = new Date();
-  const registrationToken = purpose === 'registration' ? randomBytes(32).toString('hex') : null;
-  if (registrationToken) {
-    challenge.registrationTokenHash = createHash('sha256').update(registrationToken).digest('hex');
+  const phoneVerificationToken = purpose === 'registration' ? randomBytes(32).toString('hex') : null;
+  if (phoneVerificationToken) {
+    challenge.registrationTokenHash = createHash('sha256').update(phoneVerificationToken).digest('hex');
     challenge.registrationTokenExpiresAt = new Date(Date.now() + 15 * 60 * 1000);
   }
   await challenge.save();
-  return { destination, registrationToken };
+  return { destination, phoneVerificationToken };
 }
 
 async function verifyOtp(req, res) {
   try {
     const result = await consumeOtp(req, 'registration');
-    return res.json({ ok: true, verified: true, destination: result.destination, channel: 'sms', registrationToken: result.registrationToken });
+    return res.json({ ok: true, verified: true, destination: result.destination, channel: 'sms', phoneVerificationToken: result.phoneVerificationToken });
   } catch (error) {
     const message = error.message || 'Unable to verify OTP';
     const [code, remaining] = message.split(':');
@@ -192,9 +200,9 @@ async function verifyOtp(req, res) {
 }
 
 app.post('/api/auth/password/forgot', otpSendLimiter, (req, res) => sendOtp(req, res, 'password-reset'));
-app.post('/api/auth/password/reset', async (req, res) => {
+app.post('/api/auth/password/reset', otpVerifyLimiter, async (req, res) => {
   try {
-    const newPassword = z.string().min(6).parse(req.body?.newPassword);
+    const newPassword = z.string().min(6).max(200).parse(req.body?.newPassword);
     const result = await consumeOtp(req, 'password-reset');
     const user = await User.findOne({ phone: result.destination, accountStatus: { $ne: 'deleted' } });
     if (!user) return res.status(404).json({ error: 'Account not found' });
@@ -208,12 +216,11 @@ app.post('/api/auth/password/reset', async (req, res) => {
     return res.status(400).json({ error: code, ...(remaining ? { attemptsRemaining: Number(remaining) } : {}) });
   }
 });
-
 app.post('/api/auth/otp/send', otpSendLimiter, sendOtp);
-app.post('/api/auth/otp/verify', verifyOtp);
+app.post('/api/auth/otp/verify', otpVerifyLimiter, verifyOtp);
 
 const approvedDelivery = (req, res, next) => {
-  if (req.user.role === 'delivery' && (req.account.approvalStatus || 'approved') !== 'approved') return res.status(403).json({ error: 'Your delivery account is awaiting admin approval', approvalStatus: req.account.approvalStatus || 'pending' });
+  if (['delivery','retailer'].includes(req.user.role) && (req.account.approvalStatus || 'approved') !== 'approved') return res.status(403).json({ error: 'Your account is awaiting admin approval', approvalStatus: req.account.approvalStatus || 'pending' });
   next();
 };
 
@@ -253,6 +260,20 @@ app.patch('/api/users/me', auth, async (req, res) => {
 });
 
 const deliveryProjection = '-passwordHash -fcmTokens';
+app.get('/api/admin/accounts/pending', auth, allow('admin'), async (_, res) => {
+  const accounts = await User.find({ role: { $in: ['retailer','delivery'] }, approvalStatus: 'pending', accountStatus: { $ne: 'deleted' } }).select(deliveryProjection).sort({ createdAt: -1 }).lean();
+  res.json(accounts);
+});
+for (const [action, approvalStatus] of [['approve','approved'],['reject','rejected']]) {
+  app.patch(`/api/admin/accounts/:id/${action}`, auth, allow('admin'), async (req,res) => {
+    if (!/^[a-f\d]{24}$/i.test(req.params.id)) return res.status(400).json({error:'Invalid account ID'});
+    const account = await User.findOneAndUpdate({_id:req.params.id, role:{$in:['retailer','delivery']}, accountStatus:{$ne:'deleted'}}, {$set:{approvalStatus}}, {new:true});
+    if (!account) return res.status(404).json({error:'Account not found'});
+    res.json(profile(account));
+  });
+}
+app.get('/api/locations', async (_,res)=>{ const s=await AppSetting.findOne({key:'locations'}).lean(); res.json({locations:s?s.locations:DEFAULT_LOCATIONS, source:s?'admin':'lgd', observedOn:'2026-12-08'}); });
+app.put('/api/admin/locations', auth, allow('admin'), async (req,res)=>{ try { const locations=z.array(z.object({state:z.string().trim().min(2),enabled:z.boolean(),districts:z.array(z.object({name:z.string().trim().min(2),enabled:z.boolean(),blocks:z.array(z.object({name:z.string().trim().min(1),enabled:z.boolean()}))}))})).parse(req.body?.locations); const setting=await AppSetting.findOneAndUpdate({key:'locations'},{$set:{locations}},{upsert:true,new:true}); res.json({locations:setting.locations}); } catch(e){res.status(400).json({error:e.message});} });
 app.get('/api/admin/delivery-accounts', auth, allow('admin'), async (_, res) => {
   const accounts = await User.find({ role: 'delivery', accountStatus: { $ne: 'deleted' } }).select(deliveryProjection).sort({ createdAt: -1 }).lean();
   res.json(accounts);
@@ -577,7 +598,7 @@ app.delete('/api/admin/coupons/:id', auth, allow('admin'), async (req, res) => {
 app.get('/api/orders', auth, approvedDelivery, async (req, res) => {
   const query = req.user.role === 'retailer'
     ? { retailer: req.user.sub }
-    : req.user.role === 'delivery' ? { deliveryAgent: req.user.sub, status: { $in: ['confirmed', 'packed', 'assigned', 'dispatched', 'delivered'] } } : { status: { $ne: 'payment_pending' } };
+    : req.user.role === 'delivery' ? { $or: [{ deliveryAgent: req.user.sub, status: { $in: ['confirmed', 'packed', 'assigned', 'dispatched', 'delivered'] } }, { 'returnRequest.pickupAgent': req.user.sub, 'returnRequest.status': { $in: ['accepted','picked_up'] } }] } : { status: { $ne: 'payment_pending' } };
   const orders = await Order.find(query)
     .populate('retailer', 'name phone address area')
     .populate('deliveryAgent', 'name phone area address')
@@ -787,6 +808,7 @@ app.patch('/api/orders/:id/status', auth, allow('admin', 'delivery'), approvedDe
     const update = { $set: { status, ...(req.user.role === 'delivery' ? { deliveryAgent: req.user.sub } : {}) }, $push: { statusHistory: { status, note, changedBy: req.user.sub, at: new Date() } } };
     const order = await Order.findOneAndUpdate(query, update, { new: true, runValidators: true }).populate('retailer', 'name address area');
     if (!order) return res.status(404).json({ error: 'Order not found, already cancelled, or not assigned to this delivery user' });
+    if (status === 'delivered') { order.deliveredAt = new Date(); await order.save(); }
     if (status === 'delivered' && order.deliveryAgent) await User.updateOne({ _id: order.deliveryAgent }, { $inc: { 'deliveryStats.ordersDelivered': 1 } });
     if (status === 'cancelled') {
       await Promise.all(order.items.map((item) => Product.updateOne(
@@ -810,6 +832,19 @@ app.patch('/api/orders/:id/status', auth, allow('admin', 'delivery'), approvedDe
 });
 
 
+
+const returnReq = z.object({reason:z.string().trim().min(3).max(500),refundMethod:z.enum(['cash','upi']),upiId:z.string().trim().max(100).optional()}).superRefine((v,c)=>{if(v.refundMethod==='upi'&&!v.upiId)c.addIssue({code:'custom',message:'UPI ID is required for online refund',path:['upiId']});});
+app.post('/api/orders/:id/return', auth, allow('retailer'), async(req,res)=>{ try { const b=returnReq.parse(req.body); const order=await Order.findOne({_id:req.params.id,retailer:req.user.sub,status:'delivered'}); if(!order)return res.status(404).json({error:'Delivered order not found'}); const delivered=order.deliveredAt||order.updatedAt; if(Date.now()-new Date(delivered).getTime()>7*24*60*60*1000)return res.status(410).json({error:'Return window has expired'}); if(order.returnRequest?.status&&order.returnRequest.status!=='none')return res.status(409).json({error:'Return request already exists'}); order.returnRequest={status:'requested',requestedAt:new Date(),reason:b.reason,refundMethod:b.refundMethod,upiId:b.refundMethod==='upi'?b.upiId:''}; await order.save(); res.status(201).json(order); }catch(e){res.status(400).json({error:e.message});} });
+app.patch('/api/orders/:id/return/review', auth, allow('admin'), async(req,res)=>{ const decision=z.enum(['accepted','rejected']).safeParse(req.body?.status); if(!decision.success)return res.status(400).json({error:'status must be accepted or rejected'}); const o=await Order.findOneAndUpdate({_id:req.params.id,'returnRequest.status':'requested'},{$set:{'returnRequest.status':decision.data,'returnRequest.adminNote':String(req.body?.note||'').slice(0,300)}},{new:true}); if(!o)return res.status(404).json({error:'Pending return request not found'}); res.json(o); });
+app.patch('/api/orders/:id/return/assign', auth, allow('admin'), async(req,res)=>{ const id=z.string().regex(/^[a-f\d]{24}$/i).safeParse(req.body?.deliveryAgentId); if(!id.success)return res.status(400).json({error:'Invalid delivery partner ID'}); const agent=await User.findOne({_id:id.data,role:'delivery',approvalStatus:'approved',accountStatus:'active'}); if(!agent)return res.status(409).json({error:'Selected delivery partner is not approved or active'}); const o=await Order.findOneAndUpdate({_id:req.params.id,'returnRequest.status':'accepted'},{$set:{'returnRequest.pickupAgent':agent._id}},{new:true}); if(!o)return res.status(409).json({error:'Return must be accepted before pickup assignment'}); res.json(o); });
+app.patch('/api/orders/:id/return/status', auth, allow('admin','delivery'), async(req,res)=>{ const action=z.enum(['picked_up','received','paid']).safeParse(req.body?.status); if(!action.success)return res.status(400).json({error:'Invalid return status'}); const query={_id:req.params.id}; if(req.user.role==='delivery'){query['returnRequest.pickupAgent']=req.user.sub;if(action.data!=='picked_up'&&action.data!=='received')return res.status(403).json({error:'Delivery can only update pickup and received status'});} const o=await Order.findOne(query); if(!o)return res.status(404).json({error:'Return order not found'}); const allowed={picked_up:['accepted'],received:['picked_up'],paid:['received','refund_pending']}[action.data]; if(!allowed.includes(o.returnRequest?.status))return res.status(409).json({error:'Return steps must be completed in sequence'}); if(action.data==='paid'&&o.returnRequest.refundMethod!=='cash')return res.status(409).json({error:'Online refunds are issued by the payment gateway after item receipt'}); o.returnRequest.status=action.data; if(action.data==='picked_up')o.returnRequest.pickupAt=new Date();if(action.data==='received')o.returnRequest.receivedAt=new Date();if(action.data==='paid')o.returnRequest.refundedAt=new Date();await o.save();
+ if(action.data==='received' && o.returnRequest.refundMethod==='upi' && o.paymentMethod==='upi'){
+   if(!cashfreeConfigured()) return res.status(503).json({error:'Cashfree sandbox refund credentials are not configured; refund remains pending', order:o});
+   const refundId=`RET${String(o._id).replace(/[^a-zA-Z0-9]/g,'').slice(-20)}`;
+   const response=await fetch(`${cashfreeBaseUrl}/orders/${encodeURIComponent(o.orderNo)}/refunds`,{method:'POST',headers:{'Content-Type':'application/json','x-api-version':'2023-08-01','x-client-id':config.cashfree.appId,'x-client-secret':config.cashfree.secretKey},body:JSON.stringify({refund_amount:Number((o.totalPaise/100).toFixed(2)),refund_id:refundId,refund_note:'Return received'})});
+   const data=await response.json();if(!response.ok)return res.status(502).json({error:data.message||'Cashfree refund request failed; item is received and refund must be reconciled',order:o});o.returnRequest.status='refund_pending';o.returnRequest.refundReference=data.cf_refund_id||refundId;await o.save();
+ }
+ res.json(o); });
 app.get('/api/admin/reports/routes', auth, allow('admin'), async (_, res) => {
   const rows = await Order.aggregate([{ $match: { status: { $ne: 'payment_pending' } } }, { $lookup: { from: 'users', localField: 'retailer', foreignField: '_id', as: 'retailer' } }, { $unwind: { path: '$retailer', preserveNullAndEmptyArrays: true } }, { $group: { _id: { area: { $ifNull: ['$retailer.area', 'Unknown'] }, status: '$status' }, orders: { $sum: 1 }, valuePaise: { $sum: '$totalPaise' } } }, { $sort: { '_id.area': 1, '_id.status': 1 } }]);
   res.json({ routes: rows.map((r) => ({ area: r._id.area, status: r._id.status, orders: r.orders, valuePaise: r.valuePaise })) });

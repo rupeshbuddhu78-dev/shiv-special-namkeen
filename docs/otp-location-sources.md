@@ -1,0 +1,26 @@
+# Verified OTP and Location References (14 Dec 2026)
+
+## Phone OTP pricing/requirements
+- Firebase official pricing says Phone Auth is **not a no-cost Spark plan service**; it is billed per SMS sent: https://firebase.google.com/pricing
+- Firebase Auth limits page says real verification-code SMS is pay-as-you-go (Blaze) and lists 3,000/day sending limit on Firebase Auth: https://firebase.google.com/docs/auth/limits
+- Firebase phone-number verification (PNV) production requires billing; its supported-carrier list has 15 regions but **does not include India**. SIM-less test mode needs no billing: https://firebase.google.com/docs/phone-number-verification/pricing
+- Fast2SMS provider help says a new account is offered ₹50 signup credit/no card, which is a limited trial, not a free ongoing SMS service. SMS OTP requires DLT registration, approved entity/sender/template; after credit, prepaid SMS pricing applies. https://www.fast2sms.com/help/otp-api-free-trial/
+- Fast2SMS OTP API send uses POST `https://www.fast2sms.com/dev/otp/send` with Authorization API key and `{mobile, otp_id}`; provider verifies with `/dev/otp/verify`, `{mobile,otp}`. https://docs.fast2sms.com/reference/send-otp.md and https://docs.fast2sms.com/reference/verify-otp.md
+- Fast2SMS's no-DLT Quick SMS can carry an OTP from a random sender at ₹7/SMS, but requires cumulative recharge of at least ₹100 before API use; the provider says Quick SMS may be held for review and is not recommended for login OTPs. It is not a free/reliable substitute for approved Smart OTP. https://www.fast2sms.com/OTP-SMS-via-API-without-DLT-Registration and https://www.fast2sms.com/help/quick-sms-api-guide/
+- Fast2SMS's DLT guide (checked 2026-12-14) says the account owner must register as a Principal Entity on one operator portal, obtain an Entity ID, approved sender/header and OTP content-template ID, then establish the PE-TM chain and add those records in Fast2SMS. Its published entity fee is ₹5,900/year including GST; sole proprietors/individuals may register, but operator KYC/business documents and the owner's submission are required. Fast2SMS offers free guidance, not a substitute for the owner's legal details/approval. https://www.fast2sms.com/dlt-registration and https://www.fast2sms.com/help/smart-otp-setup-guide-fast2sms/
+
+## India locality hierarchy
+- Official Local Government Directory provides state, district, subdistrict, development-block and mapping reports/downloads: https://lgdirectory.gov.in/ (link to Download Directory and LGD Codes of Development Blocks).
+- Open collection provides latest snapshots as of 2026-12-08: 36 states/UT, 790 districts, 7,407 development blocks, with checksummed parquet and metadata index: https://ramseraph.github.io/opendata/lgd/data/metadata.json
+- Data explorer/source: https://ramseraph.github.io/opendata/lgd/ ; dataset maintainer describes reports sourced from LGD: https://github.com/planemad/india-local-government-directory
+
+## Render deployment context (checked 2026-12-14)
+The signed-in Render dashboard showed a live Node web service named `shiv-special-namkeen`, connected to `rupeshbuddhu78-dev/shiv-special-namkeen` on branch `main`, at `https://shiv-special-namkeen.onrender.com`. The service runs on the Free plan. Its current environment list includes legacy `BREVO_API_KEY` and `BREVO_SENDER_EMAIL`; their values were not opened or copied. Dashboard URL: https://dashboard.render.com/web/srv-dcd0q9i9lscs73djokp0/env
+
+## Free/trial alternatives checked (2026-12-14)
+- Authkey's Startup India page advertises ₹2,500 in credits after startup verification, but says DLT registration is mandatory before live SMS in India and eligibility requires verification; it is not a no-DLT production workaround. https://authkey.io/startup-india
+- SMSINDIAHUB advertises 100 free sandbox/test credits and pre-approved sandbox sender/templates for development; its FAQ says live delivery to Indian carrier networks still requires DLT Entity ID and Sender ID. https://www.smsindiahub.in/free-sms-api-india/
+- Across the checked options, free credits are trials/sandbox only; no verified, zero-cost, production-ready SMS OTP path for real Indian customer numbers without DLT was found. The Fast2SMS no-DLT route still requires ₹100 cumulative recharge and is ₹7/SMS, so it is not a free production option.
+- 2Factor advertises sandbox/test credits without a credit card, but its Terms say free trials are limited to qualified users from certain countries, with the credit amount assigned at signup; the accessible terms do not specify India's eligibility or a fixed credit amount. The API-doc search listing mentions 250 credits, but that figure is not present in the accessible API-doc page. https://2factor.in/v4/ and https://2factor.in/v3/tos and https://documenter.getpostman.com/view/301893/TWDamFGh
+- 2Factor's published SMS OTP price is ₹0.165 per delivered OTP, excluding applicable taxes/payment charges; this is paid usage, not an ongoing free service. https://2factor.in/v3/bulk-sms-pricing
+- 2Factor's current product guidance says Indian commercial SMS requires DLT entity, sender/header and message-template registration. Its DLT onboarding assistance is not a no-DLT production workaround. https://2factor.in/v4/

@@ -118,14 +118,14 @@ class Api {
       Map<String, dynamic>.from(_decode(await http.post(
           Uri.parse('$apiRoot/auth/password/forgot'),
           headers: headers,
-          body: jsonEncode({'destination': phone}))));
+          body: jsonEncode({'phone': phone}))));
   static Future<Map<String, dynamic>> resetPassword(String phone, String otp,
           String requestId, String newPassword) async =>
       Map<String, dynamic>.from(_decode(await http.post(
           Uri.parse('$apiRoot/auth/password/reset'),
           headers: headers,
           body: jsonEncode({
-            'destination': phone,
+            'phone': phone,
             'otp': otp,
             'requestId': requestId,
             'newPassword': newPassword
@@ -155,6 +155,24 @@ class Api {
           Map<String, dynamic> body) async =>
       _decode(await http.patch(Uri.parse('$apiRoot/users/me'),
           headers: headers, body: jsonEncode(body)));
+  static Future<List<dynamic>> pendingAccounts() async {
+    final d = _decode(await http
+        .get(Uri.parse('$apiRoot/admin/accounts/pending'), headers: headers));
+    return d is List ? d : <dynamic>[];
+  }
+
+  static Future<void> decideAccount(String id, bool approve) async =>
+      _decode(await http.patch(
+          Uri.parse(
+              '$apiRoot/admin/accounts/$id/${approve ? 'approve' : 'reject'}'),
+          headers: headers,
+          body: jsonEncode(const <String, dynamic>{})));
+  static Future<Map<String, dynamic>> locations() async =>
+      Map<String, dynamic>.from(_decode(
+          await http.get(Uri.parse('$apiRoot/locations'), headers: headers)));
+  static Future<void> saveAdminLocations(List<dynamic> locations) async =>
+      _decode(await http.put(Uri.parse('$apiRoot/admin/locations'),
+          headers: headers, body: jsonEncode({'locations': locations})));
   static Future<List<dynamic>> adminDeliveryAccounts() async {
     final data = _decode(await http
         .get(Uri.parse('$apiRoot/admin/delivery-accounts'), headers: headers));
@@ -261,13 +279,41 @@ class Api {
       _decode(await http.patch(Uri.parse('$apiRoot/orders/$id/status'),
           headers: headers,
           body: jsonEncode({'status': status, 'note': note})));
-  static Future<Map<String, dynamic>> dispatchOrder(String id,
-          String deliveryAgentId, {String note = ''}) async =>
+  static Future<Map<String, dynamic>> requestReturn(
+          String id, String reason, String method, {String upiId = ''}) async =>
+      Map<String, dynamic>.from(_decode(await http.post(
+          Uri.parse('$apiRoot/orders/$id/return'),
+          headers: headers,
+          body: jsonEncode({
+            'reason': reason,
+            'refundMethod': method,
+            if (method == 'upi') 'upiId': upiId
+          }))));
+  static Future<Map<String, dynamic>> reviewReturn(
+          String id, String status) async =>
+      Map<String, dynamic>.from(_decode(await http.patch(
+          Uri.parse('$apiRoot/orders/$id/return/review'),
+          headers: headers,
+          body: jsonEncode({'status': status}))));
+  static Future<Map<String, dynamic>> assignReturn(
+          String id, String agentId) async =>
+      Map<String, dynamic>.from(_decode(await http.patch(
+          Uri.parse('$apiRoot/orders/$id/return/assign'),
+          headers: headers,
+          body: jsonEncode({'deliveryAgentId': agentId}))));
+  static Future<Map<String, dynamic>> updateReturn(
+          String id, String status) async =>
+      Map<String, dynamic>.from(_decode(await http.patch(
+          Uri.parse('$apiRoot/orders/$id/return/status'),
+          headers: headers,
+          body: jsonEncode({'status': status}))));
+  static Future<Map<String, dynamic>> dispatchOrder(
+          String id, String deliveryAgentId, {String note = ''}) async =>
       Map<String, dynamic>.from(_decode(await http.patch(
           Uri.parse('$apiRoot/orders/$id/dispatch'),
           headers: headers,
-          body: jsonEncode(
-              {'deliveryAgentId': deliveryAgentId, 'note': note}))));
+          body:
+              jsonEncode({'deliveryAgentId': deliveryAgentId, 'note': note}))));
 
   static Future<List<dynamic>> routeReports() async {
     final d = _decode(await http.get(Uri.parse('$apiRoot/admin/reports/routes'),
@@ -819,7 +865,16 @@ class _LoginPageState extends State<LoginPage> {
                                                   fontSize: 16,
                                                   fontWeight:
                                                       FontWeight.bold)))),
-                              const SizedBox(height: 10),
+                              TextButton(
+                                  onPressed: busy
+                                      ? null
+                                      : () => Navigator.of(context).push(
+                                          MaterialPageRoute(
+                                              builder: (_) =>
+                                                  const ForgotPasswordPage())),
+                                  child: const Text(
+                                      'Forgot password? Reset with SMS OTP')),
+                              const SizedBox(height: 4),
                               TextButton(
                                 onPressed: busy
                                     ? null
@@ -934,11 +989,82 @@ class _RegistrationPageState extends State<RegistrationPage> {
   final name = TextEditingController(), phone = TextEditingController();
   final address = TextEditingController();
   final password = TextEditingController(), otp = TextEditingController();
-  String role = 'retailer', area = serviceAreas.first;
+  String role = 'retailer', area = '', stateName = '', districtName = '';
+  List<dynamic> locationOptions = const [];
+  @override
+  void initState() {
+    super.initState();
+    _loadLocationOptions();
+  }
+
+  Future<void> _loadLocationOptions() async {
+    try {
+      final d = await Api.locations();
+      final rows = (d['locations'] as List? ?? [])
+          .whereType<Map>()
+          .where((x) => x['enabled'] == true)
+          .toList();
+      if (!mounted) return;
+      Map? selectedState;
+      for (final row in rows) {
+        selectedState = row;
+        break;
+      }
+      final ds = (selectedState?['districts'] as List? ?? [])
+          .whereType<Map>()
+          .where((x) => x['enabled'] == true)
+          .toList();
+      Map? selectedDistrict;
+      for (final row in ds) {
+        selectedDistrict = row;
+        break;
+      }
+      final bs = (selectedDistrict?['blocks'] as List? ?? [])
+          .whereType<Map>()
+          .where((x) => x['enabled'] == true)
+          .toList();
+      setState(() {
+        locationOptions = rows;
+        if (selectedState != null) stateName = '${selectedState['state']}';
+        if (selectedDistrict != null)
+          districtName = '${selectedDistrict['name']}';
+        if (bs.isNotEmpty) area = '${bs.first['name']}';
+        locationError = rows.isEmpty
+            ? 'No enabled locations. Ask admin to enable a state, district and block.'
+            : null;
+      });
+    } catch (e) {
+      if (mounted)
+        setState(() => locationError = 'Location list could not load: $e');
+    }
+  }
+
+  List<dynamic> get _districtOptions {
+    for (final row in locationOptions.whereType<Map>()) {
+      if ('${row['state']}' == stateName)
+        return (row['districts'] as List? ?? [])
+            .whereType<Map>()
+            .where((x) => x['enabled'] == true)
+            .toList();
+    }
+    return [];
+  }
+
+  List<dynamic> get _blockOptions {
+    for (final row in _districtOptions.whereType<Map>()) {
+      if ('${row['name']}' == districtName)
+        return (row['blocks'] as List? ?? [])
+            .whereType<Map>()
+            .where((x) => x['enabled'] == true)
+            .toList();
+    }
+    return [];
+  }
+
   XFile? avatar;
   double? latitude, longitude;
   bool busy = false, obscure = true, otpSent = false;
-  String? requestId, registrationToken, error;
+  String? requestId, registrationToken, error, locationError;
 
   @override
   void dispose() {
@@ -1025,7 +1151,7 @@ class _RegistrationPageState extends State<RegistrationPage> {
                           try {
                             final verified = await Api.verifyPhoneOtp(phone.text.trim(), otp.text.trim(), requestId!);
                             if (verified['verified'] != true) throw ApiException('The SMS OTP could not be verified.');
-                            registrationToken = verified['registrationToken']?.toString();
+                            registrationToken = (verified['phoneVerificationToken'] ?? verified['registrationToken'])?.toString();
                             if (dialogContext.mounted) Navigator.pop(dialogContext, true);
                           } catch (e) {
                             setDialogState(() { verifying = false; dialogError = e.toString(); });
@@ -1042,6 +1168,12 @@ class _RegistrationPageState extends State<RegistrationPage> {
     if (!(formKey.currentState?.validate() ?? false)) return;
     setState(() { busy = true; error = null; });
     try {
+      if (locationOptions.isEmpty ||
+          stateName.isEmpty ||
+          districtName.isEmpty ||
+          area.isEmpty)
+        throw ApiException(
+            locationError ?? 'Select an enabled state, district and block.');
       if (!otpSent) {
         final sent = await Api.sendPhoneOtp(phone.text.trim());
         requestId = '${sent['requestId'] ?? sent['id'] ?? ''}';
@@ -1058,6 +1190,9 @@ class _RegistrationPageState extends State<RegistrationPage> {
         'password': password.text,
         'role': role,
         'area': area,
+        'state': stateName,
+        'district': districtName,
+        'block': area,
         if (latitude != null && longitude != null) 'latitude': latitude,
         'longitude': longitude,
       });
@@ -1144,7 +1279,7 @@ class _RegistrationPageState extends State<RegistrationPage> {
               _field(name, 'Full name', Icons.person, required: true),
               const SizedBox(height: 12),
               _field(phone, 'Phone number', Icons.phone,
-                  required: true, type: TextInputType.phone),
+                  required: true, type: TextInputType.phone, readOnly: otpSent),
               const SizedBox(height: 12),
               _field(password, 'Password (minimum 6 characters)', Icons.lock,
                   required: true,
@@ -1170,17 +1305,60 @@ class _RegistrationPageState extends State<RegistrationPage> {
                       : (v) => setState(() => role = v ?? 'retailer')),
               const SizedBox(height: 12),
               DropdownButtonFormField<String>(
-                  value: area,
+                  value: locationOptions.any((e) => e['state'] == stateName)
+                      ? stateName
+                      : null,
                   decoration: const InputDecoration(
-                      labelText: 'Service area',
-                      prefixIcon: Icon(Icons.map_outlined)),
+                      labelText: 'State', prefixIcon: Icon(Icons.map_outlined)),
                   items: [
-                    for (final item in serviceAreas)
-                      DropdownMenuItem(value: item, child: Text(item))
+                    for (final row in locationOptions.whereType<Map>())
+                      if (row['enabled'] == true)
+                        DropdownMenuItem(
+                            value: '${row['state']}',
+                            child: Text('${row['state']}'))
                   ],
                   onChanged: busy
                       ? null
-                      : (v) => setState(() => area = v ?? serviceAreas.first)),
+                      : (v) => setState(() {
+                            stateName = v ?? stateName;
+                            districtName = '';
+                            area = '';
+                          })),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                  value: _districtOptions.any((e) => e['name'] == districtName)
+                      ? districtName
+                      : null,
+                  decoration: const InputDecoration(
+                      labelText: 'District',
+                      prefixIcon: Icon(Icons.location_city_outlined)),
+                  items: [
+                    for (final row in _districtOptions)
+                      DropdownMenuItem(
+                          value: '${row['name']}',
+                          child: Text('${row['name']}'))
+                  ],
+                  onChanged: busy
+                      ? null
+                      : (v) => setState(() {
+                            districtName = v ?? '';
+                            area = '';
+                          })),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                  value:
+                      _blockOptions.any((e) => e['name'] == area) ? area : null,
+                  decoration: const InputDecoration(
+                      labelText: 'Block',
+                      prefixIcon: Icon(Icons.pin_drop_outlined)),
+                  items: [
+                    for (final row in _blockOptions)
+                      DropdownMenuItem(
+                          value: '${row['name']}',
+                          child: Text('${row['name']}'))
+                  ],
+                  onChanged:
+                      busy ? null : (v) => setState(() => area = v ?? '')),
               const SizedBox(height: 12),
               _field(address, 'Address', Icons.location_on,
                   required: true,
@@ -1271,8 +1449,8 @@ class _DashboardPageState extends State<DashboardPage> {
         : delivery
             ? const ['Home', 'Deliveries', 'Account']
             : const ['Home', 'Shop', 'Orders', 'Account'];
-    void openPage(Widget page) => Navigator.of(context).push<void>(
-        MaterialPageRoute(builder: (_) => page));
+    void openPage(Widget page) => Navigator.of(context)
+        .push<void>(MaterialPageRoute(builder: (_) => page));
     final views = admin
         ? <Widget>[
             DashboardHome(
@@ -1380,9 +1558,9 @@ class _DashboardPageState extends State<DashboardPage> {
         child: NavigationBar(
             selectedIndex: tab,
             onDestinationSelected: (v) => setState(() {
-              tab = v;
-              if (v == 0) dashboardVersion++;
-            }),
+                  tab = v;
+                  if (v == 0) dashboardVersion++;
+                }),
             destinations: admin
                 ? const [
                     NavigationDestination(
@@ -1390,11 +1568,14 @@ class _DashboardPageState extends State<DashboardPage> {
                         selectedIcon: Icon(Icons.space_dashboard),
                         label: 'Home'),
                     NavigationDestination(
-                        icon: Icon(Icons.inventory_2_outlined), label: 'Products'),
+                        icon: Icon(Icons.inventory_2_outlined),
+                        label: 'Products'),
                     NavigationDestination(
-                        icon: Icon(Icons.receipt_long_outlined), label: 'Orders'),
+                        icon: Icon(Icons.receipt_long_outlined),
+                        label: 'Orders'),
                     NavigationDestination(
-                        icon: Icon(Icons.manage_accounts_outlined), label: 'Manage'),
+                        icon: Icon(Icons.manage_accounts_outlined),
+                        label: 'Manage'),
                     NavigationDestination(
                         icon: Icon(Icons.settings_outlined), label: 'Settings'),
                   ]
@@ -1885,36 +2066,71 @@ class _DashboardHomeState extends State<DashboardHome> {
   }
 
   Widget _quickAccess() => SizedBox(
-        height: 152,
-        child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            itemCount: widget.admin ? 5 : 2,
-            separatorBuilder: (_, __) => const SizedBox(width: 8),
-            itemBuilder: (_, index) {
-              final items = widget.admin
-                  ? [
-                      ('New Orders', 'Review & Confirm', Icons.receipt_long_rounded,
-                          const Color(0xFFE5EEFF), widget.onOrders),
-                      ('Finance', 'Check Earnings', Icons.bar_chart_rounded,
-                          const Color(0xFFDFF8E9), widget.onFinance),
-                      ('Reports', 'View Reports', Icons.folder_copy_rounded,
-                          const Color(0xFFF0E1FF), widget.onReports),
-                      ('Coupons', 'Manage Discounts', Icons.local_offer_rounded,
-                          const Color(0xFFFFF0C7), widget.onCoupons),
-                      ('Settings', 'Manage App', Icons.settings_rounded,
-                          const Color(0xFFFFE8D9), widget.onSettings),
-                    ]
-                  : [
-                      ('Orders', 'View History', Icons.receipt_long_rounded,
-                          const Color(0xFFE5EEFF), widget.onOrders),
-                      ('Account', 'Your Profile', Icons.person_rounded,
-                          const Color(0xFFFFE8D9), widget.onSettings),
-                    ];
-              final item = items[index];
-              return SizedBox(
-                  width: 126,
-                  child: _quick(item.$1, item.$2, item.$3, item.$4, item.$5));
-            }));
+      height: 152,
+      child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          itemCount: widget.admin ? 5 : 2,
+          separatorBuilder: (_, __) => const SizedBox(width: 8),
+          itemBuilder: (_, index) {
+            final items = widget.admin
+                ? [
+                    (
+                      'New Orders',
+                      'Review & Confirm',
+                      Icons.receipt_long_rounded,
+                      const Color(0xFFE5EEFF),
+                      widget.onOrders
+                    ),
+                    (
+                      'Finance',
+                      'Check Earnings',
+                      Icons.bar_chart_rounded,
+                      const Color(0xFFDFF8E9),
+                      widget.onFinance
+                    ),
+                    (
+                      'Reports',
+                      'View Reports',
+                      Icons.folder_copy_rounded,
+                      const Color(0xFFF0E1FF),
+                      widget.onReports
+                    ),
+                    (
+                      'Coupons',
+                      'Manage Discounts',
+                      Icons.local_offer_rounded,
+                      const Color(0xFFFFF0C7),
+                      widget.onCoupons
+                    ),
+                    (
+                      'Settings',
+                      'Manage App',
+                      Icons.settings_rounded,
+                      const Color(0xFFFFE8D9),
+                      widget.onSettings
+                    ),
+                  ]
+                : [
+                    (
+                      'Orders',
+                      'View History',
+                      Icons.receipt_long_rounded,
+                      const Color(0xFFE5EEFF),
+                      widget.onOrders
+                    ),
+                    (
+                      'Account',
+                      'Your Profile',
+                      Icons.person_rounded,
+                      const Color(0xFFFFE8D9),
+                      widget.onSettings
+                    ),
+                  ];
+            final item = items[index];
+            return SizedBox(
+                width: 126,
+                child: _quick(item.$1, item.$2, item.$3, item.$4, item.$5));
+          }));
 
   Widget _quick(String title, String subtitle, IconData icon, Color color,
           VoidCallback onTap) =>
@@ -2624,11 +2840,11 @@ class _FinancePageState extends State<FinancePage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(
-            title: const Text('Finance'),
-            backgroundColor: navy,
-            foregroundColor: Colors.white),
-        body: FutureBuilder<List<dynamic>>(
+      appBar: AppBar(
+          title: const Text('Finance'),
+          backgroundColor: navy,
+          foregroundColor: Colors.white),
+      body: FutureBuilder<List<dynamic>>(
         future: future,
         builder: (context, snapshot) {
           if (snapshot.connectionState == ConnectionState.waiting) {
@@ -2699,7 +2915,7 @@ class _FinancePageState extends State<FinancePage> {
             ]),
           );
         },
-        ));
+      ));
 
   Widget _financeMetric(
           String label, String value, IconData icon, Color color) =>
@@ -2724,7 +2940,7 @@ class _FinancePageState extends State<FinancePage> {
                 style: const TextStyle(fontSize: 12, color: Colors.black54))
           ]),
         ),
-        );
+      );
 }
 
 class OrdersPage extends StatefulWidget {
@@ -2927,7 +3143,10 @@ class _OrdersPageState extends State<OrdersPage> {
     _refreshing = true;
     try {
       final latest = await _loadOrders();
-      if (mounted) setState(() { future = Future.value(latest); });
+      if (mounted)
+        setState(() {
+          future = Future.value(latest);
+        });
     } catch (_) {
       // Keep showing the last successful list during a brief network gap.
     } finally {
@@ -2977,18 +3196,25 @@ class _OrdersPageState extends State<OrdersPage> {
                 children: [for (final o in list) _orderCard(o)]));
       });
   Widget _orderCard(dynamic data) {
-    final o = data is Map ? Map<String, dynamic>.from(data) : <String, dynamic>{};
+    final o =
+        data is Map ? Map<String, dynamic>.from(data) : <String, dynamic>{};
     final orderId = '${o['id'] ?? o['_id'] ?? ''}';
     final number = '${o['orderNo'] ?? o['orderNumber'] ?? orderId}';
     final status = '${o['status'] ?? 'pending'}';
     final total = _money(o['totalPaise'] ?? 0);
-    final customer = o['retailer'] is Map ? '${o['retailer']['name'] ?? 'Retailer'}' : 'Your order';
+    final customer = o['retailer'] is Map
+        ? '${o['retailer']['name'] ?? 'Retailer'}'
+        : 'Your order';
     final items = o['items'] is List ? o['items'] as List : const [];
-    final first = items.isNotEmpty && items.first is Map ? items.first as Map : const {};
-    final itemCount = items.fold<int>(0, (sum, item) => sum + (int.tryParse('${item['quantity'] ?? 1}') ?? 1));
+    final first =
+        items.isNotEmpty && items.first is Map ? items.first as Map : const {};
+    final itemCount = items.fold<int>(0,
+        (sum, item) => sum + (int.tryParse('${item['quantity'] ?? 1}') ?? 1));
     final product = <String, dynamic>{
-      'imageUrl': first['imageUrl'] ?? (first['product'] is Map ? first['product']['imageUrl'] : null),
-      'imageUrls': first['imageUrls'] ?? (first['product'] is Map ? first['product']['imageUrls'] : null),
+      'imageUrl': first['imageUrl'] ??
+          (first['product'] is Map ? first['product']['imageUrl'] : null),
+      'imageUrls': first['imageUrls'] ??
+          (first['product'] is Map ? first['product']['imageUrls'] : null),
       'name': first['name']
     };
     return Card(
@@ -2996,11 +3222,13 @@ class _OrdersPageState extends State<OrdersPage> {
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: () async {
-          final changed = await Navigator.push<bool>(context,
-              MaterialPageRoute(builder: (_) => OrderDetailPage(
-                  order: o,
-                  adminMode: widget.adminMode,
-                  deliveryMode: widget.deliveryMode)));
+          final changed = await Navigator.push<bool>(
+              context,
+              MaterialPageRoute(
+                  builder: (_) => OrderDetailPage(
+                      order: o,
+                      adminMode: widget.adminMode,
+                      deliveryMode: widget.deliveryMode)));
           if (changed == true) await refresh();
         },
         child: Padding(
@@ -3011,31 +3239,53 @@ class _OrdersPageState extends State<OrdersPage> {
                 height: 82,
                 child: ClipRRect(
                     borderRadius: BorderRadius.circular(14),
-                    child: ProductPhoto(product: product, fit: BoxFit.contain))),
+                    child:
+                        ProductPhoto(product: product, fit: BoxFit.contain))),
             const SizedBox(width: 12),
             Expanded(
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(number, maxLines: 1, overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: navy, fontWeight: FontWeight.w900, fontSize: 15)),
-              const SizedBox(height: 3),
-              Text(customer, maxLines: 1, overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: Colors.black54, fontSize: 12)),
-              const SizedBox(height: 7),
-              Text('${first['name'] ?? 'Order items'} • Qty $itemCount',
-                  maxLines: 1, overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontWeight: FontWeight.w700)),
-              const SizedBox(height: 7),
-              Wrap(spacing: 6, runSpacing: 4, children: [
-                Chip(label: Text(status == 'payment_pending' ? 'PAYMENT VERIFYING' : _orderDisplayStatus(status)),
-                    backgroundColor: _orderStatusColor(status),
-                    labelStyle: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w800),
-                    visualDensity: VisualDensity.compact),
-                Text(_dateTimeLabel(o['createdAt']), style: const TextStyle(color: Colors.black54, fontSize: 11))
-              ])
-            ])),
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                  Text(number,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                          color: navy,
+                          fontWeight: FontWeight.w900,
+                          fontSize: 15)),
+                  const SizedBox(height: 3),
+                  Text(customer,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style:
+                          const TextStyle(color: Colors.black54, fontSize: 12)),
+                  const SizedBox(height: 7),
+                  Text('${first['name'] ?? 'Order items'} • Qty $itemCount',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 7),
+                  Wrap(spacing: 6, runSpacing: 4, children: [
+                    Chip(
+                        label: Text(status == 'payment_pending'
+                            ? 'PAYMENT VERIFYING'
+                            : _orderDisplayStatus(status)),
+                        backgroundColor: _orderStatusColor(status),
+                        labelStyle: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w800),
+                        visualDensity: VisualDensity.compact),
+                    Text(_dateTimeLabel(o['createdAt']),
+                        style: const TextStyle(
+                            color: Colors.black54, fontSize: 11))
+                  ])
+                ])),
             const SizedBox(width: 8),
             Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-              Text(total, style: const TextStyle(color: navy, fontWeight: FontWeight.w900, fontSize: 16)),
+              Text(total,
+                  style: const TextStyle(
+                      color: navy, fontWeight: FontWeight.w900, fontSize: 16)),
               const SizedBox(height: 8),
               const Icon(Icons.chevron_right_rounded, color: blue)
             ])
@@ -3114,7 +3364,11 @@ String _orderDisplayStatus(String raw) {
 }
 
 class OrderDetailPage extends StatefulWidget {
-  const OrderDetailPage({super.key, required this.order, this.adminMode = false, this.deliveryMode = false});
+  const OrderDetailPage(
+      {super.key,
+      required this.order,
+      this.adminMode = false,
+      this.deliveryMode = false});
   final Map<String, dynamic> order;
   final bool adminMode, deliveryMode;
   @override
@@ -3126,13 +3380,22 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
   Map<String, dynamic> get order => widget.order;
   String get orderId => '${order['id'] ?? order['_id'] ?? ''}';
   String get status => '${order['status'] ?? 'pending'}';
-  List<dynamic> get items => order['items'] is List ? order['items'] as List : const [];
+  bool get returnWindowOpen {
+    final deliveredAt = DateTime.tryParse(
+        '${order['deliveredAt'] ?? order['updatedAt'] ?? ''}');
+    if (deliveredAt == null) return false;
+    final age = DateTime.now().difference(deliveredAt);
+    return age >= Duration.zero && age <= const Duration(days: 7);
+  }
+  List<dynamic> get items =>
+      order['items'] is List ? order['items'] as List : const [];
 
   Future<void> _update(String next) async {
     if (orderId.isEmpty) return;
     String? note;
     if (next == 'cancelled' || next == 'dispatched') {
-      note = await _noteDialog(next == 'cancelled' ? 'Cancellation note' : 'Delivery note');
+      note = await _noteDialog(
+          next == 'cancelled' ? 'Cancellation note' : 'Delivery note');
       if (note == null) return;
     }
     setState(() => busy = true);
@@ -3146,18 +3409,144 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
     }
   }
 
+  Future<void> _requestReturn() async {
+    final reason = TextEditingController(), upi = TextEditingController();
+    String method = 'cash';
+    final form = await showDialog<Map<String, String>>(
+        context: context,
+        builder: (c) => StatefulBuilder(
+            builder: (c, setDialog) => AlertDialog(
+                    title: const Text('Request return'),
+                    content: SingleChildScrollView(
+                        child:
+                            Column(mainAxisSize: MainAxisSize.min, children: [
+                      TextField(
+                          controller: reason,
+                          decoration:
+                              const InputDecoration(labelText: 'Reason')),
+                      DropdownButtonFormField<String>(
+                          value: method,
+                          decoration:
+                              const InputDecoration(labelText: 'Refund method'),
+                          items: const [
+                            DropdownMenuItem(
+                                value: 'cash', child: Text('Cash')),
+                            DropdownMenuItem(
+                                value: 'upi', child: Text('Online / UPI'))
+                          ],
+                          onChanged: (v) =>
+                              setDialog(() => method = v ?? 'cash')),
+                      if (method == 'upi')
+                        TextField(
+                            controller: upi,
+                            decoration:
+                                const InputDecoration(labelText: 'UPI ID'))
+                    ])),
+                    actions: [
+                      TextButton(
+                          onPressed: () => Navigator.pop(c),
+                          child: const Text('Cancel')),
+                      FilledButton(
+                          onPressed: () => Navigator.pop(c, {
+                                'reason': reason.text.trim(),
+                                'method': method,
+                                'upi': upi.text.trim()
+                              }),
+                          child: const Text('Submit'))
+                    ])));
+    reason.dispose();
+    upi.dispose();
+    if (form == null) return;
+    setState(() => busy = true);
+    try {
+      await Api.requestReturn(
+          orderId, form['reason'] ?? '', form['method'] ?? 'cash',
+          upiId: form['upi'] ?? '');
+      if (mounted) {
+        _snack(context, 'Return request sent to admin');
+        Navigator.pop(context, true);
+      }
+    } catch (e) {
+      if (mounted) _snack(context, '$e');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> _assignReturn() async {
+    final agents = await Api.adminDeliveryAccounts();
+    final available = agents
+        .whereType<Map>()
+        .where((a) =>
+            '${a['approvalStatus'] ?? 'approved'}' == 'approved' &&
+            '${a['accountStatus'] ?? 'active'}' == 'active')
+        .toList();
+    if (!mounted) return;
+    if (available.isEmpty) {
+      _snack(context, 'No approved delivery partner available');
+      return;
+    }
+    final agent = await showModalBottomSheet<Map>(
+        context: context,
+        builder: (c) => ListView(children: [
+              for (final a in available)
+                ListTile(
+                    title: Text('${a['name']}'),
+                    subtitle: Text('${a['area'] ?? ''}'),
+                    onTap: () => Navigator.pop(c, Map<String, dynamic>.from(a)))
+            ]));
+    if (agent == null) return;
+    setState(() => busy = true);
+    try {
+      await Api.assignReturn(orderId, '${agent['id'] ?? agent['_id']}');
+      if (mounted) {
+        _snack(context, 'Return pickup assigned');
+        Navigator.pop(context, true);
+      }
+    } catch (e) {
+      if (mounted) _snack(context, '$e');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> _returnAction(String status) async {
+    setState(() => busy = true);
+    try {
+      if (status == 'accepted' || status == 'rejected')
+        await Api.reviewReturn(orderId, status);
+      else
+        await Api.updateReturn(orderId, status);
+      if (mounted) {
+        _snack(context, 'Return updated: $status');
+        Navigator.pop(context, true);
+      }
+    } catch (e) {
+      if (mounted) _snack(context, '$e');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
   Future<String?> _noteDialog(String title) async {
     final controller = TextEditingController();
     final value = await showDialog<String>(
         context: context,
         builder: (c) => AlertDialog(
-              title: Text(title),
-              content: TextField(controller: controller, maxLines: 3,
-                  decoration: const InputDecoration(hintText: 'Optional note')),
-              actions: [
-                TextButton(onPressed: () => Navigator.pop(c, ''), child: const Text('Skip')),
-                FilledButton(onPressed: () => Navigator.pop(c, controller.text.trim()), child: const Text('Continue'))
-              ]));
+                title: Text(title),
+                content: TextField(
+                    controller: controller,
+                    maxLines: 3,
+                    decoration:
+                        const InputDecoration(hintText: 'Optional note')),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(c, ''),
+                      child: const Text('Skip')),
+                  FilledButton(
+                      onPressed: () => Navigator.pop(c, controller.text.trim()),
+                      child: const Text('Continue'))
+                ]));
     controller.dispose();
     return value;
   }
@@ -3167,16 +3556,26 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
         child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Icon(icon, size: 19, color: blue),
           const SizedBox(width: 8),
-          SizedBox(width: 62, child: Text(label, style: const TextStyle(color: Colors.black54, fontWeight: FontWeight.w600))),
-          Expanded(child: SelectableText(value, style: const TextStyle(fontWeight: FontWeight.w700))),
+          SizedBox(
+              width: 62,
+              child: Text(label,
+                  style: const TextStyle(
+                      color: Colors.black54, fontWeight: FontWeight.w600))),
+          Expanded(
+              child: SelectableText(value,
+                  style: const TextStyle(fontWeight: FontWeight.w700))),
         ]),
       );
 
   Future<void> _dispatch() async {
     final accounts = await Api.adminDeliveryAccounts();
-    final available = accounts.whereType<Map>().where((a) =>
-        '${a['approvalStatus'] ?? 'approved'}' == 'approved' &&
-        !['suspended', 'deleted'].contains('${a['accountStatus'] ?? 'active'}')).toList();
+    final available = accounts
+        .whereType<Map>()
+        .where((a) =>
+            '${a['approvalStatus'] ?? 'approved'}' == 'approved' &&
+            !['suspended', 'deleted']
+                .contains('${a['accountStatus'] ?? 'active'}'))
+        .toList();
     if (!mounted) return;
     if (available.isEmpty) {
       _snack(context, 'No approved active delivery partner is available.');
@@ -3186,26 +3585,44 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
         context: context,
         showDragHandle: true,
         builder: (c) => SafeArea(
-            child: ListView(padding: const EdgeInsets.all(16), shrinkWrap: true, children: [
-              const Text('Assign delivery partner', style: TextStyle(color: navy, fontSize: 20, fontWeight: FontWeight.w900)),
-              const SizedBox(height: 5),
-              const Text('Choose who will deliver this order. The selected partner will receive a notification.', style: TextStyle(color: Colors.black54)),
-              const SizedBox(height: 12),
-              for (final a in available)
-                Card(child: ListTile(
-                    leading: const CircleAvatar(backgroundColor: Color(0xFFEAF2FF), child: Icon(Icons.delivery_dining, color: blue)),
-                    title: Text('${a['name'] ?? 'Delivery partner'}', style: const TextStyle(fontWeight: FontWeight.w800)),
-                    subtitle: Text('${a['area'] ?? 'Area not set'}\n${a['address'] ?? 'Address not set'}'),
-                    isThreeLine: true,
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () => Navigator.pop(c, Map<String, dynamic>.from(a))))
-            ])));
+                child: ListView(
+                    padding: const EdgeInsets.all(16),
+                    shrinkWrap: true,
+                    children: [
+                  const Text('Assign delivery partner',
+                      style: TextStyle(
+                          color: navy,
+                          fontSize: 20,
+                          fontWeight: FontWeight.w900)),
+                  const SizedBox(height: 5),
+                  const Text(
+                      'Choose who will deliver this order. The selected partner will receive a notification.',
+                      style: TextStyle(color: Colors.black54)),
+                  const SizedBox(height: 12),
+                  for (final a in available)
+                    Card(
+                        child: ListTile(
+                            leading: const CircleAvatar(
+                                backgroundColor: Color(0xFFEAF2FF),
+                                child:
+                                    Icon(Icons.delivery_dining, color: blue)),
+                            title: Text('${a['name'] ?? 'Delivery partner'}',
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.w800)),
+                            subtitle: Text(
+                                '${a['area'] ?? 'Area not set'}\n${a['address'] ?? 'Address not set'}'),
+                            isThreeLine: true,
+                            trailing: const Icon(Icons.chevron_right),
+                            onTap: () =>
+                                Navigator.pop(c, Map<String, dynamic>.from(a))))
+                ])));
     if (selected == null || !mounted) return;
     setState(() => busy = true);
     try {
       await Api.dispatchOrder(orderId, '${selected['id'] ?? selected['_id']}');
       if (mounted) {
-        _snack(context, 'Order assigned to ${selected['name'] ?? 'delivery partner'}');
+        _snack(context,
+            'Order assigned to ${selected['name'] ?? 'delivery partner'}');
         Navigator.pop(context, true);
       }
     } catch (e) {
@@ -3217,80 +3634,268 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
 
   @override
   Widget build(BuildContext context) {
-    final retailer = order['retailer'] is Map ? order['retailer'] as Map : const {};
-    final first = items.isNotEmpty && items.first is Map ? items.first as Map : const {};
+    final retailer =
+        order['retailer'] is Map ? order['retailer'] as Map : const {};
+    final first =
+        items.isNotEmpty && items.first is Map ? items.first as Map : const {};
     final gallery = <String, dynamic>{
-      'imageUrl': first['imageUrl'] ?? (first['product'] is Map ? first['product']['imageUrl'] : null),
-      'imageUrls': first['imageUrls'] ?? (first['product'] is Map ? first['product']['imageUrls'] : null),
+      'imageUrl': first['imageUrl'] ??
+          (first['product'] is Map ? first['product']['imageUrl'] : null),
+      'imageUrls': first['imageUrls'] ??
+          (first['product'] is Map ? first['product']['imageUrls'] : null),
       'name': first['name']
     };
+    final rr = order['returnRequest'] is Map
+        ? order['returnRequest'] as Map
+        : const {};
     return Scaffold(
-      appBar: AppBar(title: const Text('Order details'), backgroundColor: navy, foregroundColor: Colors.white),
-      body: ListView(padding: const EdgeInsets.fromLTRB(16, 16, 16, 30), children: [
-        Card(clipBehavior: Clip.antiAlias, child: Column(children: [
-          SizedBox(height: 220, child: ProductPhoto(product: gallery, fit: BoxFit.contain)),
-          Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text('${order['orderNo'] ?? order['orderNumber'] ?? orderId}', style: const TextStyle(color: navy, fontSize: 20, fontWeight: FontWeight.w900)),
-            const SizedBox(height: 6),
-            Text(_dateTimeLabel(order['createdAt']), style: const TextStyle(color: Colors.black54)),
-            const SizedBox(height: 10),
-            Chip(label: Text(_orderDisplayStatus(status), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800)), backgroundColor: _orderStatusColor(status)),
-          ]))
-        ])),
-        const SizedBox(height: 12),
-        Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('Customer details', style: TextStyle(color: navy, fontSize: 17, fontWeight: FontWeight.w900)),
-          const SizedBox(height: 10),
-          _contactRow(Icons.person_outline, 'Name', '${retailer['name'] ?? 'Retailer'}'),
-          _contactRow(Icons.phone_outlined, 'Phone', '${retailer['phone'] ?? 'Phone not available'}'),
-          if ('${retailer['address'] ?? ''}'.trim().isNotEmpty) _contactRow(Icons.home_outlined, 'Address', '${retailer['address']}'),
-          if ('${retailer['area'] ?? ''}'.trim().isNotEmpty) _contactRow(Icons.location_on_outlined, 'Area', '${retailer['area']}'),
-          const Divider(height: 24),
-          const Text('Delivery partner', style: TextStyle(color: navy, fontSize: 17, fontWeight: FontWeight.w900)),
-          const SizedBox(height: 8),
-          if (order['deliveryAgent'] is Map) ...[
-            _contactRow(Icons.person_pin_circle_outlined, 'Name', '${order['deliveryAgent']['name'] ?? 'Delivery partner'}'),
-            _contactRow(Icons.phone_outlined, 'Phone', '${order['deliveryAgent']['phone'] ?? 'Phone not available'}'),
-            if ('${order['deliveryAgent']['area'] ?? ''}'.trim().isNotEmpty) _contactRow(Icons.location_on_outlined, 'Area', '${order['deliveryAgent']['area']}'),
-          ] else const Text('Not assigned yet', style: TextStyle(color: Colors.black54)),
-          const SizedBox(height: 8),
-          Text(order['paymentMethod'] == 'upi' ? 'Payment: Online payment' : 'Payment: Cash on delivery', style: const TextStyle(color: Colors.black54, fontWeight: FontWeight.w700))
-        ]))),
-        const SizedBox(height: 12),
-        Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('Items & price', style: TextStyle(color: navy, fontSize: 17, fontWeight: FontWeight.w900)),
-          const SizedBox(height: 8),
-          for (final item in items.whereType<Map>())
-            Padding(padding: const EdgeInsets.symmetric(vertical: 7), child: Row(children: [
-              Expanded(child: Text('${item['name'] ?? 'Product'}\n${item['packaging'] ?? ''} • Qty ${item['quantity'] ?? 1}', style: const TextStyle(fontWeight: FontWeight.w600))),
-              Text(_money((num.tryParse('${item['unitPricePaise'] ?? 0}') ?? 0) * (num.tryParse('${item['quantity'] ?? 1}') ?? 1)), style: const TextStyle(color: navy, fontWeight: FontWeight.w900))
-            ])),
-          const Divider(),
-          Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [const Text('Total', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900)), Text(_money(order['totalPaise'] ?? 0), style: const TextStyle(color: navy, fontSize: 20, fontWeight: FontWeight.w900))])
-        ]))),
-        const SizedBox(height: 12),
-        _timeline(),
-        const SizedBox(height: 14),
-        OutlinedButton.icon(onPressed: busy ? null : () async { try { await InvoiceService.download(order); } catch (e) { if (mounted) _snack(context, '$e'); } }, icon: const Icon(Icons.download_rounded), label: const Text('Download bill')),
-        if (widget.adminMode) ...[
-          const SizedBox(height: 10),
-          if (status == 'confirmed') _action('Mark packed', Icons.inventory_2_outlined, () => _update('packed')),
-          if (status == 'confirmed' || status == 'packed' || status == 'assigned') _action('Dispatch & assign delivery partner', Icons.delivery_dining, _dispatch),
-          if (!['cancelled', 'delivered'].contains(status)) _action('Cancel order', Icons.cancel_outlined, () => _update('cancelled'), danger: true),
-        ],
-        if (widget.deliveryMode) ...[
-          const SizedBox(height: 10),
-          if (status == 'assigned' || status == 'confirmed' || status == 'packed') _action('Out for delivery', Icons.local_shipping_outlined, () => _update('dispatched')),
-          if (status == 'dispatched') _action('Mark delivered', Icons.check_circle_outline, () => _update('delivered')),
-        ]
-      ]),
+      appBar: AppBar(
+          title: const Text('Order details'),
+          backgroundColor: navy,
+          foregroundColor: Colors.white),
+      body: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 30),
+          children: [
+            Card(
+                clipBehavior: Clip.antiAlias,
+                child: Column(children: [
+                  SizedBox(
+                      height: 220,
+                      child:
+                          ProductPhoto(product: gallery, fit: BoxFit.contain)),
+                  Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                                '${order['orderNo'] ?? order['orderNumber'] ?? orderId}',
+                                style: const TextStyle(
+                                    color: navy,
+                                    fontSize: 20,
+                                    fontWeight: FontWeight.w900)),
+                            const SizedBox(height: 6),
+                            Text(_dateTimeLabel(order['createdAt']),
+                                style: const TextStyle(color: Colors.black54)),
+                            const SizedBox(height: 10),
+                            Chip(
+                                label: Text(_orderDisplayStatus(status),
+                                    style: const TextStyle(
+                                        color: Colors.white,
+                                        fontWeight: FontWeight.w800)),
+                                backgroundColor: _orderStatusColor(status)),
+                          ]))
+                ])),
+            const SizedBox(height: 12),
+            Card(
+                child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text('Customer details',
+                              style: TextStyle(
+                                  color: navy,
+                                  fontSize: 17,
+                                  fontWeight: FontWeight.w900)),
+                          const SizedBox(height: 10),
+                          _contactRow(Icons.person_outline, 'Name',
+                              '${retailer['name'] ?? 'Retailer'}'),
+                          _contactRow(Icons.phone_outlined, 'Phone',
+                              '${retailer['phone'] ?? 'Phone not available'}'),
+                          if ('${retailer['address'] ?? ''}'.trim().isNotEmpty)
+                            _contactRow(Icons.home_outlined, 'Address',
+                                '${retailer['address']}'),
+                          if ('${retailer['area'] ?? ''}'.trim().isNotEmpty)
+                            _contactRow(Icons.location_on_outlined, 'Area',
+                                '${retailer['area']}'),
+                          const Divider(height: 24),
+                          const Text('Delivery partner',
+                              style: TextStyle(
+                                  color: navy,
+                                  fontSize: 17,
+                                  fontWeight: FontWeight.w900)),
+                          const SizedBox(height: 8),
+                          if (order['deliveryAgent'] is Map) ...[
+                            _contactRow(
+                                Icons.person_pin_circle_outlined,
+                                'Name',
+                                '${order['deliveryAgent']['name'] ?? 'Delivery partner'}'),
+                            _contactRow(Icons.phone_outlined, 'Phone',
+                                '${order['deliveryAgent']['phone'] ?? 'Phone not available'}'),
+                            if ('${order['deliveryAgent']['area'] ?? ''}'
+                                .trim()
+                                .isNotEmpty)
+                              _contactRow(Icons.location_on_outlined, 'Area',
+                                  '${order['deliveryAgent']['area']}'),
+                          ] else
+                            const Text('Not assigned yet',
+                                style: TextStyle(color: Colors.black54)),
+                          const SizedBox(height: 8),
+                          Text(
+                              order['paymentMethod'] == 'upi'
+                                  ? 'Payment: Online payment'
+                                  : 'Payment: Cash on delivery',
+                              style: const TextStyle(
+                                  color: Colors.black54,
+                                  fontWeight: FontWeight.w700))
+                        ]))),
+            const SizedBox(height: 12),
+            Card(
+                child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text('Items & price',
+                              style: TextStyle(
+                                  color: navy,
+                                  fontSize: 17,
+                                  fontWeight: FontWeight.w900)),
+                          const SizedBox(height: 8),
+                          for (final item in items.whereType<Map>())
+                            Padding(
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 7),
+                                child: Row(children: [
+                                  Expanded(
+                                      child: Text(
+                                          '${item['name'] ?? 'Product'}\n${item['packaging'] ?? ''} • Qty ${item['quantity'] ?? 1}',
+                                          style: const TextStyle(
+                                              fontWeight: FontWeight.w600))),
+                                  Text(
+                                      _money((num.tryParse(
+                                                  '${item['unitPricePaise'] ?? 0}') ??
+                                              0) *
+                                          (num.tryParse(
+                                                  '${item['quantity'] ?? 1}') ??
+                                              1)),
+                                      style: const TextStyle(
+                                          color: navy,
+                                          fontWeight: FontWeight.w900))
+                                ])),
+                          const Divider(),
+                          Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                const Text('Total',
+                                    style: TextStyle(
+                                        fontSize: 18,
+                                        fontWeight: FontWeight.w900)),
+                                Text(_money(order['totalPaise'] ?? 0),
+                                    style: const TextStyle(
+                                        color: navy,
+                                        fontSize: 20,
+                                        fontWeight: FontWeight.w900))
+                              ])
+                        ]))),
+            const SizedBox(height: 12),
+            _timeline(),
+            const SizedBox(height: 14),
+            OutlinedButton.icon(
+                onPressed: busy
+                    ? null
+                    : () async {
+                        try {
+                          await InvoiceService.download(order);
+                        } catch (e) {
+                          if (mounted) _snack(context, '$e');
+                        }
+                      },
+                icon: const Icon(Icons.download_rounded),
+                label: const Text('Download bill')),
+            if (!widget.adminMode &&
+                !widget.deliveryMode &&
+                status == 'delivered' &&
+                returnWindowOpen &&
+                (rr['status'] == null || rr['status'] == 'none'))
+              _action('Return item', Icons.assignment_return_outlined,
+                  _requestReturn),
+            if (!widget.adminMode &&
+                !widget.deliveryMode &&
+                status == 'delivered' &&
+                !returnWindowOpen &&
+                (rr['status'] == null || rr['status'] == 'none'))
+              const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 8),
+                  child: Text('The seven-day return window has expired.',
+                      style: TextStyle(color: Colors.black54))),
+            if (rr['status'] != null && rr['status'] != 'none')
+              Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Text(
+                      'Return: ${rr['status']} • Refund: ${rr['refundMethod'] ?? '—'}',
+                      style: const TextStyle(
+                          fontWeight: FontWeight.w800, color: navy))),
+            if (widget.adminMode && rr['status'] == 'requested') ...[
+              _action('Accept return', Icons.check_circle_outline,
+                  () => _returnAction('accepted')),
+              _action('Reject return', Icons.cancel_outlined,
+                  () => _returnAction('rejected'),
+                  danger: true),
+            ],
+            if (widget.adminMode && rr['status'] == 'accepted')
+              _action('Assign return pickup rider', Icons.delivery_dining,
+                  _assignReturn),
+            if (widget.adminMode &&
+                rr['status'] == 'received' &&
+                rr['refundMethod'] == 'cash')
+              _action('Mark cash refund paid', Icons.payments_outlined,
+                  () => _returnAction('paid')),
+            if (widget.deliveryMode && rr['status'] == 'accepted')
+              _action('Mark return picked up', Icons.local_shipping_outlined,
+                  () => _returnAction('picked_up')),
+            if (widget.deliveryMode && rr['status'] == 'picked_up')
+              _action('Mark return received', Icons.inventory_2_outlined,
+                  () => _returnAction('received')),
+            if (widget.adminMode) ...[
+              const SizedBox(height: 10),
+              if (status == 'confirmed')
+                _action('Mark packed', Icons.inventory_2_outlined,
+                    () => _update('packed')),
+              if (status == 'confirmed' ||
+                  status == 'packed' ||
+                  status == 'assigned')
+                _action('Dispatch & assign delivery partner',
+                    Icons.delivery_dining, _dispatch),
+              if (!['cancelled', 'delivered'].contains(status))
+                _action('Cancel order', Icons.cancel_outlined,
+                    () => _update('cancelled'),
+                    danger: true),
+            ],
+            if (widget.deliveryMode) ...[
+              const SizedBox(height: 10),
+              if (status == 'assigned' ||
+                  status == 'confirmed' ||
+                  status == 'packed')
+                _action('Out for delivery', Icons.local_shipping_outlined,
+                    () => _update('dispatched')),
+              if (status == 'dispatched')
+                _action('Mark delivered', Icons.check_circle_outline,
+                    () => _update('delivered')),
+            ]
+          ]),
     );
   }
 
-  Widget _action(String title, IconData icon, VoidCallback onTap, {bool danger = false}) => Padding(padding: const EdgeInsets.only(top: 8), child: SizedBox(width: double.infinity, child: FilledButton.icon(style: FilledButton.styleFrom(backgroundColor: danger ? Colors.red.shade700 : navy, padding: const EdgeInsets.symmetric(vertical: 14)), onPressed: busy ? null : onTap, icon: Icon(icon), label: Text(title))));
+  Widget _action(String title, IconData icon, VoidCallback onTap,
+          {bool danger = false}) =>
+      Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                      backgroundColor: danger ? Colors.red.shade700 : navy,
+                      padding: const EdgeInsets.symmetric(vertical: 14)),
+                  onPressed: busy ? null : onTap,
+                  icon: Icon(icon),
+                  label: Text(title))));
 
   Widget _timeline() {
-    final history = order['statusHistory'] is List ? order['statusHistory'] as List : const [];
+    final history = order['statusHistory'] is List
+        ? order['statusHistory'] as List
+        : const [];
     Map? eventFor(String raw) {
       for (final event in history.reversed) {
         final value = '${event['status']}';
@@ -3301,41 +3906,105 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
       }
       return null;
     }
+
     final actual = status;
     final steps = <Map<String, dynamic>>[
-      {'key': 'confirmed', 'label': 'Confirmed', 'icon': Icons.check_circle_outline},
-      {'key': 'dispatched', 'label': 'Dispatched', 'icon': Icons.inventory_2_outlined},
-      {'key': 'out_for_delivery', 'label': 'Out for delivery', 'icon': Icons.local_shipping_outlined},
-      {'key': 'delivered', 'label': 'Delivered', 'icon': Icons.done_all_rounded},
+      {
+        'key': 'confirmed',
+        'label': 'Confirmed',
+        'icon': Icons.check_circle_outline
+      },
+      {
+        'key': 'dispatched',
+        'label': 'Dispatched',
+        'icon': Icons.inventory_2_outlined
+      },
+      {
+        'key': 'out_for_delivery',
+        'label': 'Out for delivery',
+        'icon': Icons.local_shipping_outlined
+      },
+      {
+        'key': 'delivered',
+        'label': 'Delivered',
+        'icon': Icons.done_all_rounded
+      },
     ];
-    final progress = actual == 'delivered' ? 3 : actual == 'dispatched' ? 2 : actual == 'assigned' ? 1 : (actual == 'packed' || actual == 'confirmed') ? 0 : -1;
-    return Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      const Text('Order tracking', style: TextStyle(color: navy, fontSize: 17, fontWeight: FontWeight.w900)),
-      const SizedBox(height: 14),
-      for (var i = 0; i < steps.length; i++) ...[
-        Builder(builder: (_) {
-          final step = steps[i];
-          final done = progress >= i;
-          final active = progress == i;
-          final event = eventFor('${step['key']}');
-          final at = event?['at'] ?? (active ? order['updatedAt'] : null);
-          return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Column(children: [
-              Icon(done ? Icons.check_circle : step['icon'] as IconData, color: done ? Colors.green.shade600 : Colors.black26, size: 24),
-              if (i < steps.length - 1) Container(width: 3, height: 34, color: progress > i ? Colors.green.shade400 : Colors.black12)
-            ]),
-            const SizedBox(width: 10),
-            Expanded(child: Padding(padding: const EdgeInsets.only(top: 2), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('${step['label']}', style: TextStyle(color: done ? navy : Colors.black38, fontWeight: FontWeight.w900, fontSize: 15)),
-              if (at != null) Text(_dateTimeLabel(at), style: const TextStyle(fontSize: 12, color: Colors.black54)),
-              if (event?['note'] != null && '${event?['note']}'.trim().isNotEmpty) Text('${event?['note']}', style: const TextStyle(fontSize: 12))
-            ])))
-          ]);
-        })
-      ]
-    ])));
+    final progress = actual == 'delivered'
+        ? 3
+        : actual == 'dispatched'
+            ? 2
+            : actual == 'assigned'
+                ? 1
+                : (actual == 'packed' || actual == 'confirmed')
+                    ? 0
+                    : -1;
+    return Card(
+        child: Padding(
+            padding: const EdgeInsets.all(16),
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text('Order tracking',
+                  style: TextStyle(
+                      color: navy, fontSize: 17, fontWeight: FontWeight.w900)),
+              const SizedBox(height: 14),
+              for (var i = 0; i < steps.length; i++) ...[
+                Builder(builder: (_) {
+                  final step = steps[i];
+                  final done = progress >= i;
+                  final active = progress == i;
+                  final event = eventFor('${step['key']}');
+                  final at =
+                      event?['at'] ?? (active ? order['updatedAt'] : null);
+                  return Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Column(children: [
+                          Icon(
+                              done
+                                  ? Icons.check_circle
+                                  : step['icon'] as IconData,
+                              color:
+                                  done ? Colors.green.shade600 : Colors.black26,
+                              size: 24),
+                          if (i < steps.length - 1)
+                            Container(
+                                width: 3,
+                                height: 34,
+                                color: progress > i
+                                    ? Colors.green.shade400
+                                    : Colors.black12)
+                        ]),
+                        const SizedBox(width: 10),
+                        Expanded(
+                            child: Padding(
+                                padding: const EdgeInsets.only(top: 2),
+                                child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text('${step['label']}',
+                                          style: TextStyle(
+                                              color:
+                                                  done ? navy : Colors.black38,
+                                              fontWeight: FontWeight.w900,
+                                              fontSize: 15)),
+                                      if (at != null)
+                                        Text(_dateTimeLabel(at),
+                                            style: const TextStyle(
+                                                fontSize: 12,
+                                                color: Colors.black54)),
+                                      if (event?['note'] != null &&
+                                          '${event?['note']}'.trim().isNotEmpty)
+                                        Text('${event?['note']}',
+                                            style:
+                                                const TextStyle(fontSize: 12))
+                                    ])))
+                      ]);
+                })
+              ]
+            ])));
   }
-
 }
 
 class NotificationsPage extends StatefulWidget {
@@ -3347,7 +4016,9 @@ class NotificationsPage extends StatefulWidget {
 class _NotificationsPageState extends State<NotificationsPage> {
   late Future<List<dynamic>> future = Api.orders();
   Future<void> refresh() async {
-    setState(() { future = Api.orders(); });
+    setState(() {
+      future = Api.orders();
+    });
     await future;
   }
 
@@ -3565,14 +4236,17 @@ class _ProductListPageState extends State<ProductListPage> {
             Expanded(
               child: InkWell(
                 onTap: () => _editProduct(Map<String, dynamic>.from(p)),
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start,
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                  Text('${p['name'] ?? 'Product'}',
-                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                  const SizedBox(height: 4),
-                  Text('₹${_productPrice(p)} • ${p['stockUnits'] ?? 0} pieces',
-                      style: const TextStyle(fontSize: 12)),
-                ]),
+                      Text('${p['name'] ?? 'Product'}',
+                          style: const TextStyle(
+                              fontWeight: FontWeight.bold, fontSize: 16)),
+                      const SizedBox(height: 4),
+                      Text(
+                          '₹${_productPrice(p)} • ${p['stockUnits'] ?? 0} pieces',
+                          style: const TextStyle(fontSize: 12)),
+                    ]),
               ),
             ),
             IconButton(
@@ -3858,18 +4532,22 @@ class _CartPageState extends State<CartPage> {
   Map<String, dynamic>? selectedCoupon;
   Timer? _couponRefreshTimer;
   int get couponDiscountPaise {
-    final discount = int.tryParse('${selectedCoupon?['discountPaise'] ?? 0}') ?? 0;
-    final minimum = int.tryParse('${selectedCoupon?['minOrderPaise'] ?? 0}') ?? 0;
+    final discount =
+        int.tryParse('${selectedCoupon?['discountPaise'] ?? 0}') ?? 0;
+    final minimum =
+        int.tryParse('${selectedCoupon?['minOrderPaise'] ?? 0}') ?? 0;
     return selectedCoupon != null && CartStore.totalPaise >= minimum
         ? discount.clamp(0, CartStore.totalPaise)
         : 0;
   }
+
   int get payablePaise => CartStore.totalPaise - couponDiscountPaise;
   @override
   void initState() {
     super.initState();
     _loadCoupons();
-    _couponRefreshTimer = Timer.periodic(const Duration(seconds: 15), (_) => _loadCoupons());
+    _couponRefreshTimer =
+        Timer.periodic(const Duration(seconds: 15), (_) => _loadCoupons());
   }
 
   Future<void> _loadCoupons() async {
@@ -4072,7 +4750,8 @@ class _CartPageState extends State<CartPage> {
                                           MainAxisAlignment.spaceBetween,
                                       children: [
                                         const Text('Coupon discount',
-                                            style: TextStyle(color: Colors.green)),
+                                            style:
+                                                TextStyle(color: Colors.green)),
                                         Text('- ${_money(couponDiscountPaise)}',
                                             style: const TextStyle(
                                                 color: Colors.green,
@@ -4104,59 +4783,69 @@ class _CartPageState extends State<CartPage> {
                               child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                Row(children: [
-                                  const Icon(Icons.local_offer_rounded,
-                                      color: Color(0xFF9A6500)),
-                                  const SizedBox(width: 8),
-                                  const Expanded(
-                                      child: Text('Coupons & offers',
-                                          style: TextStyle(
-                                              color: navy,
-                                              fontWeight: FontWeight.w900))),
-                                  IconButton(
-                                      tooltip: 'Refresh active coupons',
-                                      onPressed: busy ? null : _loadCoupons,
-                                      icon: const Icon(Icons.refresh_rounded)),
-                                  if (selectedCoupon != null)
-                                    TextButton(
-                                        onPressed: () => setState(
-                                            () => selectedCoupon = null),
-                                        child: const Text('Remove'))
-                                ]),
-                                if (coupons.isEmpty)
-                                  const Padding(
-                                      padding: EdgeInsets.only(bottom: 8),
-                                      child: Text(
-                                          'No active coupons available right now.'))
-                                else
-                                  DropdownButtonFormField<String>(
-                                      value: selectedCoupon?['code']?.toString(),
-                                      isExpanded: true,
-                                      decoration: const InputDecoration(
-                                          labelText: 'Select a coupon',
-                                          prefixIcon: Icon(
-                                              Icons.confirmation_number_outlined)),
-                                      items: [
-                                        const DropdownMenuItem<String>(
-                                            value: '', child: Text('Do not apply coupon')),
-                                        for (final c in coupons.whereType<Map>())
-                                          DropdownMenuItem<String>(
-                                              value: '${c['code']}',
-                                              child: Text(
-                                                  '${c['name']} • ${_money(c['discountPaise'])} off • Min ${_money(c['minOrderPaise'] ?? 0)}'))
-                                      ],
-                                      onChanged: (v) => setState(() => selectedCoupon =
-                                          v == null || v.isEmpty
-                                              ? null
-                                              : Map<String, dynamic>.from(coupons
-                                                  .firstWhere((c) => c['code'] == v)))),
-                                if (selectedCoupon != null && couponDiscountPaise == 0)
-                                  const Padding(
-                                      padding: EdgeInsets.only(top: 6),
-                                      child: Text(
-                                          'Minimum order value is not reached for this coupon.',
-                                          style: TextStyle(color: Colors.deepOrange)))
-                              ]))),
+                                    Row(children: [
+                                      const Icon(Icons.local_offer_rounded,
+                                          color: Color(0xFF9A6500)),
+                                      const SizedBox(width: 8),
+                                      const Expanded(
+                                          child: Text('Coupons & offers',
+                                              style: TextStyle(
+                                                  color: navy,
+                                                  fontWeight:
+                                                      FontWeight.w900))),
+                                      IconButton(
+                                          tooltip: 'Refresh active coupons',
+                                          onPressed: busy ? null : _loadCoupons,
+                                          icon: const Icon(
+                                              Icons.refresh_rounded)),
+                                      if (selectedCoupon != null)
+                                        TextButton(
+                                            onPressed: () => setState(
+                                                () => selectedCoupon = null),
+                                            child: const Text('Remove'))
+                                    ]),
+                                    if (coupons.isEmpty)
+                                      const Padding(
+                                          padding: EdgeInsets.only(bottom: 8),
+                                          child: Text(
+                                              'No active coupons available right now.'))
+                                    else
+                                      DropdownButtonFormField<String>(
+                                          value: selectedCoupon?['code']
+                                              ?.toString(),
+                                          isExpanded: true,
+                                          decoration: const InputDecoration(
+                                              labelText: 'Select a coupon',
+                                              prefixIcon: Icon(Icons
+                                                  .confirmation_number_outlined)),
+                                          items: [
+                                            const DropdownMenuItem<String>(
+                                                value: '',
+                                                child: Text(
+                                                    'Do not apply coupon')),
+                                            for (final c
+                                                in coupons.whereType<Map>())
+                                              DropdownMenuItem<String>(
+                                                  value: '${c['code']}',
+                                                  child: Text(
+                                                      '${c['name']} • ${_money(c['discountPaise'])} off • Min ${_money(c['minOrderPaise'] ?? 0)}'))
+                                          ],
+                                          onChanged: (v) => setState(() =>
+                                              selectedCoupon = v == null ||
+                                                      v.isEmpty
+                                                  ? null
+                                                  : Map<String, dynamic>.from(
+                                                      coupons.firstWhere((c) =>
+                                                          c['code'] == v)))),
+                                    if (selectedCoupon != null &&
+                                        couponDiscountPaise == 0)
+                                      const Padding(
+                                          padding: EdgeInsets.only(top: 6),
+                                          child: Text(
+                                              'Minimum order value is not reached for this coupon.',
+                                              style: TextStyle(
+                                                  color: Colors.deepOrange)))
+                                  ]))),
                       const SizedBox(height: 18),
                       const Text('Choose payment method',
                           style: TextStyle(
@@ -4654,65 +5343,105 @@ class ReportsPage extends StatelessWidget {
   const ReportsPage({super.key});
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(
-            title: const Text('Reports'),
-            backgroundColor: navy,
-            foregroundColor: Colors.white),
-        body: FutureBuilder<List<dynamic>>(
-          future: Api.routeReports(),
-          builder: (_, snap) {
-            if (snap.connectionState == ConnectionState.waiting)
-              return const Center(child: CircularProgressIndicator());
-            if (snap.hasError)
-              return _state('Reports unavailable', '${snap.error}',
-                  icon: Icons.analytics_outlined);
-            final rows = snap.data ?? [];
-            final orderCount = rows.fold<int>(0, (sum, r) =>
-                sum + (int.tryParse('${r['orders'] ?? 0}') ?? 0));
-            final value = rows.fold<int>(0, (sum, r) =>
-                sum + (int.tryParse('${r['valuePaise'] ?? 0}') ?? 0));
-            return RefreshIndicator(
+      appBar: AppBar(
+          title: const Text('Reports'),
+          backgroundColor: navy,
+          foregroundColor: Colors.white),
+      body: FutureBuilder<List<dynamic>>(
+        future: Api.routeReports(),
+        builder: (_, snap) {
+          if (snap.connectionState == ConnectionState.waiting)
+            return const Center(child: CircularProgressIndicator());
+          if (snap.hasError)
+            return _state('Reports unavailable', '${snap.error}',
+                icon: Icons.analytics_outlined);
+          final rows = snap.data ?? [];
+          final orderCount = rows.fold<int>(
+              0, (sum, r) => sum + (int.tryParse('${r['orders'] ?? 0}') ?? 0));
+          final value = rows.fold<int>(0,
+              (sum, r) => sum + (int.tryParse('${r['valuePaise'] ?? 0}') ?? 0));
+          return RefreshIndicator(
               onRefresh: () async {},
               child: ListView(padding: const EdgeInsets.all(18), children: [
                 const Text('Business overview',
-                    style: TextStyle(fontSize: 25, fontWeight: FontWeight.w900, color: navy)),
+                    style: TextStyle(
+                        fontSize: 25,
+                        fontWeight: FontWeight.w900,
+                        color: navy)),
                 const SizedBox(height: 5),
-                const Text('Orders and revenue grouped by delivery route and status.',
+                const Text(
+                    'Orders and revenue grouped by delivery route and status.',
                     style: TextStyle(color: Colors.black54)),
                 const SizedBox(height: 16),
                 Row(children: [
-                  Expanded(child: _reportMetric('Reported orders', '$orderCount', Icons.receipt_long, const Color(0xFFEAF2FF))),
+                  Expanded(
+                      child: _reportMetric('Reported orders', '$orderCount',
+                          Icons.receipt_long, const Color(0xFFEAF2FF))),
                   const SizedBox(width: 10),
-                  Expanded(child: _reportMetric('Order value', _money(value), Icons.payments_outlined, const Color(0xFFE8F8F1)))
+                  Expanded(
+                      child: _reportMetric('Order value', _money(value),
+                          Icons.payments_outlined, const Color(0xFFE8F8F1)))
                 ]),
                 const SizedBox(height: 20),
-                const Text('Route breakdown', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: navy)),
+                const Text('Route breakdown',
+                    style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w900,
+                        color: navy)),
                 const SizedBox(height: 8),
                 if (rows.isEmpty)
-                  Card(child: Padding(padding: const EdgeInsets.all(22), child: Column(children: const [
-                    Icon(Icons.analytics_outlined, size: 42, color: blue),
-                    SizedBox(height: 8),
-                    Text('No report data yet', style: TextStyle(fontWeight: FontWeight.w800)),
-                    SizedBox(height: 4),
-                    Text('Reports will appear here after orders are placed.', textAlign: TextAlign.center, style: TextStyle(color: Colors.black54))
-                  ])))
+                  Card(
+                      child: Padding(
+                          padding: const EdgeInsets.all(22),
+                          child: Column(children: const [
+                            Icon(Icons.analytics_outlined,
+                                size: 42, color: blue),
+                            SizedBox(height: 8),
+                            Text('No report data yet',
+                                style: TextStyle(fontWeight: FontWeight.w800)),
+                            SizedBox(height: 4),
+                            Text(
+                                'Reports will appear here after orders are placed.',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(color: Colors.black54))
+                          ])))
                 else
                   for (final r in rows.whereType<Map>())
-                    Card(child: ListTile(
-                        leading: CircleAvatar(backgroundColor: const Color(0xFFEAF2FF), child: const Icon(Icons.route, color: blue)),
-                        title: Text('${r['area'] ?? 'Unknown'} • ${'${r['status'] ?? 'pending'}'.replaceAll('_', ' ').toUpperCase()}', style: const TextStyle(fontWeight: FontWeight.w800)),
-                        subtitle: Text('${r['orders'] ?? 0} orders'),
-                        trailing: Text(_money(r['valuePaise'] ?? 0), style: const TextStyle(fontWeight: FontWeight.bold, color: navy))))
+                    Card(
+                        child: ListTile(
+                            leading: CircleAvatar(
+                                backgroundColor: const Color(0xFFEAF2FF),
+                                child: const Icon(Icons.route, color: blue)),
+                            title: Text(
+                                '${r['area'] ?? 'Unknown'} • ${'${r['status'] ?? 'pending'}'.replaceAll('_', ' ').toUpperCase()}',
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.w800)),
+                            subtitle: Text('${r['orders'] ?? 0} orders'),
+                            trailing: Text(_money(r['valuePaise'] ?? 0),
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.bold, color: navy))))
               ]));
-          },
-        ));
+        },
+      ));
 
-  Widget _reportMetric(String label, String value, IconData icon, Color color) =>
-      Container(padding: const EdgeInsets.all(14), decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(18)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Icon(icon, color: navy), const SizedBox(height: 8),
-        Text(value, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: navy)),
-        Text(label, style: const TextStyle(fontSize: 12, color: Colors.black54))
-      ]));
+  Widget _reportMetric(
+          String label, String value, IconData icon, Color color) =>
+      Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+              color: color, borderRadius: BorderRadius.circular(18)),
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Icon(icon, color: navy),
+            const SizedBox(height: 8),
+            Text(value,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                    fontSize: 18, fontWeight: FontWeight.w900, color: navy)),
+            Text(label,
+                style: const TextStyle(fontSize: 12, color: Colors.black54))
+          ]));
 }
 
 class SettingsPage extends StatelessWidget {
@@ -4759,49 +5488,55 @@ class _CouponPageState extends State<CouponPage> {
     DateTime endsAt = DateTime.now().add(const Duration(days: 365));
     final ok = await showDialog<bool>(
         context: context,
-        builder: (c) => StatefulBuilder(builder: (c, setDialog) => AlertDialog(
-                title: const Text('Create coupon'),
-                content: SingleChildScrollView(
-                    child: Column(children: [
-                  _field(code, 'Coupon code'),
-                  _field(name, 'Coupon name'),
-                  _field(discount, 'Discount (₹)', numeric: true),
-                  _field(minimum, 'Minimum order (₹)', numeric: true),
-                  ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: const Icon(Icons.event_available_outlined),
-                      title: const Text('Start date'),
-                      subtitle: Text(_couponDateLabel(startsAt)),
-                      onTap: () async {
-                        final picked = await showDatePicker(
-                            context: c,
-                            initialDate: startsAt,
-                            firstDate: DateTime.now().subtract(const Duration(days: 1)),
-                            lastDate: DateTime(2100));
-                        if (picked != null) setDialog(() => startsAt = DateTime(picked.year, picked.month, picked.day));
-                      }),
-                  ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: const Icon(Icons.event_outlined),
-                      title: const Text('End date'),
-                      subtitle: Text(_couponDateLabel(endsAt)),
-                      onTap: () async {
-                        final picked = await showDatePicker(
-                            context: c,
-                            initialDate: endsAt,
-                            firstDate: startsAt,
-                            lastDate: DateTime(2100));
-                        if (picked != null) setDialog(() => endsAt = DateTime(picked.year, picked.month, picked.day, 23, 59, 59));
-                      })
-                ])),
-                actions: [
-                  TextButton(
-                      onPressed: () => Navigator.pop(c, false),
-                      child: const Text('Cancel')),
-                  FilledButton(
-                      onPressed: () => Navigator.pop(c, true),
-                      child: const Text('Save'))
-                ])));
+        builder: (c) => StatefulBuilder(
+            builder: (c, setDialog) => AlertDialog(
+                    title: const Text('Create coupon'),
+                    content: SingleChildScrollView(
+                        child: Column(children: [
+                      _field(code, 'Coupon code'),
+                      _field(name, 'Coupon name'),
+                      _field(discount, 'Discount (₹)', numeric: true),
+                      _field(minimum, 'Minimum order (₹)', numeric: true),
+                      ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          leading: const Icon(Icons.event_available_outlined),
+                          title: const Text('Start date'),
+                          subtitle: Text(_couponDateLabel(startsAt)),
+                          onTap: () async {
+                            final picked = await showDatePicker(
+                                context: c,
+                                initialDate: startsAt,
+                                firstDate: DateTime.now()
+                                    .subtract(const Duration(days: 1)),
+                                lastDate: DateTime(2100));
+                            if (picked != null)
+                              setDialog(() => startsAt = DateTime(
+                                  picked.year, picked.month, picked.day));
+                          }),
+                      ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          leading: const Icon(Icons.event_outlined),
+                          title: const Text('End date'),
+                          subtitle: Text(_couponDateLabel(endsAt)),
+                          onTap: () async {
+                            final picked = await showDatePicker(
+                                context: c,
+                                initialDate: endsAt,
+                                firstDate: startsAt,
+                                lastDate: DateTime(2100));
+                            if (picked != null)
+                              setDialog(() => endsAt = DateTime(picked.year,
+                                  picked.month, picked.day, 23, 59, 59));
+                          })
+                    ])),
+                    actions: [
+                      TextButton(
+                          onPressed: () => Navigator.pop(c, false),
+                          child: const Text('Cancel')),
+                      FilledButton(
+                          onPressed: () => Navigator.pop(c, true),
+                          child: const Text('Save'))
+                    ])));
     if (ok != true) return;
     try {
       await Api.saveCoupon({
@@ -4815,7 +5550,9 @@ class _CouponPageState extends State<CouponPage> {
         'endsAt': endsAt.toUtc().toIso8601String(),
         'active': true
       });
-      setState(() { future = Api.adminCoupons(); });
+      setState(() {
+        future = Api.adminCoupons();
+      });
     } catch (e) {
       if (mounted) _snack(context, e.toString());
     }
@@ -4873,7 +5610,9 @@ class _CouponPageState extends State<CouponPage> {
                                 color: Colors.red),
                             onPressed: () async {
                               await Api.deleteCoupon('${c['id'] ?? c['_id']}');
-                              setState(() { future = Api.adminCoupons(); });
+                              setState(() {
+                                future = Api.adminCoupons();
+                              });
                             })))
             ]);
           }));
@@ -4891,6 +5630,25 @@ class AdminManagementPage extends StatelessWidget {
         const Text(
             'Review delivery-partner applications and manage retailer accounts and purchases.'),
         const SizedBox(height: 18),
+        _ManagementCard(
+            icon: Icons.map_outlined,
+            title: 'State • district • block controls',
+            subtitle: 'Enable or disable registration locations',
+            onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                    builder: (_) => const AdminLocationSettingsPage()))),
+        const SizedBox(height: 12),
+        _ManagementCard(
+            icon: Icons.verified_user_outlined,
+            title: 'Account approvals',
+            subtitle:
+                'Approve or reject new retailer and delivery applications',
+            onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                    builder: (_) => const AccountApprovalPage()))),
+        const SizedBox(height: 12),
         _ManagementCard(
             icon: Icons.local_shipping_outlined,
             title: 'Delivery partners',
@@ -4910,6 +5668,209 @@ class AdminManagementPage extends StatelessWidget {
                 MaterialPageRoute(
                     builder: (_) => const RetailerManagementPage()))),
       ]);
+}
+
+class AdminLocationSettingsPage extends StatefulWidget {
+  const AdminLocationSettingsPage({super.key});
+  @override
+  State<AdminLocationSettingsPage> createState() =>
+      _AdminLocationSettingsPageState();
+}
+
+class _AdminLocationSettingsPageState extends State<AdminLocationSettingsPage> {
+  List<Map<String, dynamic>> locations = [];
+  int selected = 0;
+  bool loading = true, busy = false;
+  String? error;
+  @override
+  void initState() {
+    super.initState();
+    load();
+  }
+
+  Future<void> load() async {
+    try {
+      final data = await Api.locations();
+      locations = (data['locations'] as List? ?? [])
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .toList();
+      if (locations.isEmpty) error = 'Server returned no locations.';
+    } catch (e) {
+      error = '$e';
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  Map<String, dynamic>? get current => locations.isEmpty
+      ? null
+      : locations[selected.clamp(0, locations.length - 1)];
+  Future<void> save() async {
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      await Api.saveAdminLocations(locations);
+      if (mounted)
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Location settings saved')));
+    } catch (e) {
+      if (mounted) setState(() => error = '$e');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  void setChildren(List<dynamic> children, bool value) {
+    for (final child in children.whereType<Map>()) {
+      child['enabled'] = value;
+      final blocks = child['blocks'];
+      if (blocks is List)
+        for (final b in blocks.whereType<Map>()) {
+          b['enabled'] = value;
+        }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (loading)
+      return Scaffold(
+          appBar: AppBar(title: const Text('Location controls')),
+          body: const Center(child: CircularProgressIndicator()));
+    final state = current;
+    return Scaffold(
+        appBar: AppBar(title: const Text('Location controls'), actions: [
+          TextButton(
+              onPressed: busy || locations.isEmpty ? null : save,
+              child: const Text('SAVE'))
+        ]),
+        body: state == null
+            ? Center(child: Text(error ?? 'No locations loaded'))
+            : ListView(padding: const EdgeInsets.all(14), children: [
+                const Text(
+                    'Choose a state, then enable/disable its districts and blocks. Save changes to apply them to registration.',
+                    style: TextStyle(color: Colors.black54)),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<int>(
+                    value: selected,
+                    decoration: const InputDecoration(labelText: 'State'),
+                    items: [
+                      for (int i = 0; i < locations.length; i++)
+                        DropdownMenuItem(
+                            value: i, child: Text('${locations[i]['state']}'))
+                    ],
+                    onChanged:
+                        busy ? null : (v) => setState(() => selected = v ?? 0)),
+                SwitchListTile(
+                    title: Text('${state['state']}'),
+                    subtitle:
+                        const Text('Enable this state for new registrations'),
+                    value: state['enabled'] == true,
+                    onChanged: busy
+                        ? null
+                        : (v) => setState(() {
+                              state['enabled'] = v;
+                              if (!v)
+                                setChildren(
+                                    state['districts'] as List? ?? [], false);
+                            })),
+                if (error != null)
+                  Padding(
+                      padding: const EdgeInsets.all(8),
+                      child: Text(error!,
+                          style: const TextStyle(color: Colors.red))),
+                if (busy) const LinearProgressIndicator(),
+                for (final district
+                    in (state['districts'] as List? ?? []).whereType<Map>())
+                  ExpansionTile(
+                      key: ValueKey('${state['state']}/${district['name']}'),
+                      title: Text('${district['name']}'),
+                      initiallyExpanded: false,
+                      leading: Switch(
+                          value: district['enabled'] == true,
+                          onChanged: busy || state['enabled'] != true
+                              ? null
+                              : (v) => setState(() {
+                                    district['enabled'] = v;
+                                    setChildren(
+                                        district['blocks'] as List? ?? [], v);
+                                  })),
+                      children: [
+                        for (final block in (district['blocks'] as List? ?? [])
+                            .whereType<Map>())
+                          CheckboxListTile(
+                              title: Text('${block['name']}'),
+                              dense: true,
+                              value: block['enabled'] == true,
+                              onChanged: busy ||
+                                      state['enabled'] != true ||
+                                      district['enabled'] != true
+                                  ? null
+                                  : (v) => setState(
+                                      () => block['enabled'] = v == true))
+                      ]),
+              ]));
+  }
+}
+
+class AccountApprovalPage extends StatefulWidget {
+  const AccountApprovalPage({super.key});
+  @override
+  State<AccountApprovalPage> createState() => _AccountApprovalPageState();
+}
+
+class _AccountApprovalPageState extends State<AccountApprovalPage> {
+  late Future<List<dynamic>> accounts = Api.pendingAccounts();
+  bool busy = false;
+  void reload() => setState(() => accounts = Api.pendingAccounts());
+  Future<void> decide(Map account, bool approve) async {
+    setState(() => busy = true);
+    try {
+      await Api.decideAccount('${account['id'] ?? account['_id']}', approve);
+      reload();
+    } catch (e) {
+      if (mounted) _snack(context, '$e');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+      appBar: AppBar(title: const Text('Account approvals'), actions: [
+        IconButton(onPressed: reload, icon: const Icon(Icons.refresh))
+      ]),
+      body: FutureBuilder<List<dynamic>>(
+          future: accounts,
+          builder: (c, s) {
+            if (s.connectionState == ConnectionState.waiting)
+              return const Center(child: CircularProgressIndicator());
+            final rows = s.data ?? [];
+            if (rows.isEmpty)
+              return const Center(child: Text('No accounts awaiting approval'));
+            return ListView(children: [
+              for (final a in rows.whereType<Map>())
+                Card(
+                    margin: const EdgeInsets.all(10),
+                    child: ListTile(
+                        title: Text(
+                            '${a['name'] ?? 'Account'} • ${'${a['role']}'.toUpperCase()}'),
+                        subtitle: Text(
+                            '${a['phone'] ?? ''}\n${a['state'] ?? ''} ${a['district'] ?? ''} ${a['block'] ?? ''}'),
+                        isThreeLine: true,
+                        trailing: Wrap(children: [
+                          IconButton(
+                              onPressed: busy ? null : () => decide(a, false),
+                              icon: const Icon(Icons.close, color: Colors.red)),
+                          IconButton(
+                              onPressed: busy ? null : () => decide(a, true),
+                              icon:
+                                  const Icon(Icons.check, color: Colors.green))
+                        ])))
+            ]);
+          }));
 }
 
 class _ManagementCard extends StatelessWidget {
@@ -4945,7 +5906,9 @@ class DeliveryApprovalPage extends StatefulWidget {
 class _DeliveryApprovalPageState extends State<DeliveryApprovalPage> {
   late Future<List<dynamic>> accounts = Api.adminDeliveryAccounts();
   bool busy = false;
-  void reload() => setState(() { accounts = Api.adminDeliveryAccounts(); });
+  void reload() => setState(() {
+        accounts = Api.adminDeliveryAccounts();
+      });
   String idOf(Map<String, dynamic> account) =>
       '${account['id'] ?? account['_id']}';
 

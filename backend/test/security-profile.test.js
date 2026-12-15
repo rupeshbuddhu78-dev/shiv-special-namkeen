@@ -67,6 +67,14 @@ test('admin retailer list, detail and account lifecycle routes are registered', 
     .filter((layer) => layer.route)
     .map((layer) => ({ path: layer.route.path, methods: layer.route.methods }));
   for (const [path, method] of [
+    ['/api/admin/accounts/pending', 'get'],
+    ['/api/admin/accounts/:id/approve', 'patch'],
+    ['/api/admin/locations', 'put'],
+    ['/api/locations', 'get'],
+    ['/api/orders/:id/return', 'post'],
+    ['/api/orders/:id/return/review', 'patch'],
+    ['/api/orders/:id/return/assign', 'patch'],
+    ['/api/orders/:id/return/status', 'patch'],
     ['/api/admin/retailers', 'get'],
     ['/api/admin/retailers/list', 'get'],
     ['/api/admin/retailers/:id', 'delete'],
@@ -80,4 +88,10 @@ test('admin retailer list, detail and account lifecycle routes are registered', 
   ]) {
     assert.ok(registered.some((route) => route.path === path && route.methods[method]), `${method.toUpperCase()} ${path} is missing`);
   }
+});
+
+test('SMS OTP and one-time password-reset routes replace email OTP endpoints', () => {
+  const routes = app._router.stack.filter((layer) => layer.route).map((layer) => ({ path: layer.route.path, methods: layer.route.methods }));
+  for (const [path, method] of [['/api/auth/otp/send','post'], ['/api/auth/otp/verify','post'], ['/api/auth/password/reset','post']]) assert.ok(routes.some((r) => r.path === path && r.methods[method]), `${method.toUpperCase()} ${path} is missing`);
+  assert.ok(!routes.some((r) => r.path.includes('email-otp') || r.path === '/api/auth/email/otp'));
 });
