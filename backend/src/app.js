@@ -445,13 +445,28 @@ app.patch('/api/admin/retailers/:id/status', auth, allow('admin'), async (req, r
 
 app.delete('/api/admin/retailers/:id', auth, allow('admin'), async (req, res) => {
   if (!/^[a-f\d]{24}$/i.test(req.params.id)) return res.status(400).json({ error: 'Invalid retailer ID' });
-  const retailer = await User.findOneAndUpdate(
-    { _id: req.params.id, role: 'retailer', accountStatus: { $ne: 'deleted' } },
-    { $set: { accountStatus: 'deleted', fcmTokens: [] }, $inc: { sessionVersion: 1 } },
-    { new: true },
-  );
+  const retailer = await User.findOne({ _id: req.params.id, role: 'retailer' });
   if (!retailer) return res.status(404).json({ error: 'Retailer not found' });
-  res.json({ ok: true, account: profile(retailer), message: 'Account deactivated; purchase history is retained.' });
+  const retailerId = retailer._id;
+  const phone = retailer.phone;
+  const avatarUrl = retailer.avatarUrl;
+
+  // Keep financial/order records for business history, but erase their link to
+  // the retailer and any retailer-supplied return details.
+  await Order.updateMany(
+    { retailer: retailerId },
+    { $set: { retailer: null, 'returnRequest.upiId': '' }, $unset: { 'returnRequest.reason': 1 } },
+  );
+  await Order.updateMany(
+    { 'statusHistory.changedBy': retailerId },
+    { $set: { 'statusHistory.$[event].changedBy': null } },
+    { arrayFilters: [{ 'event.changedBy': retailerId }] },
+  );
+  if (phone) await OtpChallenge.deleteMany({ destination: phone });
+  const deletion = await User.deleteOne({ _id: retailerId, role: 'retailer' });
+  if (!deletion.deletedCount) return res.status(404).json({ error: 'Retailer not found' });
+  if (avatarUrl) await destroyCloudinaryUrls([avatarUrl]);
+  res.json({ ok: true, message: 'Retailer account and phone data permanently deleted; order history is retained without retailer-identifying details.' });
 });
 
 const upload = multer({

@@ -6597,7 +6597,7 @@ class _RetailerDetailPageState extends State<RetailerDetailPage> {
   Future<void> deleteAccount() async {
     if (!await confirmAccountAction(
         'Delete retailer account?',
-        'This disables sign-in and revokes existing sessions. Purchase history remains available to admins.',
+        'This permanently deletes the retailer profile and phone number, removes OTP records, and revokes sign-in. Order history is retained without retailer-identifying details.',
         'Delete account')) return;
     setState(() => saving = true);
     try {
@@ -6667,10 +6667,11 @@ class _RetailerDetailPageState extends State<RetailerDetailPage> {
                                       child: Text(accountStatus == 'suspended'
                                           ? 'Reactivate'
                                           : 'Suspend')),
-                                if (accountStatus != 'deleted')
-                                  TextButton(
-                                      onPressed: saving ? null : deleteAccount,
-                                      child: const Text('Delete account')),
+                                TextButton(
+                                    onPressed: saving ? null : deleteAccount,
+                                    child: Text(accountStatus == 'deleted'
+                                        ? 'Permanently erase data'
+                                        : 'Delete account')),
                               ]),
                             ]))),
                 if (editing && accountStatus != 'deleted')
