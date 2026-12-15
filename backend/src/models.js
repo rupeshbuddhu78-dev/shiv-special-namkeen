@@ -15,6 +15,16 @@ export const Product = mongoose.model('Product', new mongoose.Schema({ name: { t
 const orderEventSchema = new mongoose.Schema({ status: { type: String, required: true }, note: { type: String, default: '' }, changedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null }, at: { type: Date, default: Date.now } }, { _id: false });
 export const Order = mongoose.model('Order', new mongoose.Schema({ orderNo: { type: String, unique: true }, retailer: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }, deliveryAgent: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null }, items: [{ product: { type: mongoose.Schema.Types.ObjectId, ref: 'Product' }, name: String, imageUrl: String, imageUrls: { type: [String], default: [] }, packaging: String, quantity: Number, unitPricePaise: Number, conversionUnits: Number }], totalPaise: Number, discountPaise: { type: Number, default: 0 }, couponCode: { type: String, default: '' }, status: { type: String, default: 'pending', enum: ['payment_pending', 'pending', 'confirmed', 'packed', 'assigned', 'dispatched', 'delivered', 'cancelled'] }, statusHistory: { type: [orderEventSchema], default: [] }, paymentMethod: String, deliveredAt: Date, returnRequest: { status: { type: String, enum: ['none', 'requested', 'accepted', 'rejected', 'picked_up', 'received', 'refund_pending', 'refunded', 'paid'], default: 'none' }, requestedAt: Date, reason: String, refundMethod: { type: String, enum: ['cash', 'upi'] }, upiId: String, pickupAgent: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null }, pickupAt: Date, receivedAt: Date, refundedAt: Date, refundReference: String, adminNote: String } }, { timestamps: true }));
 
+// Cursor pagination uses compound tie-breaker sorts to avoid duplicates when timestamps match.
+User.schema.index({ role: 1, createdAt: -1, _id: -1 });
+User.schema.index({ role: 1, approvalStatus: 1, createdAt: -1, _id: -1 });
+Product.schema.index({ active: 1, name: 1, _id: 1 });
+Order.schema.index({ createdAt: -1, _id: -1 });
+Order.schema.index({ retailer: 1, createdAt: -1, _id: -1 });
+Order.schema.index({ deliveryAgent: 1, createdAt: -1, _id: -1 });
+Order.schema.index({ status: 1, createdAt: -1, _id: -1 });
+Order.schema.index({ 'returnRequest.pickupAgent': 1, 'returnRequest.status': 1, createdAt: -1, _id: -1 });
+
 export const OtpChallenge = mongoose.model('OtpChallenge', new mongoose.Schema({
   requestId: { type: String, unique: true, index: true },
   destination: { type: String, required: true, index: true },

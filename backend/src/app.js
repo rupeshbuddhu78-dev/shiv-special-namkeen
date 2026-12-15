@@ -13,6 +13,7 @@ import { config } from './config.js';
 import { notifyAdminsOfNewOrder, notifyAdminsOfOrderUpdate, notifyDeliveryAgent, notifyRetailerOfOrderUpdate, registerDevice, unregisterDevice } from './notifications.js';
 import { createOrderNumber } from './order-number.js';
 import { createOtpSendHandler } from './otp-send-handler.js';
+import { parsePagination, pageFromRows, withCursorFilter } from './pagination.js';
 
 export const app = express();
 export const SAMASTIPUR_SERVICE_AREAS = Object.freeze([
@@ -261,9 +262,14 @@ app.patch('/api/users/me', auth, async (req, res) => {
 });
 
 const deliveryProjection = '-passwordHash -fcmTokens';
-app.get('/api/admin/accounts/pending', auth, allow('admin'), async (_, res) => {
-  const accounts = await User.find({ role: { $in: ['retailer','delivery'] }, approvalStatus: 'pending', accountStatus: { $ne: 'deleted' } }).select(deliveryProjection).sort({ createdAt: -1 }).lean();
-  res.json(accounts);
+app.get('/api/admin/accounts/pending', auth, allow('admin'), async (req, res) => {
+  const pagination = parsePagination(req);
+  if (pagination?.error) return res.status(400).json({ error: pagination.error });
+  const filter = { role: { $in: ['retailer','delivery'] }, approvalStatus: 'pending', accountStatus: { $ne: 'deleted' } };
+  const query = User.find(pagination ? withCursorFilter(filter, pagination) : filter).select(deliveryProjection);
+  if (!pagination) return res.json(await query.sort({ createdAt: -1 }).lean());
+  const rows = await query.sort({ createdAt: -1, _id: -1 }).limit(pagination.limit + 1).lean();
+  res.json(pageFromRows(rows, pagination));
 });
 for (const [action, approvalStatus] of [['approve','approved'],['reject','rejected']]) {
   app.patch(`/api/admin/accounts/:id/${action}`, auth, allow('admin'), async (req,res) => {
@@ -275,9 +281,14 @@ for (const [action, approvalStatus] of [['approve','approved'],['reject','reject
 }
 app.get('/api/locations', async (_,res)=>{ const s=await AppSetting.findOne({key:'locations'}).lean(); res.json({locations:s?s.locations:DEFAULT_LOCATIONS, source:s?'admin':'lgd', observedOn:'2026-12-08'}); });
 app.put('/api/admin/locations', auth, allow('admin'), async (req,res)=>{ try { const locations=z.array(z.object({state:z.string().trim().min(2),enabled:z.boolean(),districts:z.array(z.object({name:z.string().trim().min(2),enabled:z.boolean(),blocks:z.array(z.object({name:z.string().trim().min(1),enabled:z.boolean()}))}))})).parse(req.body?.locations); const setting=await AppSetting.findOneAndUpdate({key:'locations'},{$set:{locations}},{upsert:true,new:true}); res.json({locations:setting.locations}); } catch(e){res.status(400).json({error:e.message});} });
-app.get('/api/admin/delivery-accounts', auth, allow('admin'), async (_, res) => {
-  const accounts = await User.find({ role: 'delivery', accountStatus: { $ne: 'deleted' } }).select(deliveryProjection).sort({ createdAt: -1 }).lean();
-  res.json(accounts);
+app.get('/api/admin/delivery-accounts', auth, allow('admin'), async (req, res) => {
+  const pagination = parsePagination(req);
+  if (pagination?.error) return res.status(400).json({ error: pagination.error });
+  const filter = { role: 'delivery', accountStatus: { $ne: 'deleted' } };
+  const query = User.find(pagination ? withCursorFilter(filter, pagination) : filter).select(deliveryProjection);
+  if (!pagination) return res.json(await query.sort({ createdAt: -1 }).lean());
+  const rows = await query.sort({ createdAt: -1, _id: -1 }).limit(pagination.limit + 1).lean();
+  res.json(pageFromRows(rows, pagination));
 });
 app.get('/api/admin/delivery-accounts/stats', auth, allow('admin'), async (_, res) => {
   const [counts, delivered] = await Promise.all([
@@ -297,12 +308,26 @@ for (const [action, approvalStatus] of [['approve', 'approved'], ['reject', 'rej
 }
 
 app.get('/api/admin/delivery-accounts/:id/details', auth, allow('admin'), async (req, res) => {
-  if (!/^[a-f\d]{24}$/i.test(req.params.id)) return res.status(400).json({ error: 'Invalid delivery account ID' });
+  if (!/^[a-f\d]{24}$/i.test(req.params.id)) return res.status(400).json({ error: 'Invalid account ID' });
+  const pagination = parsePagination(req);
+  if (pagination?.error) return res.status(400).json({ error: pagination.error });
   const account = await User.findOne({ _id: req.params.id, role: 'delivery' }).select(deliveryProjection).lean();
   if (!account) return res.status(404).json({ error: 'Delivery account not found' });
-  const orders = await Order.find({ deliveryAgent: account._id }).populate('retailer', 'name phone').sort({ createdAt: -1 }).limit(100).lean();
-  const summary = { orderCount: orders.length, deliveredCount: orders.filter((order) => order.status === 'delivered').length, activeCount: orders.filter((order) => !['delivered', 'cancelled'].includes(order.status)).length };
-  res.json({ account: profile(account), summary, orders });
+  const filter = { deliveryAgent: account._id };
+  const ordersQuery = Order.find(pagination ? withCursorFilter(filter, pagination) : filter).populate('retailer', 'name phone');
+  const [rows, stats] = await Promise.all([
+    pagination
+      ? ordersQuery.sort({ createdAt: -1, _id: -1 }).limit(pagination.limit + 1).lean()
+      : ordersQuery.sort({ createdAt: -1 }).limit(100).lean(),
+    Order.aggregate([
+      { $match: filter },
+      { $group: { _id: null, orderCount: { $sum: 1 }, deliveredCount: { $sum: { $cond: [{ $eq: ['$status', 'delivered'] }, 1, 0] } }, activeCount: { $sum: { $cond: [{ $not: [{ $in: ['$status', ['delivered', 'cancelled']] }] }, 1, 0] } } } },
+    ]),
+  ]);
+  const summary = { orderCount: stats[0]?.orderCount || 0, deliveredCount: stats[0]?.deliveredCount || 0, activeCount: stats[0]?.activeCount || 0 };
+  if (!pagination) return res.json({ account: profile(account), summary, orders: rows });
+  const page = pageFromRows(rows, pagination);
+  res.json({ account: profile(account), summary, orders: page.items, nextCursor: page.nextCursor, hasMore: page.hasMore });
 });
 
 app.patch('/api/admin/delivery-accounts/:id/profile', auth, allow('admin'), async (req, res) => {
@@ -348,9 +373,17 @@ for (const rolePath of ['delivery-accounts']) {
 }
 
 const retailerOrderMatch = { status: { $nin: ['payment_pending', 'cancelled'] } };
-const listAdminRetailers = async (_, res) => {
-  const accounts = await User.find({ role: 'retailer' }).select(deliveryProjection).sort({ createdAt: -1 }).lean();
-  const ids = accounts.map((account) => account._id);
+const listAdminRetailers = async (req, res) => {
+  const pagination = parsePagination(req);
+  if (pagination?.error) return res.status(400).json({ error: pagination.error });
+  const retailerFilter = { role: 'retailer' };
+  const accountsQuery = User.find(pagination ? withCursorFilter(retailerFilter, pagination) : retailerFilter).select(deliveryProjection);
+  const accounts = pagination
+    ? await accountsQuery.sort({ createdAt: -1, _id: -1 }).limit(pagination.limit + 1).lean()
+    : await accountsQuery.sort({ createdAt: -1 }).lean();
+  const page = pagination ? pageFromRows(accounts, pagination) : null;
+  const visibleAccounts = page ? page.items : accounts;
+  const ids = visibleAccounts.map((account) => account._id);
   const totals = ids.length ? await Order.aggregate([
     { $match: { retailer: { $in: ids }, ...retailerOrderMatch } },
     { $unwind: { path: '$items', preserveNullAndEmptyArrays: true } },
@@ -366,7 +399,7 @@ const listAdminRetailers = async (_, res) => {
     } },
   ]) : [];
   const byRetailer = new Map(totals.map((entry) => [String(entry._id), entry]));
-  const retailers = accounts.map((account) => {
+  const retailers = visibleAccounts.map((account) => {
     const summary = byRetailer.get(String(account._id)) || {};
     return {
       ...profile(account),
@@ -376,14 +409,15 @@ const listAdminRetailers = async (_, res) => {
       lastOrderAt: summary.lastOrderAt || null,
     };
   });
-  const counts = {
-    total: retailers.length,
-    active: retailers.filter((retailer) => (retailer.accountStatus || 'active') === 'active').length,
-    suspended: retailers.filter((retailer) => retailer.accountStatus === 'suspended').length,
-    deleted: retailers.filter((retailer) => retailer.accountStatus === 'deleted').length,
-    pending: retailers.filter((retailer) => (retailer.approvalStatus || 'approved') === 'pending').length,
-  };
-  res.json({ count: counts.active, counts, retailers });
+  const [total, active, suspended, deleted, pending] = await Promise.all([
+    User.countDocuments(retailerFilter),
+    User.countDocuments({ ...retailerFilter, accountStatus: { $in: [null, 'active'] } }),
+    User.countDocuments({ ...retailerFilter, accountStatus: 'suspended' }),
+    User.countDocuments({ ...retailerFilter, accountStatus: 'deleted' }),
+    User.countDocuments({ ...retailerFilter, approvalStatus: 'pending' }),
+  ]);
+  const counts = { total, active, suspended, deleted, pending };
+  res.json({ count: counts.active, counts, retailers, ...(page ? { nextCursor: page.nextCursor, hasMore: page.hasMore } : {}) });
 };
 app.get('/api/admin/retailers', auth, allow('admin'), listAdminRetailers);
 app.get('/api/admin/retailers/list', auth, allow('admin'), listAdminRetailers);
@@ -399,19 +433,29 @@ for (const [action, approvalStatus] of [['approve', 'approved'], ['reject', 'rej
 
 app.get('/api/admin/retailers/:id/orders', auth, allow('admin'), async (req, res) => {
   if (!/^[a-f\d]{24}$/i.test(req.params.id)) return res.status(400).json({ error: 'Invalid retailer ID' });
+  const pagination = parsePagination(req);
+  if (pagination?.error) return res.status(400).json({ error: pagination.error });
   const retailer = await User.findOne({ _id: req.params.id, role: 'retailer' }).select(deliveryProjection).lean();
   if (!retailer) return res.status(404).json({ error: 'Retailer not found' });
-  const orders = await Order.find({ retailer: retailer._id, ...retailerOrderMatch })
-    .populate('items.product', 'name imageUrl imageUrls')
-    .sort({ createdAt: -1 })
-    .lean();
-  const summary = orders.reduce((total, order) => {
-    total.orderCount += 1;
-    total.totalSpentPaise += order.totalPaise || 0;
-    total.unitsPurchased += (order.items || []).reduce((units, item) => units + (item.quantity || 0) * (item.conversionUnits || 1), 0);
-    return total;
-  }, { orderCount: 0, totalSpentPaise: 0, unitsPurchased: 0 });
-  res.json({ retailer: profile(retailer), summary, orders });
+  const filter = { retailer: retailer._id, ...retailerOrderMatch };
+  const ordersQuery = Order.find(pagination ? withCursorFilter(filter, pagination) : filter).populate('items.product', 'name imageUrl imageUrls');
+  const [rows, summaries] = await Promise.all([
+    pagination
+      ? ordersQuery.sort({ createdAt: -1, _id: -1 }).limit(pagination.limit + 1).lean()
+      : ordersQuery.sort({ createdAt: -1 }).lean(),
+    Order.aggregate([
+      { $match: filter },
+      { $unwind: { path: '$items', preserveNullAndEmptyArrays: true } },
+      { $group: { _id: '$_id', totalPaise: { $first: { $ifNull: ['$totalPaise', 0] } }, units: { $sum: { $multiply: [{ $ifNull: ['$items.quantity', 0] }, { $ifNull: ['$items.conversionUnits', 1] }] } } } },
+      { $group: { _id: null, orderCount: { $sum: 1 }, totalSpentPaise: { $sum: '$totalPaise' }, unitsPurchased: { $sum: '$units' } } },
+    ]),
+  ]);
+  const summary = summaries[0]
+    ? { orderCount: summaries[0].orderCount, totalSpentPaise: summaries[0].totalSpentPaise, unitsPurchased: summaries[0].unitsPurchased }
+    : { orderCount: 0, totalSpentPaise: 0, unitsPurchased: 0 };
+  if (!pagination) return res.json({ retailer: profile(retailer), summary, orders: rows });
+  const page = pageFromRows(rows, pagination);
+  res.json({ retailer: profile(retailer), summary, orders: page.items, nextCursor: page.nextCursor, hasMore: page.hasMore });
 });
 
 app.patch('/api/admin/retailers/:id', auth, allow('admin'), async (req, res) => {
@@ -564,9 +608,14 @@ const productSchema = z.object({
 });
 
 app.get('/api/products', auth, allow('admin', 'retailer'), async (req, res) => {
-  const query = Product.find({ active: true }).sort({ name: 1 });
+  const pagination = parsePagination(req, 'product');
+  if (pagination?.error) return res.status(400).json({ error: pagination.error });
+  const filter = { active: true };
+  const query = Product.find(pagination ? withCursorFilter(filter, pagination) : filter);
   if (req.user.role === 'retailer') query.select('-stockUnits -wholesalePricePaise');
-  res.json(await query.lean());
+  if (!pagination) return res.json(await query.sort({ name: 1 }).lean());
+  const rows = await query.sort({ name: 1, _id: 1 }).limit(pagination.limit + 1).lean();
+  res.json(pageFromRows(rows, pagination));
 });
 app.post('/api/products', auth, allow('admin'), async (req, res) => {
   try {
@@ -611,17 +660,57 @@ app.post('/api/admin/coupons', auth, allow('admin'), async (req, res) => { try {
 app.patch('/api/admin/coupons/:id', auth, allow('admin'), async (req, res) => { try { const body = couponFields.partial().parse(req.body); if (body.code) body.code = body.code.toUpperCase(); if (body.startsAt && body.endsAt && body.endsAt <= body.startsAt) return res.status(400).json({ error: 'End date must be after start date' }); const coupon = await Coupon.findByIdAndUpdate(req.params.id, body, { new: true, runValidators: true }); if (!coupon) return res.status(404).json({ error: 'Coupon not found' }); res.json(couponPublic(coupon.toObject())); } catch (error) { res.status(400).json({ error: error.message }); } });
 app.delete('/api/admin/coupons/:id', auth, allow('admin'), async (req, res) => { const coupon = await Coupon.findByIdAndDelete(req.params.id); if (!coupon) return res.status(404).json({ error: 'Coupon not found' }); res.json({ ok: true }); });
 
+app.get('/api/admin/dashboard-summary', auth, allow('admin'), async (_, res) => {
+  const [productCount, stock, orderCount] = await Promise.all([
+    Product.countDocuments({ active: true }),
+    Product.aggregate([{ $match: { active: true } }, { $group: { _id: null, stockUnits: { $sum: { $ifNull: ['$stockUnits', 0] } } } }]),
+    Order.countDocuments({ status: { $ne: 'payment_pending' } }),
+  ]);
+  res.json({ productCount, stockUnits: stock[0]?.stockUnits || 0, orderCount });
+});
+
+app.get('/api/admin/finance-summary', auth, allow('admin'), async (_, res) => {
+  const rows = await Order.aggregate([
+    { $match: { status: { $ne: 'payment_pending' } } },
+    { $group: {
+      _id: null,
+      deliveredCount: { $sum: { $cond: [{ $eq: ['$status', 'delivered'] }, 1, 0] } },
+      deliveredPaise: { $sum: { $cond: [{ $eq: ['$status', 'delivered'] }, { $ifNull: ['$totalPaise', 0] }, 0] } },
+      deliveredPieces: { $sum: { $cond: [{ $eq: ['$status', 'delivered'] }, { $reduce: { input: { $ifNull: ['$items', []] }, initialValue: 0, in: { $add: ['$$value', { $multiply: [{ $ifNull: ['$$this.quantity', 0] }, { $ifNull: ['$$this.conversionUnits', 1] }] }] } } }, 0] } },
+      cancelledCount: { $sum: { $cond: [{ $eq: ['$status', 'cancelled'] }, 1, 0] } },
+      cancelledPaise: { $sum: { $cond: [{ $eq: ['$status', 'cancelled'] }, { $ifNull: ['$totalPaise', 0] }, 0] } },
+      pendingCount: { $sum: { $cond: [{ $in: ['$status', ['delivered', 'cancelled']] }, 0, 1] } },
+      pendingPaise: { $sum: { $cond: [{ $in: ['$status', ['delivered', 'cancelled']] }, 0, { $ifNull: ['$totalPaise', 0] }] } },
+    } },
+  ]);
+  res.json(rows[0] || { deliveredCount: 0, deliveredPaise: 0, deliveredPieces: 0, cancelledCount: 0, cancelledPaise: 0, pendingCount: 0, pendingPaise: 0 });
+});
+
 app.get('/api/orders', auth, approvedDelivery, async (req, res) => {
+  const pagination = parsePagination(req);
+  if (pagination?.error) return res.status(400).json({ error: pagination.error });
   const query = req.user.role === 'retailer'
     ? { retailer: req.user.sub }
     : req.user.role === 'delivery' ? { $or: [{ deliveryAgent: req.user.sub, status: { $in: ['confirmed', 'packed', 'assigned', 'dispatched', 'delivered'] } }, { 'returnRequest.pickupAgent': req.user.sub, 'returnRequest.status': { $in: ['accepted','picked_up'] } }] } : { status: { $ne: 'payment_pending' } };
-  const orders = await Order.find(query)
+  const filter = pagination ? withCursorFilter(query, pagination) : query;
+  const ordersQuery = Order.find(filter)
     .populate('retailer', 'name phone address area')
     .populate('deliveryAgent', 'name phone area address')
-    .populate('items.product', 'name imageUrl imageUrls')
-    .sort({ createdAt: -1 })
-    .lean();
-  res.json(orders);
+    .populate('items.product', 'name imageUrl imageUrls');
+  if (!pagination) return res.json(await ordersQuery.sort({ createdAt: -1 }).lean());
+  const rows = await ordersQuery.sort({ createdAt: -1, _id: -1 }).limit(pagination.limit + 1).lean();
+  res.json(pageFromRows(rows, pagination));
+});
+
+app.get('/api/orders/summary', auth, approvedDelivery, async (req, res) => {
+  const filter = req.user.role === 'retailer'
+    ? { retailer: req.user.sub }
+    : { $or: [{ deliveryAgent: req.user.sub, status: { $in: ['confirmed', 'packed', 'assigned', 'dispatched', 'delivered'] } }, { 'returnRequest.pickupAgent': req.user.sub, 'returnRequest.status': { $in: ['accepted', 'picked_up'] } }] };
+  const rows = await Order.aggregate([
+    { $match: filter },
+    { $group: { _id: null, totalCount: { $sum: 1 }, activeCount: { $sum: { $cond: [{ $in: ['$status', ['confirmed', 'packed', 'assigned', 'dispatched']] }, 1, 0] } }, deliveredCount: { $sum: { $cond: [{ $eq: ['$status', 'delivered'] }, 1, 0] } } } },
+  ]);
+  res.json(rows[0] || { totalCount: 0, activeCount: 0, deliveredCount: 0 });
 });
 
 const orderRequestSchema = z.object({

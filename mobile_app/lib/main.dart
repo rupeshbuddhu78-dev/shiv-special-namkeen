@@ -74,6 +74,198 @@ class ApiException implements Exception {
   String toString() => message;
 }
 
+class PagedResponse {
+  const PagedResponse(
+      {required this.items,
+      required this.nextCursor,
+      required this.hasMore,
+      this.metadata = const {}});
+  final List<dynamic> items;
+  final String? nextCursor;
+  final bool hasMore;
+  final Map<String, dynamic> metadata;
+
+  factory PagedResponse.from(dynamic raw, {String itemsKey = 'items'}) {
+    if (raw is List)
+      return PagedResponse(items: raw, nextCursor: null, hasMore: false);
+    if (raw is! Map)
+      return const PagedResponse(items: [], nextCursor: null, hasMore: false);
+    final rows = raw[itemsKey] ?? raw['items'] ?? raw['data'];
+    final metadata = Map<String, dynamic>.from(raw)
+      ..remove(itemsKey)
+      ..remove('items')
+      ..remove('data')
+      ..remove('nextCursor')
+      ..remove('hasMore');
+    return PagedResponse(
+      items: rows is List ? rows : const [],
+      nextCursor:
+          raw['nextCursor'] is String ? raw['nextCursor'] as String : null,
+      hasMore: raw['hasMore'] == true,
+      metadata: metadata,
+    );
+  }
+}
+
+typedef PagedLoader = Future<PagedResponse> Function(String? cursor);
+
+class PagedFeed extends ChangeNotifier {
+  PagedFeed(this.loader);
+  final PagedLoader loader;
+  final List<dynamic> items = [];
+  String? nextCursor;
+  Map<String, dynamic> metadata = {};
+  bool hasMore = true, loading = false, initial = true;
+  Object? error;
+  int _generation = 0;
+
+  Future<void> refresh() async {
+    final generation = ++_generation;
+    nextCursor = null;
+    hasMore = true;
+    error = null;
+    loading = true;
+    initial = items.isEmpty;
+    notifyListeners();
+    try {
+      final page = await loader(null);
+      if (generation != _generation) return;
+      items
+        ..clear()
+        ..addAll(page.items);
+      nextCursor = page.nextCursor;
+      hasMore = page.hasMore && page.nextCursor != null;
+      metadata = page.metadata;
+      error = null;
+    } catch (e) {
+      if (generation != _generation) return;
+      error = e;
+    } finally {
+      if (generation == _generation) {
+        loading = false;
+        initial = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> loadMore() async {
+    if (loading || !hasMore || nextCursor == null) return;
+    final generation = _generation;
+    loading = true;
+    error = null;
+    notifyListeners();
+    try {
+      final page = await loader(nextCursor);
+      if (generation != _generation) return;
+      final seen = items.map(_itemKey).where((key) => key.isNotEmpty).toSet();
+      for (final item in page.items) {
+        if (seen.add(_itemKey(item))) items.add(item);
+      }
+      nextCursor = page.nextCursor;
+      hasMore = page.hasMore && page.nextCursor != null;
+      metadata = page.metadata.isEmpty ? metadata : page.metadata;
+      error = null;
+    } catch (e) {
+      if (generation != _generation) return;
+      error = e;
+    } finally {
+      if (generation == _generation) {
+        loading = false;
+        initial = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> retry() =>
+      items.isEmpty || nextCursor == null ? refresh() : loadMore();
+  static String _itemKey(dynamic item) {
+    if (item is! Map) return item.toString();
+    return '${item['id'] ?? item['_id'] ?? item['orderNo'] ?? item['phone'] ?? item.hashCode}';
+  }
+}
+
+class PagedListView extends StatelessWidget {
+  const PagedListView(
+      {super.key,
+      required this.feed,
+      required this.itemBuilder,
+      this.headers = const [],
+      this.headerBuilder,
+      this.padding = const EdgeInsets.all(16),
+      this.emptyMessage = 'No records found.'});
+  final PagedFeed feed;
+  final Widget Function(BuildContext, int) itemBuilder;
+  final List<Widget> headers;
+  final List<Widget> Function(BuildContext, PagedFeed)? headerBuilder;
+  final EdgeInsetsGeometry padding;
+  final String emptyMessage;
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+        animation: feed,
+        builder: (context, _) {
+          final leading = [...headers, ...?headerBuilder?.call(context, feed)];
+          if (feed.initial && feed.items.isEmpty)
+            return const Center(child: CircularProgressIndicator());
+          if (feed.items.isEmpty && feed.error != null)
+            return _state('Could not load list', feed.error.toString(),
+                onRetry: feed.retry);
+          if (feed.items.isEmpty && leading.isEmpty)
+            return _state('Nothing here yet', emptyMessage,
+                icon: Icons.inbox_outlined);
+          final showEmpty = feed.items.isEmpty;
+          final footer = feed.loading
+              ? const Padding(
+                  padding: EdgeInsets.all(18),
+                  child:
+                      Center(child: CircularProgressIndicator(strokeWidth: 2)))
+              : feed.error != null
+                  ? TextButton.icon(
+                      onPressed: feed.retry,
+                      icon: const Icon(Icons.refresh),
+                      label: const Text('Could not load more. Tap to retry.'))
+                  : feed.hasMore
+                      ? TextButton(
+                          onPressed: feed.loadMore,
+                          child: const Text('Load more'))
+                      : const SizedBox(height: 8);
+          return RefreshIndicator(
+            onRefresh: feed.refresh,
+            child: ListView.builder(
+              padding: padding,
+              itemCount:
+                  leading.length + feed.items.length + (showEmpty ? 1 : 0) + 1,
+              itemBuilder: (context, index) {
+                if (index < leading.length) return leading[index];
+                final rowIndex = index - leading.length;
+                if (showEmpty && rowIndex == 0) {
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 28),
+                    child: Center(
+                      child: Text(emptyMessage,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(color: Colors.black54)),
+                    ),
+                  );
+                }
+                final itemIndex = rowIndex - (showEmpty ? 1 : 0);
+                if (itemIndex < feed.items.length) {
+                  if (feed.hasMore &&
+                      !feed.loading &&
+                      itemIndex >= feed.items.length - 2)
+                    unawaited(feed.loadMore());
+                  return itemBuilder(context, itemIndex);
+                }
+                return footer;
+              },
+            ),
+          );
+        },
+      );
+}
+
 class Api {
   static String? token;
   static dynamic _decode(http.Response response) {
@@ -236,6 +428,45 @@ class Api {
     final v = d is Map ? (d['orders'] ?? d['data']) : d;
     return v is List ? v : <dynamic>[];
   }
+
+  static Future<PagedResponse> _fetchPage(String path, String? cursor,
+      {String itemsKey = 'items'}) async {
+    final uri = Uri.parse(path).replace(queryParameters: {
+      'paged': '1',
+      'limit': '10',
+      if (cursor != null) 'cursor': cursor,
+    });
+    return PagedResponse.from(_decode(await http.get(uri, headers: headers)),
+        itemsKey: itemsKey);
+  }
+
+  static Future<PagedResponse> productsPage(String? cursor) =>
+      _fetchPage('$apiRoot/products', cursor);
+  static Future<PagedResponse> ordersPage(String? cursor) =>
+      _fetchPage('$apiRoot/orders', cursor);
+  static Future<PagedResponse> pendingAccountsPage(String? cursor) =>
+      _fetchPage('$apiRoot/admin/accounts/pending', cursor);
+  static Future<PagedResponse> deliveryAccountsPage(String? cursor) =>
+      _fetchPage('$apiRoot/admin/delivery-accounts', cursor);
+  static Future<PagedResponse> retailersPage(String? cursor) =>
+      _fetchPage('$apiRoot/admin/retailers/list', cursor,
+          itemsKey: 'retailers');
+  static Future<PagedResponse> retailerOrdersPage(String id, String? cursor) =>
+      _fetchPage('$apiRoot/admin/retailers/$id/orders', cursor,
+          itemsKey: 'orders');
+  static Future<PagedResponse> deliveryOrdersPage(String id, String? cursor) =>
+      _fetchPage('$apiRoot/admin/delivery-accounts/$id/details', cursor,
+          itemsKey: 'orders');
+  static Future<Map<String, dynamic>> adminDashboardSummary() async =>
+      Map<String, dynamic>.from(_decode(await http.get(
+          Uri.parse('$apiRoot/admin/dashboard-summary'),
+          headers: headers)));
+  static Future<Map<String, dynamic>> adminFinanceSummary() async =>
+      Map<String, dynamic>.from(_decode(await http
+          .get(Uri.parse('$apiRoot/admin/finance-summary'), headers: headers)));
+  static Future<Map<String, dynamic>> ordersSummary() async =>
+      Map<String, dynamic>.from(_decode(await http
+          .get(Uri.parse('$apiRoot/orders/summary'), headers: headers)));
 
   static Future<Map<String, dynamic>> createOrder(List<CartLine> lines,
           {String paymentMethod = 'cod', String? couponCode}) async =>
@@ -838,7 +1069,12 @@ class _LoginPageState extends State<LoginPage> {
                               Align(
                                 alignment: Alignment.centerRight,
                                 child: TextButton(
-                                  onPressed: busy ? null : () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const ForgotPasswordPage())),
+                                  onPressed: busy
+                                      ? null
+                                      : () => Navigator.of(context).push(
+                                          MaterialPageRoute(
+                                              builder: (_) =>
+                                                  const ForgotPasswordPage())),
                                   child: const Text('Forgot password?'),
                                 ),
                               ),
@@ -930,20 +1166,27 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
       return;
     }
     if (sent && (otp.text.trim().isEmpty || newPassword.text.length < 6)) {
-      setState(() => error = 'Enter the SMS OTP and a password of at least 6 characters.');
+      setState(() =>
+          error = 'Enter the SMS OTP and a password of at least 6 characters.');
       return;
     }
-    setState(() { busy = true; error = null; });
+    setState(() {
+      busy = true;
+      error = null;
+    });
     try {
       if (!sent) {
         final result = await Api.forgotPasswordOtp(phone.text.trim());
         requestId = '${result['requestId'] ?? ''}';
-        if (requestId == null || requestId!.isEmpty) throw ApiException('The OTP service did not return a request id.');
+        if (requestId == null || requestId!.isEmpty)
+          throw ApiException('The OTP service did not return a request id.');
         setState(() => sent = true);
       } else {
-        await Api.resetPassword(phone.text.trim(), otp.text.trim(), requestId!, newPassword.text);
+        await Api.resetPassword(
+            phone.text.trim(), otp.text.trim(), requestId!, newPassword.text);
         if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Password reset successfully. Please sign in.')));
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Password reset successfully. Please sign in.')));
         Navigator.of(context).pop();
       }
     } catch (e) {
@@ -959,21 +1202,69 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
         body: ListView(padding: const EdgeInsets.all(22), children: [
           const Icon(Icons.lock_reset_rounded, size: 68, color: blue),
           const SizedBox(height: 12),
-          const Text('Reset your password', textAlign: TextAlign.center, style: TextStyle(fontSize: 24, fontWeight: FontWeight.w900, color: navy)),
+          const Text('Reset your password',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                  fontSize: 24, fontWeight: FontWeight.w900, color: navy)),
           const SizedBox(height: 8),
-          Text(sent ? 'Enter the SMS OTP and choose a new password.' : 'We will send a verification OTP to your registered phone number.', textAlign: TextAlign.center),
+          Text(
+              sent
+                  ? 'Enter the SMS OTP and choose a new password.'
+                  : 'We will send a verification OTP to your registered phone number.',
+              textAlign: TextAlign.center),
           const SizedBox(height: 24),
-          TextField(controller: phone, keyboardType: TextInputType.phone, readOnly: sent, decoration: const InputDecoration(labelText: 'Phone number', prefixIcon: Icon(Icons.phone))),
+          TextField(
+              controller: phone,
+              keyboardType: TextInputType.phone,
+              readOnly: sent,
+              decoration: const InputDecoration(
+                  labelText: 'Phone number', prefixIcon: Icon(Icons.phone))),
           if (sent) ...[
             const SizedBox(height: 14),
-            TextField(controller: otp, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'SMS OTP', prefixIcon: Icon(Icons.verified_user))),
+            TextField(
+                controller: otp,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                    labelText: 'SMS OTP',
+                    prefixIcon: Icon(Icons.verified_user))),
             const SizedBox(height: 14),
-            TextField(controller: newPassword, obscureText: obscure, decoration: InputDecoration(labelText: 'New password (minimum 6 characters)', prefixIcon: const Icon(Icons.lock), suffixIcon: IconButton(onPressed: () => setState(() => obscure = !obscure), icon: Icon(obscure ? Icons.visibility : Icons.visibility_off)))),
+            TextField(
+                controller: newPassword,
+                obscureText: obscure,
+                decoration: InputDecoration(
+                    labelText: 'New password (minimum 6 characters)',
+                    prefixIcon: const Icon(Icons.lock),
+                    suffixIcon: IconButton(
+                        onPressed: () => setState(() => obscure = !obscure),
+                        icon: Icon(obscure
+                            ? Icons.visibility
+                            : Icons.visibility_off)))),
           ],
-          if (error != null) Padding(padding: const EdgeInsets.only(top: 14), child: Text(error!, style: const TextStyle(color: Colors.red))),
+          if (error != null)
+            Padding(
+                padding: const EdgeInsets.only(top: 14),
+                child: Text(error!, style: const TextStyle(color: Colors.red))),
           const SizedBox(height: 22),
-          FilledButton(onPressed: busy ? null : submit, child: busy ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2)) : Text(sent ? 'Reset password' : 'Send SMS OTP')),
-          if (sent) TextButton(onPressed: busy ? null : () => setState(() { sent = false; requestId = null; otp.clear(); error = null; }), child: const Text('Use a different phone number')),
+          FilledButton(
+              onPressed: busy ? null : submit,
+              child: busy
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(
+                          color: Colors.white, strokeWidth: 2))
+                  : Text(sent ? 'Reset password' : 'Send SMS OTP')),
+          if (sent)
+            TextButton(
+                onPressed: busy
+                    ? null
+                    : () => setState(() {
+                          sent = false;
+                          requestId = null;
+                          otp.clear();
+                          error = null;
+                        }),
+                child: const Text('Use a different phone number')),
         ]),
       );
 }
@@ -1131,42 +1422,88 @@ class _RegistrationPageState extends State<RegistrationPage> {
     var verifying = false;
     String? dialogError;
     return await showDialog<bool>(
-          context: context,
-          barrierDismissible: false,
-          builder: (dialogContext) => StatefulBuilder(
-              builder: (dialogContext, setDialogState) => AlertDialog(
-                    title: const Text('Enter SMS OTP'),
-                    content: Column(mainAxisSize: MainAxisSize.min, children: [
-                      const Text('The OTP was sent to your phone. It is valid for 15 minutes.'),
-                      const SizedBox(height: 14),
-                      TextField(controller: otp, keyboardType: TextInputType.number, autofocus: true, decoration: const InputDecoration(labelText: 'SMS OTP', prefixIcon: Icon(Icons.verified_user))),
-                      if (dialogError != null) Padding(padding: const EdgeInsets.only(top: 10), child: Text(dialogError!, style: const TextStyle(color: Colors.red))),
-                    ]),
-                    actions: [
-                      TextButton(onPressed: verifying ? null : () => Navigator.pop(dialogContext, false), child: const Text('Cancel')),
-                      FilledButton(
-                        onPressed: verifying ? null : () async {
-                          if (otp.text.trim().isEmpty) { setDialogState(() => dialogError = 'Enter the SMS OTP.'); return; }
-                          setDialogState(() { verifying = true; dialogError = null; });
-                          try {
-                            final verified = await Api.verifyPhoneOtp(phone.text.trim(), otp.text.trim(), requestId!);
-                            if (verified['verified'] != true) throw ApiException('The SMS OTP could not be verified.');
-                            registrationToken = (verified['phoneVerificationToken'] ?? verified['registrationToken'])?.toString();
-                            if (dialogContext.mounted) Navigator.pop(dialogContext, true);
-                          } catch (e) {
-                            setDialogState(() { verifying = false; dialogError = e.toString(); });
-                          }
-                        },
-                        child: verifying ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Text('Verify OTP'),
-                      ),
-                    ],
-                  ))) ??
+            context: context,
+            barrierDismissible: false,
+            builder: (dialogContext) => StatefulBuilder(
+                builder: (dialogContext, setDialogState) => AlertDialog(
+                      title: const Text('Enter SMS OTP'),
+                      content:
+                          Column(mainAxisSize: MainAxisSize.min, children: [
+                        const Text(
+                            'The OTP was sent to your phone. It is valid for 15 minutes.'),
+                        const SizedBox(height: 14),
+                        TextField(
+                            controller: otp,
+                            keyboardType: TextInputType.number,
+                            autofocus: true,
+                            decoration: const InputDecoration(
+                                labelText: 'SMS OTP',
+                                prefixIcon: Icon(Icons.verified_user))),
+                        if (dialogError != null)
+                          Padding(
+                              padding: const EdgeInsets.only(top: 10),
+                              child: Text(dialogError!,
+                                  style: const TextStyle(color: Colors.red))),
+                      ]),
+                      actions: [
+                        TextButton(
+                            onPressed: verifying
+                                ? null
+                                : () => Navigator.pop(dialogContext, false),
+                            child: const Text('Cancel')),
+                        FilledButton(
+                          onPressed: verifying
+                              ? null
+                              : () async {
+                                  if (otp.text.trim().isEmpty) {
+                                    setDialogState(() =>
+                                        dialogError = 'Enter the SMS OTP.');
+                                    return;
+                                  }
+                                  setDialogState(() {
+                                    verifying = true;
+                                    dialogError = null;
+                                  });
+                                  try {
+                                    final verified = await Api.verifyPhoneOtp(
+                                        phone.text.trim(),
+                                        otp.text.trim(),
+                                        requestId!);
+                                    if (verified['verified'] != true)
+                                      throw ApiException(
+                                          'The SMS OTP could not be verified.');
+                                    registrationToken =
+                                        (verified['phoneVerificationToken'] ??
+                                                verified['registrationToken'])
+                                            ?.toString();
+                                    if (dialogContext.mounted)
+                                      Navigator.pop(dialogContext, true);
+                                  } catch (e) {
+                                    setDialogState(() {
+                                      verifying = false;
+                                      dialogError = e.toString();
+                                    });
+                                  }
+                                },
+                          child: verifying
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                      strokeWidth: 2, color: Colors.white))
+                              : const Text('Verify OTP'),
+                        ),
+                      ],
+                    ))) ??
         false;
   }
 
   Future<void> submit() async {
     if (!(formKey.currentState?.validate() ?? false)) return;
-    setState(() { busy = true; error = null; });
+    setState(() {
+      busy = true;
+      error = null;
+    });
     try {
       if (locationOptions.isEmpty ||
           stateName.isEmpty ||
@@ -1177,16 +1514,21 @@ class _RegistrationPageState extends State<RegistrationPage> {
       if (!otpSent) {
         final sent = await Api.sendPhoneOtp(phone.text.trim());
         requestId = '${sent['requestId'] ?? sent['id'] ?? ''}';
-        if (requestId == null || requestId!.isEmpty) throw ApiException('The OTP service did not return a request id.');
+        if (requestId == null || requestId!.isEmpty)
+          throw ApiException('The OTP service did not return a request id.');
         setState(() => otpSent = true);
         final verified = await verifyOtpInDialog();
-        if (!verified) { if (mounted) setState(() => otpSent = false); return; }
+        if (!verified) {
+          if (mounted) setState(() => otpSent = false);
+          return;
+        }
       }
       final result = await Api.register({
         'name': name.text.trim(),
         'phone': phone.text.trim(),
         'address': address.text.trim(),
-        if (registrationToken != null && registrationToken!.isNotEmpty) 'phoneVerificationToken': registrationToken,
+        if (registrationToken != null && registrationToken!.isNotEmpty)
+          'phoneVerificationToken': registrationToken,
         'password': password.text,
         'role': role,
         'area': area,
@@ -1198,7 +1540,8 @@ class _RegistrationPageState extends State<RegistrationPage> {
       });
       final user = Map<String, dynamic>.from(result['user'] ?? {});
       final token = result['token']?.toString();
-      if (token == null || user.isEmpty) throw ApiException('The server response is missing account details.');
+      if (token == null || user.isEmpty)
+        throw ApiException('The server response is missing account details.');
       Api.token = token;
       if (avatar != null) {
         try {
@@ -1210,7 +1553,10 @@ class _RegistrationPageState extends State<RegistrationPage> {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('auth_token', token);
       await prefs.setString('auth_user', jsonEncode(user));
-      if (mounted) Navigator.of(context).pushAndRemoveUntil(MaterialPageRoute(builder: (_) => accountDestination(user)), (_) => false);
+      if (mounted)
+        Navigator.of(context).pushAndRemoveUntil(
+            MaterialPageRoute(builder: (_) => accountDestination(user)),
+            (_) => false);
     } catch (e) {
       if (mounted) setState(() => error = e.toString());
     } finally {
@@ -1630,15 +1976,18 @@ class DashboardHome extends StatefulWidget {
 }
 
 class _DashboardHomeState extends State<DashboardHome> {
-  late Future<List<dynamic>> products = Api.products();
-  late Future<List<dynamic>> orders = Api.orders();
+  late Future<List<dynamic>> products =
+      Api.productsPage(null).then((page) => page.items);
+  late Future<Map<String, dynamic>> summary = Api.adminDashboardSummary();
+  late Future<Map<String, dynamic>> roleOrdersSummary =
+      widget.admin ? Future.value(<String, dynamic>{}) : Api.ordersSummary();
   Timer? _refreshTimer;
 
   @override
   void initState() {
     super.initState();
     _refreshTimer = Timer.periodic(const Duration(seconds: 20), (_) {
-      if (mounted) unawaited(refresh());
+      if (mounted && widget.admin) unawaited(refresh());
     });
   }
 
@@ -1650,11 +1999,30 @@ class _DashboardHomeState extends State<DashboardHome> {
 
   Future<void> refresh() async {
     try {
-      final result = await Future.wait<dynamic>([Api.products(), Api.orders()]);
+      if (!widget.admin) {
+        final roleSummaryFuture = Api.ordersSummary();
+        final result = await Future.wait<dynamic>([
+          roleSummaryFuture,
+          if (!widget.delivery) Api.productsPage(null),
+        ]);
+        if (mounted) {
+          setState(() {
+            roleOrdersSummary = Future.value(result[0] as Map<String, dynamic>);
+            if (!widget.delivery) {
+              products = Future.value((result[1] as PagedResponse).items);
+            }
+          });
+        }
+        return;
+      }
+      final result = await Future.wait<dynamic>([
+        Api.productsPage(null),
+        Api.adminDashboardSummary(),
+      ]);
       if (!mounted) return;
       setState(() {
-        products = Future.value(result[0] as List<dynamic>);
-        orders = Future.value(result[1] as List<dynamic>);
+        products = Future.value((result[0] as PagedResponse).items);
+        summary = Future.value(result[1] as Map<String, dynamic>);
       });
     } catch (_) {
       // Keep the last successful dashboard data during a brief network gap.
@@ -1863,42 +2231,35 @@ class _DashboardHomeState extends State<DashboardHome> {
             ])),
       ]);
 
-  Widget _metrics() => FutureBuilder<List<dynamic>>(
-      future: products,
-      builder: (context, productSnapshot) {
-        final list = productSnapshot.data ?? [];
-        final stock = list.fold<int>(
-            0,
-            (sum, p) =>
-                sum +
-                ((p is Map ? int.tryParse('${p['stockUnits']}') : null) ?? 0));
-        return FutureBuilder<List<dynamic>>(
-            future: orders,
-            builder: (context, orderSnapshot) => Row(children: [
-                  Expanded(
-                      child: _metric(
-                          'Products',
-                          '${list.length}',
-                          Icons.inventory_2_rounded,
-                          const Color(0xFFE7F0FF),
-                          widget.onProducts)),
-                  const SizedBox(width: 10),
-                  Expanded(
-                      child: _metric(
-                          'Orders',
-                          '${orderSnapshot.data?.length ?? 0}',
-                          Icons.shopping_bag_rounded,
-                          const Color(0xFFDFF8E9),
-                          widget.onOrders)),
-                  const SizedBox(width: 10),
-                  Expanded(
-                      child: _metric(
-                          'Stock Pieces',
-                          '$stock',
-                          Icons.warehouse_rounded,
-                          const Color(0xFFFFEFD6),
-                          widget.onProducts)),
-                ]));
+  Widget _metrics() => FutureBuilder<Map<String, dynamic>>(
+      future: summary,
+      builder: (context, snapshot) {
+        final values = snapshot.data ?? {};
+        return Row(children: [
+          Expanded(
+              child: _metric(
+                  'Products',
+                  '${values['productCount'] ?? 0}',
+                  Icons.inventory_2_rounded,
+                  const Color(0xFFE7F0FF),
+                  widget.onProducts)),
+          const SizedBox(width: 10),
+          Expanded(
+              child: _metric(
+                  'Orders',
+                  '${values['orderCount'] ?? 0}',
+                  Icons.shopping_bag_rounded,
+                  const Color(0xFFDFF8E9),
+                  widget.onOrders)),
+          const SizedBox(width: 10),
+          Expanded(
+              child: _metric(
+                  'Stock Pieces',
+                  '${values['stockUnits'] ?? 0}',
+                  Icons.warehouse_rounded,
+                  const Color(0xFFFFEFD6),
+                  widget.onProducts)),
+        ]);
       });
 
   Widget _metric(String label, String value, IconData icon, Color background,
@@ -2333,14 +2694,15 @@ class _DashboardHomeState extends State<DashboardHome> {
                           ]))
                     ])),
                 const SizedBox(height: 17),
-                FutureBuilder<List<dynamic>>(
-                    future: orders,
+                FutureBuilder<Map<String, dynamic>>(
+                    future: roleOrdersSummary,
                     builder: (_, snap) {
-                      final list = snap.data ?? const [];
                       return Row(children: [
                         Expanded(
-                            child: _retailerMetric('Orders Placed',
-                                '${list.length}', Icons.receipt_long_rounded)),
+                            child: _retailerMetric(
+                                'Orders Placed',
+                                '${snap.data?['totalCount'] ?? 0}',
+                                Icons.receipt_long_rounded)),
                       ]);
                     }),
               ])),
@@ -2436,24 +2798,11 @@ class _DashboardHomeState extends State<DashboardHome> {
                           'Track, collect and complete deliveries safely.',
                           style: TextStyle(color: Colors.white70)),
                       const SizedBox(height: 18),
-                      FutureBuilder<List<dynamic>>(
-                          future: orders,
+                      FutureBuilder<Map<String, dynamic>>(
+                          future: roleOrdersSummary,
                           builder: (_, snap) {
-                            final list = snap.data ?? const [];
-                            final active = list
-                                .where((o) =>
-                                    o is Map &&
-                                    [
-                                      'confirmed',
-                                      'packed',
-                                      'assigned',
-                                      'dispatched'
-                                    ].contains('${o['status']}'))
-                                .length;
-                            final done = list
-                                .where((o) =>
-                                    o is Map && '${o['status']}' == 'delivered')
-                                .length;
+                            final active = snap.data?['activeCount'] ?? 0;
+                            final done = snap.data?['deliveredCount'] ?? 0;
                             return Row(children: [
                               Expanded(
                                   child: _retailerMetric('Active deliveries',
@@ -2811,32 +3160,12 @@ class FinancePage extends StatefulWidget {
 }
 
 class _FinancePageState extends State<FinancePage> {
-  late Future<List<dynamic>> future = Api.orders();
+  late Future<Map<String, dynamic>> future = Api.adminFinanceSummary();
 
   Future<void> refresh() async {
-    setState(() {
-      future = Api.orders();
-    });
+    setState(() => future = Api.adminFinanceSummary());
     await future;
   }
-
-  int _amount(Iterable<dynamic> orders) => orders.fold<int>(
-      0,
-      (sum, order) =>
-          sum + ((num.tryParse('${order['totalPaise'] ?? 0}') ?? 0).round()));
-
-  int _pieces(Iterable<dynamic> orders) => orders.fold<int>(0, (sum, order) {
-        final items =
-            order['items'] is List ? order['items'] as List : const [];
-        return sum +
-            items.fold<int>(0, (subtotal, item) {
-              final quantity = int.tryParse('${item['quantity'] ?? 0}') ?? 0;
-              final packSize = int.tryParse(
-                      '${item['conversionUnits'] ?? item['units'] ?? 0}') ??
-                  0;
-              return subtotal + quantity * packSize;
-            });
-      });
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -2844,7 +3173,7 @@ class _FinancePageState extends State<FinancePage> {
           title: const Text('Finance'),
           backgroundColor: navy,
           foregroundColor: Colors.white),
-      body: FutureBuilder<List<dynamic>>(
+      body: FutureBuilder<Map<String, dynamic>>(
         future: future,
         builder: (context, snapshot) {
           if (snapshot.connectionState == ConnectionState.waiting) {
@@ -2854,17 +3183,7 @@ class _FinancePageState extends State<FinancePage> {
             return _state('Finance unavailable', snapshot.error.toString(),
                 onRetry: refresh);
           }
-          final orders = snapshot.data ?? [];
-          final delivered = orders
-              .where((o) => '${o['status']}'.toLowerCase() == 'delivered')
-              .toList();
-          final cancelled = orders
-              .where((o) => '${o['status']}'.toLowerCase() == 'cancelled')
-              .toList();
-          final pending = orders
-              .where((o) => !{'delivered', 'cancelled'}
-                  .contains('${o['status']}'.toLowerCase()))
-              .toList();
+          final summary = snapshot.data ?? {};
           return RefreshIndicator(
             onRefresh: refresh,
             child: ListView(padding: const EdgeInsets.all(18), children: [
@@ -2880,14 +3199,14 @@ class _FinancePageState extends State<FinancePage> {
                       const Text('Delivered revenue',
                           style: TextStyle(color: Colors.white70)),
                       const SizedBox(height: 6),
-                      Text(_money(_amount(delivered)),
+                      Text(_money(summary['deliveredPaise'] ?? 0),
                           style: const TextStyle(
                               color: Colors.white,
                               fontWeight: FontWeight.w900,
                               fontSize: 32)),
                       const SizedBox(height: 4),
                       Text(
-                          'Recognized from ${delivered.length} delivered orders',
+                          'Recognized from ${summary['deliveredCount'] ?? 0} delivered orders',
                           style: const TextStyle(color: Colors.white70))
                     ]),
               ),
@@ -2897,16 +3216,31 @@ class _FinancePageState extends State<FinancePage> {
                       fontSize: 19, fontWeight: FontWeight.w800, color: navy)),
               const SizedBox(height: 10),
               Wrap(spacing: 10, runSpacing: 10, children: [
-                _financeMetric('Pieces delivered', '${_pieces(delivered)}',
-                    Icons.inventory_2_outlined, const Color(0xFFEAF2FF)),
-                _financeMetric('Cancelled value', _money(_amount(cancelled)),
-                    Icons.cancel_outlined, const Color(0xFFFFEEEE)),
-                _financeMetric('Cancelled orders', '${cancelled.length}',
-                    Icons.receipt_long_outlined, const Color(0xFFFFF4D5)),
-                _financeMetric('Pending value', _money(_amount(pending)),
-                    Icons.pending_actions_outlined, const Color(0xFFE8F8F1)),
-                _financeMetric('Pending orders', '${pending.length}',
-                    Icons.hourglass_top_rounded, const Color(0xFFEAF2FF)),
+                _financeMetric(
+                    'Pieces delivered',
+                    '${summary['deliveredPieces'] ?? 0}',
+                    Icons.inventory_2_outlined,
+                    const Color(0xFFEAF2FF)),
+                _financeMetric(
+                    'Cancelled value',
+                    _money(summary['cancelledPaise'] ?? 0),
+                    Icons.cancel_outlined,
+                    const Color(0xFFFFEEEE)),
+                _financeMetric(
+                    'Cancelled orders',
+                    '${summary['cancelledCount'] ?? 0}',
+                    Icons.receipt_long_outlined,
+                    const Color(0xFFFFF4D5)),
+                _financeMetric(
+                    'Pending value',
+                    _money(summary['pendingPaise'] ?? 0),
+                    Icons.pending_actions_outlined,
+                    const Color(0xFFE8F8F1)),
+                _financeMetric(
+                    'Pending orders',
+                    '${summary['pendingCount'] ?? 0}',
+                    Icons.hourglass_top_rounded,
+                    const Color(0xFFEAF2FF)),
               ]),
               const SizedBox(height: 16),
               const Text(
@@ -3119,7 +3453,7 @@ class InvoiceService {
 }
 
 class _OrdersPageState extends State<OrdersPage> {
-  late Future<List<dynamic>> future = _loadOrders();
+  late final PagedFeed _feed = PagedFeed(_loadOrdersPage);
   Timer? _refreshTimer;
   bool _refreshing = false;
   final Set<String> _expandedOrders = <String>{};
@@ -3128,13 +3462,15 @@ class _OrdersPageState extends State<OrdersPage> {
   void initState() {
     super.initState();
     _refreshTimer = Timer.periodic(const Duration(seconds: 12), (_) {
-      if (mounted) unawaited(refresh());
+      if (mounted && _feed.items.length <= 10) unawaited(refresh());
     });
+    unawaited(_feed.refresh());
   }
 
   @override
   void dispose() {
     _refreshTimer?.cancel();
+    _feed.dispose();
     super.dispose();
   }
 
@@ -3142,11 +3478,7 @@ class _OrdersPageState extends State<OrdersPage> {
     if (_refreshing) return;
     _refreshing = true;
     try {
-      final latest = await _loadOrders();
-      if (mounted)
-        setState(() {
-          future = Future.value(latest);
-        });
+      await _feed.refresh();
     } catch (_) {
       // Keep showing the last successful list during a brief network gap.
     } finally {
@@ -3154,10 +3486,10 @@ class _OrdersPageState extends State<OrdersPage> {
     }
   }
 
-  Future<List<dynamic>> _loadOrders() async {
-    var latest = await Api.orders();
-    if (!widget.adminMode && !widget.deliveryMode) {
-      final pending = latest
+  Future<PagedResponse> _loadOrdersPage(String? cursor) async {
+    var latest = await Api.ordersPage(cursor);
+    if (cursor == null && !widget.adminMode && !widget.deliveryMode) {
+      final pending = latest.items
           .where((o) => o is Map && '${o['status']}' == 'payment_pending')
           .toList();
       for (final order in pending) {
@@ -3169,32 +3501,16 @@ class _OrdersPageState extends State<OrdersPage> {
           // Cashfree may still be processing; keep the safe pending order visible.
         }
       }
-      if (pending.isNotEmpty) latest = await Api.orders();
+      if (pending.isNotEmpty) latest = await Api.ordersPage(null);
     }
     return latest;
   }
 
   @override
-  Widget build(BuildContext context) => FutureBuilder<List<dynamic>>(
-      future: future,
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting &&
-            !snapshot.hasData)
-          return const Center(child: CircularProgressIndicator());
-        if (snapshot.hasError && !snapshot.hasData)
-          return _state('Could not load orders', snapshot.error.toString(),
-              onRetry: refresh);
-        final list = snapshot.data ?? [];
-        if (list.isEmpty)
-          return _state('No orders yet',
-              'When orders are available, they will appear here.',
-              icon: Icons.receipt_long_outlined);
-        return RefreshIndicator(
-            onRefresh: refresh,
-            child: ListView(
-                padding: const EdgeInsets.all(16),
-                children: [for (final o in list) _orderCard(o)]));
-      });
+  Widget build(BuildContext context) => PagedListView(
+      feed: _feed,
+      emptyMessage: 'When orders are available, they will appear here.',
+      itemBuilder: (context, index) => _orderCard(_feed.items[index]));
   Widget _orderCard(dynamic data) {
     final o =
         data is Map ? Map<String, dynamic>.from(data) : <String, dynamic>{};
@@ -3387,6 +3703,7 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
     final age = DateTime.now().difference(deliveredAt);
     return age >= Duration.zero && age <= const Duration(days: 7);
   }
+
   List<dynamic> get items =>
       order['items'] is List ? order['items'] as List : const [];
 
@@ -4014,43 +4331,39 @@ class NotificationsPage extends StatefulWidget {
 }
 
 class _NotificationsPageState extends State<NotificationsPage> {
-  late Future<List<dynamic>> future = Api.orders();
-  Future<void> refresh() async {
-    setState(() {
-      future = Api.orders();
-    });
-    await future;
+  late final PagedFeed feed = PagedFeed(Api.ordersPage);
+  @override
+  void initState() {
+    super.initState();
+    unawaited(feed.refresh());
   }
 
   @override
-  Widget build(BuildContext context) => FutureBuilder<List<dynamic>>(
-      future: future,
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting)
-          return const Center(child: CircularProgressIndicator());
-        if (snapshot.hasError)
-          return _state('Notifications unavailable', snapshot.error.toString(),
-              onRetry: refresh);
-        final orders = snapshot.data ?? [];
-        return RefreshIndicator(
-            color: blue,
-            onRefresh: refresh,
-            child: ListView(padding: const EdgeInsets.all(18), children: [
-              const Text('Notifications',
-                  style: TextStyle(
-                      color: navy, fontSize: 27, fontWeight: FontWeight.w900)),
-              const SizedBox(height: 5),
-              const Text('Order activity and customer updates',
-                  style: TextStyle(color: Colors.black54)),
-              const SizedBox(height: 16),
-              if (orders.isEmpty)
-                _state('All caught up',
-                    'New order notifications will appear here.',
-                    icon: Icons.notifications_none_rounded)
-              else
-                for (final order in orders) _notification(order),
-            ]));
-      });
+  void dispose() {
+    feed.dispose();
+    super.dispose();
+  }
+
+  Future<void> refresh() => feed.refresh();
+
+  @override
+  Widget build(BuildContext context) => PagedListView(
+      feed: feed,
+      padding: const EdgeInsets.all(18),
+      headerBuilder: (context, feed) => [
+            const Text('Notifications',
+                style: TextStyle(
+                    color: navy, fontSize: 27, fontWeight: FontWeight.w900)),
+            const SizedBox(height: 5),
+            const Text('Order activity and customer updates',
+                style: TextStyle(color: Colors.black54)),
+            const SizedBox(height: 16),
+            if (feed.items.isEmpty)
+              _state(
+                  'All caught up', 'New order notifications will appear here.',
+                  icon: Icons.notifications_none_rounded)
+          ],
+      itemBuilder: (context, index) => _notification(feed.items[index]));
   Widget _notification(dynamic data) {
     final o = data is Map ? data : <dynamic, dynamic>{};
     final items = o['items'] is List ? o['items'] as List : const [];
@@ -4099,13 +4412,22 @@ class ProductListPage extends StatefulWidget {
 }
 
 class _ProductListPageState extends State<ProductListPage> {
-  late Future<List<dynamic>> future = Api.products();
+  late final PagedFeed _feed = PagedFeed(Api.productsPage);
   final Set<String> changingStock = {};
   Future<void> refresh() async {
-    setState(() {
-      future = Api.products();
-    });
-    await future;
+    await _feed.refresh();
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_feed.refresh());
+  }
+
+  @override
+  void dispose() {
+    _feed.dispose();
+    super.dispose();
   }
 
   Future<void> deleteProduct(dynamic item) async {
@@ -4192,25 +4514,11 @@ class _ProductListPageState extends State<ProductListPage> {
                     ),
             )
           : null,
-      body: FutureBuilder<List<dynamic>>(
-          future: future,
-          builder: (context, snapshot) {
-            if (snapshot.connectionState == ConnectionState.waiting)
-              return const Center(child: CircularProgressIndicator());
-            if (snapshot.hasError)
-              return _state('Products unavailable', snapshot.error.toString(),
-                  onRetry: refresh);
-            final products = snapshot.data ?? [];
-            if (products.isEmpty)
-              return _state('No products yet',
-                  'Create a product to populate the catalogue.',
-                  icon: Icons.inventory_2_outlined);
-            return RefreshIndicator(
-                onRefresh: refresh,
-                child: ListView(
-                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 90),
-                    children: [for (final p in products) _productCard(p)]));
-          }));
+      body: PagedListView(
+          feed: _feed,
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 90),
+          emptyMessage: 'Create a product to populate the catalogue.',
+          itemBuilder: (context, index) => _productCard(_feed.items[index])));
   Future<void> _editProduct(Map<String, dynamic> product) async {
     final saved = await Navigator.push<bool>(context,
         MaterialPageRoute(builder: (_) => ProductEditorPage(product: product)));
@@ -5822,9 +6130,21 @@ class AccountApprovalPage extends StatefulWidget {
 }
 
 class _AccountApprovalPageState extends State<AccountApprovalPage> {
-  late Future<List<dynamic>> accounts = Api.pendingAccounts();
+  late final PagedFeed feed = PagedFeed(Api.pendingAccountsPage);
   bool busy = false;
-  void reload() => setState(() => accounts = Api.pendingAccounts());
+  @override
+  void initState() {
+    super.initState();
+    unawaited(feed.refresh());
+  }
+
+  @override
+  void dispose() {
+    feed.dispose();
+    super.dispose();
+  }
+
+  void reload() => unawaited(feed.refresh());
   Future<void> decide(Map account, bool approve) async {
     setState(() => busy = true);
     try {
@@ -5842,34 +6162,29 @@ class _AccountApprovalPageState extends State<AccountApprovalPage> {
       appBar: AppBar(title: const Text('Account approvals'), actions: [
         IconButton(onPressed: reload, icon: const Icon(Icons.refresh))
       ]),
-      body: FutureBuilder<List<dynamic>>(
-          future: accounts,
-          builder: (c, s) {
-            if (s.connectionState == ConnectionState.waiting)
-              return const Center(child: CircularProgressIndicator());
-            final rows = s.data ?? [];
-            if (rows.isEmpty)
-              return const Center(child: Text('No accounts awaiting approval'));
-            return ListView(children: [
-              for (final a in rows.whereType<Map>())
-                Card(
-                    margin: const EdgeInsets.all(10),
-                    child: ListTile(
-                        title: Text(
-                            '${a['name'] ?? 'Account'} • ${'${a['role']}'.toUpperCase()}'),
-                        subtitle: Text(
-                            '${a['phone'] ?? ''}\n${a['state'] ?? ''} ${a['district'] ?? ''} ${a['block'] ?? ''}'),
-                        isThreeLine: true,
-                        trailing: Wrap(children: [
-                          IconButton(
-                              onPressed: busy ? null : () => decide(a, false),
-                              icon: const Icon(Icons.close, color: Colors.red)),
-                          IconButton(
-                              onPressed: busy ? null : () => decide(a, true),
-                              icon:
-                                  const Icon(Icons.check, color: Colors.green))
-                        ])))
-            ]);
+      body: PagedListView(
+          feed: feed,
+          emptyMessage: 'No accounts awaiting approval.',
+          padding: EdgeInsets.zero,
+          itemBuilder: (context, index) {
+            final a =
+                feed.items[index] is Map ? feed.items[index] as Map : const {};
+            return Card(
+                margin: const EdgeInsets.all(10),
+                child: ListTile(
+                    title: Text(
+                        '${a['name'] ?? 'Account'} • ${'${a['role']}'.toUpperCase()}'),
+                    subtitle: Text(
+                        '${a['phone'] ?? ''}\n${a['state'] ?? ''} ${a['district'] ?? ''} ${a['block'] ?? ''}'),
+                    isThreeLine: true,
+                    trailing: Wrap(children: [
+                      IconButton(
+                          onPressed: busy ? null : () => decide(a, false),
+                          icon: const Icon(Icons.close, color: Colors.red)),
+                      IconButton(
+                          onPressed: busy ? null : () => decide(a, true),
+                          icon: const Icon(Icons.check, color: Colors.green))
+                    ])));
           }));
 }
 
@@ -5904,11 +6219,21 @@ class DeliveryApprovalPage extends StatefulWidget {
 }
 
 class _DeliveryApprovalPageState extends State<DeliveryApprovalPage> {
-  late Future<List<dynamic>> accounts = Api.adminDeliveryAccounts();
+  late final PagedFeed feed = PagedFeed(Api.deliveryAccountsPage);
   bool busy = false;
-  void reload() => setState(() {
-        accounts = Api.adminDeliveryAccounts();
-      });
+  @override
+  void initState() {
+    super.initState();
+    unawaited(feed.refresh());
+  }
+
+  @override
+  void dispose() {
+    feed.dispose();
+    super.dispose();
+  }
+
+  void reload() => unawaited(feed.refresh());
   String idOf(Map<String, dynamic> account) =>
       '${account['id'] ?? account['_id']}';
 
@@ -5979,105 +6304,96 @@ class _DeliveryApprovalPageState extends State<DeliveryApprovalPage> {
         appBar: AppBar(title: const Text('Delivery partners'), actions: [
           IconButton(onPressed: reload, icon: const Icon(Icons.refresh))
         ]),
-        body: FutureBuilder<List<dynamic>>(
-            future: accounts,
-            builder: (context, snapshot) {
-              if (snapshot.connectionState == ConnectionState.waiting)
-                return const Center(child: CircularProgressIndicator());
-              if (snapshot.hasError)
-                return Center(
-                    child: Text(
-                        'Could not load delivery accounts: ${snapshot.error}'));
-              final list = (snapshot.data ?? [])
-                  .map((e) => Map<String, dynamic>.from(e as Map))
-                  .toList();
-              if (list.isEmpty)
-                return const Center(
-                    child: Text('No delivery-partner accounts yet.'));
-              final pending = list
-                  .where((a) =>
-                      a['approvalStatus'] == 'pending' &&
-                      (a['accountStatus'] ?? 'active') != 'deleted')
-                  .length;
-              return ListView(padding: const EdgeInsets.all(14), children: [
-                Text('$pending pending • ${list.length} total',
-                    style: const TextStyle(fontWeight: FontWeight.w800)),
-                if (busy) const LinearProgressIndicator(),
-                for (final account in list)
-                  Card(
-                      child: Padding(
-                          padding: const EdgeInsets.all(14),
-                          child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(children: [
-                                  Expanded(
-                                      child: Text(
-                                          '${account['name'] ?? 'Delivery partner'}',
-                                          style: const TextStyle(
-                                              fontWeight: FontWeight.w800,
-                                              fontSize: 17))),
-                                  Chip(
-                                      label: Text(
-                                          '${account['approvalStatus'] ?? 'pending'}')),
-                                  const SizedBox(width: 5),
-                                  Chip(
-                                      label: Text(
-                                          '${account['accountStatus'] ?? 'active'}'))
-                                ]),
-                                Text(
-                                    '${account['phone'] ?? ''}'),
-                                if ('${account['address'] ?? ''}'.isNotEmpty)
-                                  Text('${account['address']}'),
-                                if ('${account['area'] ?? ''}'.isNotEmpty)
-                                  Text('Area: ${account['area']}'),
-                                Wrap(spacing: 6, runSpacing: 2, children: [
-                                  TextButton(
-                                      onPressed: busy
-                                          ? null
-                                          : () => Navigator.push(
-                                              context,
-                                              MaterialPageRoute(
-                                                  builder: (_) =>
-                                                      AdminDeliveryDetailPage(
-                                                          id: idOf(
-                                                              account)))).then(
-                                              (_) => reload()),
-                                      child: const Text('View / edit')),
-                                  if (account['approvalStatus'] != 'approved' &&
-                                      (account['accountStatus'] ?? 'active') !=
-                                          'deleted') ...[
-                                    TextButton(
-                                        onPressed: busy
-                                            ? null
-                                            : () => approval(account, false),
-                                        child: const Text('Reject')),
-                                    FilledButton(
-                                        onPressed: busy
-                                            ? null
-                                            : () => approval(account, true),
-                                        child: const Text('Approve')),
-                                  ],
-                                  if ((account['accountStatus'] ?? 'active') !=
-                                      'deleted') ...[
-                                    OutlinedButton(
-                                        onPressed: busy
-                                            ? null
-                                            : () => toggleStatus(account),
-                                        child: Text(account['accountStatus'] ==
-                                                'suspended'
-                                            ? 'Reactivate'
-                                            : 'Suspend')),
-                                    TextButton(
-                                        onPressed: busy
-                                            ? null
-                                            : () => deleteAccount(account),
-                                        child: const Text('Delete')),
-                                  ],
-                                ]),
-                              ]))),
-              ]);
-            }),
+        body: PagedListView(
+          feed: feed,
+          emptyMessage: 'No delivery-partner accounts yet.',
+          padding: const EdgeInsets.all(14),
+          headerBuilder: (context, feed) {
+            final pending = feed.items
+                .where((raw) =>
+                    raw is Map &&
+                    raw['approvalStatus'] == 'pending' &&
+                    (raw['accountStatus'] ?? 'active') != 'deleted')
+                .length;
+            return [
+              Text('$pending pending • ${feed.items.length} loaded',
+                  style: const TextStyle(fontWeight: FontWeight.w800)),
+              if (busy) const LinearProgressIndicator()
+            ];
+          },
+          itemBuilder: (context, index) {
+            final account = Map<String, dynamic>.from(feed.items[index] as Map);
+            return Card(
+                child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(children: [
+                            Expanded(
+                                child: Text(
+                                    '${account['name'] ?? 'Delivery partner'}',
+                                    style: const TextStyle(
+                                        fontWeight: FontWeight.w800,
+                                        fontSize: 17))),
+                            Chip(
+                                label: Text(
+                                    '${account['approvalStatus'] ?? 'pending'}')),
+                            const SizedBox(width: 5),
+                            Chip(
+                                label: Text(
+                                    '${account['accountStatus'] ?? 'active'}'))
+                          ]),
+                          Text('${account['phone'] ?? ''}'),
+                          if ('${account['address'] ?? ''}'.isNotEmpty)
+                            Text('${account['address']}'),
+                          if ('${account['area'] ?? ''}'.isNotEmpty)
+                            Text('Area: ${account['area']}'),
+                          Wrap(spacing: 6, runSpacing: 2, children: [
+                            TextButton(
+                                onPressed: busy
+                                    ? null
+                                    : () => Navigator.push(
+                                            context,
+                                            MaterialPageRoute(
+                                                builder: (_) =>
+                                                    AdminDeliveryDetailPage(
+                                                        id: idOf(account))))
+                                        .then((_) => reload()),
+                                child: const Text('View / edit')),
+                            if (account['approvalStatus'] != 'approved' &&
+                                (account['accountStatus'] ?? 'active') !=
+                                    'deleted') ...[
+                              TextButton(
+                                  onPressed: busy
+                                      ? null
+                                      : () => approval(account, false),
+                                  child: const Text('Reject')),
+                              FilledButton(
+                                  onPressed: busy
+                                      ? null
+                                      : () => approval(account, true),
+                                  child: const Text('Approve')),
+                            ],
+                            if ((account['accountStatus'] ?? 'active') !=
+                                'deleted') ...[
+                              OutlinedButton(
+                                  onPressed:
+                                      busy ? null : () => toggleStatus(account),
+                                  child: Text(
+                                      account['accountStatus'] == 'suspended'
+                                          ? 'Reactivate'
+                                          : 'Suspend')),
+                              TextButton(
+                                  onPressed: busy
+                                      ? null
+                                      : () => deleteAccount(account),
+                                  child: const Text('Delete')),
+                            ],
+                          ]),
+                        ])));
+          },
+        ),
       );
 }
 
@@ -6090,7 +6406,7 @@ class AdminDeliveryDetailPage extends StatefulWidget {
 }
 
 class _AdminDeliveryDetailPageState extends State<AdminDeliveryDetailPage> {
-  late Future<Map<String, dynamic>> data = load();
+  late final PagedFeed feed = PagedFeed(_loadPage);
   final form = GlobalKey<FormState>();
   final name = TextEditingController(),
       phone = TextEditingController(),
@@ -6098,14 +6414,22 @@ class _AdminDeliveryDetailPageState extends State<AdminDeliveryDetailPage> {
       area = TextEditingController();
   bool editing = false, saving = false;
   Map<String, dynamic> account = {};
-  Future<Map<String, dynamic>> load() async {
-    final result = await Api.adminDeliveryDetails(widget.id);
-    account = Map<String, dynamic>.from(result['account'] ?? {});
-    name.text = '${account['name'] ?? ''}';
-    phone.text = '${account['phone'] ?? ''}';
-    address.text = '${account['address'] ?? ''}';
-    area.text = '${account['area'] ?? ''}';
-    return result;
+  Future<PagedResponse> _loadPage(String? cursor) async {
+    final page = await Api.deliveryOrdersPage(widget.id, cursor);
+    if (cursor == null) {
+      account = Map<String, dynamic>.from(page.metadata['account'] ?? {});
+      name.text = '${account['name'] ?? ''}';
+      phone.text = '${account['phone'] ?? ''}';
+      address.text = '${account['address'] ?? ''}';
+      area.text = '${account['area'] ?? ''}';
+    }
+    return page;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(feed.refresh());
   }
 
   @override
@@ -6114,12 +6438,11 @@ class _AdminDeliveryDetailPageState extends State<AdminDeliveryDetailPage> {
     phone.dispose();
     address.dispose();
     area.dispose();
+    feed.dispose();
     super.dispose();
   }
 
-  void reload() => setState(() {
-        data = load();
-      });
+  void reload() => unawaited(feed.refresh());
   Future<bool> confirm(String title, String message, String action) async =>
       await showDialog<bool>(
           context: context,
@@ -6147,8 +6470,8 @@ class _AdminDeliveryDetailPageState extends State<AdminDeliveryDetailPage> {
         setState(() {
           saving = false;
           editing = false;
-          data = load();
         });
+        reload();
         ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: Text('Delivery partner details updated')));
       }
@@ -6179,8 +6502,8 @@ class _AdminDeliveryDetailPageState extends State<AdminDeliveryDetailPage> {
       if (mounted)
         setState(() {
           saving = false;
-          data = load();
         });
+      if (mounted) reload();
     } catch (e) {
       if (mounted) {
         setState(() => saving = false);
@@ -6201,8 +6524,8 @@ class _AdminDeliveryDetailPageState extends State<AdminDeliveryDetailPage> {
       if (mounted)
         setState(() {
           saving = false;
-          data = load();
         });
+      if (mounted) reload();
     } catch (e) {
       if (mounted) {
         setState(() => saving = false);
@@ -6239,144 +6562,133 @@ class _AdminDeliveryDetailPageState extends State<AdminDeliveryDetailPage> {
                   : () => setState(() => editing = !editing),
               icon: Icon(editing ? Icons.close : Icons.edit_outlined))
         ]),
-        body: FutureBuilder<Map<String, dynamic>>(
-            future: data,
-            builder: (context, snapshot) {
-              if (snapshot.connectionState == ConnectionState.waiting)
-                return const Center(child: CircularProgressIndicator());
-              if (snapshot.hasError)
-                return Center(
-                    child: Text(
-                        'Could not load delivery partner: ${snapshot.error}'));
-              final result = snapshot.data ?? {};
-              final summary =
-                  Map<String, dynamic>.from(result['summary'] ?? {});
-              final orders = (result['orders'] as List? ?? []);
-              final inactive =
-                  (account['accountStatus'] ?? 'active') == 'deleted';
-              return ListView(padding: const EdgeInsets.all(16), children: [
+        body: PagedListView(
+          feed: feed,
+          emptyMessage: 'No assigned deliveries yet.',
+          headerBuilder: (context, feed) {
+            final summary =
+                Map<String, dynamic>.from(feed.metadata['summary'] ?? {});
+            final inactive =
+                (account['accountStatus'] ?? 'active') == 'deleted';
+            return [
+              Card(
+                  child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('${account['name'] ?? 'Delivery partner'}',
+                                style: const TextStyle(
+                                    fontSize: 21, fontWeight: FontWeight.w900)),
+                            Text('${account['phone'] ?? ''}'),
+                            Text(
+                                '${account['address'] ?? ''} • ${account['area'] ?? ''}'),
+                            Wrap(spacing: 6, children: [
+                              Chip(
+                                  label: Text(
+                                      'Approval: ${account['approvalStatus'] ?? 'pending'}')),
+                              Chip(
+                                  label: Text(
+                                      'Account: ${account['accountStatus'] ?? 'active'}')),
+                            ]),
+                            Text(
+                                '${summary['orderCount'] ?? 0} assignments • ${summary['activeCount'] ?? 0} active • ${summary['deliveredCount'] ?? 0} delivered'),
+                            if (!inactive)
+                              Wrap(spacing: 6, children: [
+                                if (account['approvalStatus'] != 'approved')
+                                  FilledButton(
+                                      onPressed: saving
+                                          ? null
+                                          : () => setApproval(true),
+                                      child: const Text('Approve')),
+                                if (account['approvalStatus'] != 'rejected')
+                                  OutlinedButton(
+                                      onPressed: saving
+                                          ? null
+                                          : () => setApproval(false),
+                                      child: const Text('Reject')),
+                                OutlinedButton(
+                                    onPressed: saving ? null : changeStatus,
+                                    child: Text(
+                                        account['accountStatus'] == 'suspended'
+                                            ? 'Reactivate'
+                                            : 'Suspend')),
+                                TextButton(
+                                    onPressed: saving ? null : deleteAccount,
+                                    child: const Text('Delete account')),
+                              ]),
+                          ]))),
+              if (editing && !inactive)
                 Card(
                     child: Padding(
                         padding: const EdgeInsets.all(16),
-                        child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text('${account['name'] ?? 'Delivery partner'}',
-                                  style: const TextStyle(
-                                      fontSize: 21,
-                                      fontWeight: FontWeight.w900)),
-                              Text(
-                                  '${account['phone'] ?? ''}'),
-                              Text(
-                                  '${account['address'] ?? ''} • ${account['area'] ?? ''}'),
-                              Wrap(spacing: 6, children: [
-                                Chip(
-                                    label: Text(
-                                        'Approval: ${account['approvalStatus'] ?? 'pending'}')),
-                                Chip(
-                                    label: Text(
-                                        'Account: ${account['accountStatus'] ?? 'active'}'))
-                              ]),
-                              Text(
-                                  '${summary['orderCount'] ?? 0} assignments • ${summary['activeCount'] ?? 0} active • ${summary['deliveredCount'] ?? 0} delivered'),
-                              if (!inactive)
-                                Wrap(spacing: 6, runSpacing: 4, children: [
-                                  if (account['approvalStatus'] != 'approved')
-                                    FilledButton(
-                                        onPressed: saving
-                                            ? null
-                                            : () => setApproval(true),
-                                        child: const Text('Approve')),
-                                  if (account['approvalStatus'] != 'rejected')
-                                    OutlinedButton(
-                                        onPressed: saving
-                                            ? null
-                                            : () => setApproval(false),
-                                        child: const Text('Reject')),
-                                  OutlinedButton(
-                                      onPressed: saving ? null : changeStatus,
-                                      child: Text(account['accountStatus'] ==
-                                              'suspended'
-                                          ? 'Reactivate'
-                                          : 'Suspend')),
-                                  TextButton(
-                                      onPressed: saving ? null : deleteAccount,
-                                      child: const Text('Delete account')),
-                                ]),
-                            ]))),
-                if (editing && !inactive)
-                  Card(
-                      child: Padding(
-                          padding: const EdgeInsets.all(16),
-                          child: Form(
-                              key: form,
-                              child: Column(children: [
-                                const Align(
-                                    alignment: Alignment.centerLeft,
-                                    child: Text('Edit details',
-                                        style: TextStyle(
-                                            fontSize: 18,
-                                            fontWeight: FontWeight.w900))),
-                                TextFormField(
-                                    controller: name,
-                                    decoration: const InputDecoration(
-                                        labelText: 'Name'),
-                                    validator: (v) =>
-                                        (v ?? '').trim().length < 2
-                                            ? 'Enter a valid name'
-                                            : null),
-                                TextFormField(
-                                    controller: phone,
-                                    decoration: const InputDecoration(
-                                        labelText: 'Phone'),
-                                    validator: (v) => (v ?? '').trim().isEmpty
-                                        ? 'Phone is required'
-                                        : null),
-                                TextFormField(
-                                    controller: address,
-                                    decoration: const InputDecoration(
-                                        labelText: 'Address'),
-                                    maxLines: 2),
-                                TextFormField(
-                                    controller: area,
-                                    decoration: const InputDecoration(
-                                        labelText: 'Service area')),
-                                const SizedBox(height: 12),
-                                Align(
-                                    alignment: Alignment.centerRight,
-                                    child: FilledButton(
-                                        onPressed: saving ? null : save,
-                                        child: saving
-                                            ? const SizedBox(
-                                                width: 18,
-                                                height: 18,
-                                                child:
-                                                    CircularProgressIndicator(
-                                                        strokeWidth: 2))
-                                            : const Text('Save changes'))),
-                              ])))),
-                const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 12),
-                    child: Text('Delivery history',
-                        style: TextStyle(
-                            fontWeight: FontWeight.w900, fontSize: 19))),
-                if (orders.isEmpty) const Text('No assigned deliveries yet.'),
-                for (final raw in orders)
-                  Builder(builder: (_) {
-                    final order = Map<String, dynamic>.from(raw as Map);
-                    final retailer = order['retailer'] is Map
-                        ? Map<String, dynamic>.from(order['retailer'])
-                        : <String, dynamic>{};
-                    return Card(
-                        child: ListTile(
-                            title: Text(
-                                'Order ${order['orderNo'] ?? ''} • ${order['status'] ?? ''}'),
-                            subtitle: Text(
-                                'Retailer: ${retailer['name'] ?? '—'} • ${retailer['phone'] ?? ''}\n${_dateTimeLabel(order['createdAt'])}'),
-                            isThreeLine: true));
-                  }),
-              ]);
-            }),
+                        child: Form(
+                            key: form,
+                            child: Column(children: [
+                              const Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: Text('Edit details',
+                                      style: TextStyle(
+                                          fontSize: 18,
+                                          fontWeight: FontWeight.w900))),
+                              TextFormField(
+                                  controller: name,
+                                  decoration:
+                                      const InputDecoration(labelText: 'Name'),
+                                  validator: (v) => (v ?? '').trim().length < 2
+                                      ? 'Enter a valid name'
+                                      : null),
+                              TextFormField(
+                                  controller: phone,
+                                  decoration:
+                                      const InputDecoration(labelText: 'Phone'),
+                                  validator: (v) => (v ?? '').trim().isEmpty
+                                      ? 'Phone is required'
+                                      : null),
+                              TextFormField(
+                                  controller: address,
+                                  decoration: const InputDecoration(
+                                      labelText: 'Address'),
+                                  maxLines: 2),
+                              TextFormField(
+                                  controller: area,
+                                  decoration: const InputDecoration(
+                                      labelText: 'Service area')),
+                              const SizedBox(height: 12),
+                              Align(
+                                  alignment: Alignment.centerRight,
+                                  child: FilledButton(
+                                      onPressed: saving ? null : save,
+                                      child: saving
+                                          ? const SizedBox(
+                                              width: 18,
+                                              height: 18,
+                                              child: CircularProgressIndicator(
+                                                  strokeWidth: 2))
+                                          : const Text('Save changes'))),
+                            ])))),
+              const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 12),
+                  child: Text('Delivery history',
+                      style: TextStyle(
+                          fontWeight: FontWeight.w900, fontSize: 19))),
+            ];
+          },
+          itemBuilder: (context, index) {
+            final order = Map<String, dynamic>.from(feed.items[index] as Map);
+            final retailer = order['retailer'] is Map
+                ? Map<String, dynamic>.from(order['retailer'])
+                : <String, dynamic>{};
+            return Card(
+                child: ListTile(
+              title: Text(
+                  'Order ${order['orderNo'] ?? ''} • ${order['status'] ?? ''}'),
+              subtitle: Text(
+                  'Retailer: ${retailer['name'] ?? '—'} • ${retailer['phone'] ?? ''}\n${_dateTimeLabel(order['createdAt'])}'),
+              isThreeLine: true,
+            ));
+          },
+        ),
       );
 }
 
@@ -6387,23 +6699,57 @@ class RetailerManagementPage extends StatefulWidget {
 }
 
 class _RetailerManagementPageState extends State<RetailerManagementPage> {
-  late Future<Map<String, dynamic>> data = Api.adminRetailers();
+  late final PagedFeed feed = PagedFeed(Api.retailersPage);
   bool busy = false;
-  void reload() => setState(() { data = Api.adminRetailers(); });
-  String idOf(Map<String, dynamic> retailer) => '${retailer['id'] ?? retailer['_id']}';
+  @override
+  void initState() {
+    super.initState();
+    unawaited(feed.refresh());
+  }
+
+  @override
+  void dispose() {
+    feed.dispose();
+    super.dispose();
+  }
+
+  void reload() => unawaited(feed.refresh());
+  String idOf(Map<String, dynamic> retailer) =>
+      '${retailer['id'] ?? retailer['_id']}';
   Future<void> approval(Map<String, dynamic> retailer, bool approve) async {
     final name = retailer['name'] ?? 'This retailer';
-    final ok = await showDialog<bool>(context: context, builder: (context) => AlertDialog(
-      title: Text(approve ? 'Approve retailer?' : 'Reject retailer?'),
-      content: Text('$name will ${approve ? 'be allowed to sign in and place orders' : 'remain unable to use the app until approved'}.',),
-      actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')), FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(approve ? 'Approve' : 'Reject'))],
-    )) ?? false;
+    final ok = await showDialog<bool>(
+            context: context,
+            builder: (context) => AlertDialog(
+                  title:
+                      Text(approve ? 'Approve retailer?' : 'Reject retailer?'),
+                  content: Text(
+                    '$name will ${approve ? 'be allowed to sign in and place orders' : 'remain unable to use the app until approved'}.',
+                  ),
+                  actions: [
+                    TextButton(
+                        onPressed: () => Navigator.pop(context, false),
+                        child: const Text('Cancel')),
+                    FilledButton(
+                        onPressed: () => Navigator.pop(context, true),
+                        child: Text(approve ? 'Approve' : 'Reject'))
+                  ],
+                )) ??
+        false;
     if (!ok) return;
     setState(() => busy = true);
-    try { await Api.setRetailerApproval(idOf(retailer), approve); reload(); }
-    catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString()))); }
-    finally { if (mounted) setState(() => busy = false); }
+    try {
+      await Api.setRetailerApproval(idOf(retailer), approve);
+      reload();
+    } catch (e) {
+      if (mounted)
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.toString())));
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
   }
+
   String rupees(dynamic paise) =>
       '₹${((paise is num ? paise : num.tryParse('$paise') ?? 0) / 100).toStringAsFixed(2)}';
   @override
@@ -6411,83 +6757,86 @@ class _RetailerManagementPageState extends State<RetailerManagementPage> {
         appBar: AppBar(title: const Text('Retailers & purchases'), actions: [
           IconButton(onPressed: reload, icon: const Icon(Icons.refresh))
         ]),
-        body: FutureBuilder<Map<String, dynamic>>(
-            future: data,
-            builder: (context, snapshot) {
-              if (snapshot.connectionState == ConnectionState.waiting)
-                return const Center(child: CircularProgressIndicator());
-              if (snapshot.hasError)
-                return Center(
-                    child: Text('Could not load retailers: ${snapshot.error}'));
-              final result = snapshot.data ?? {};
-              final retailers = (result['retailers'] as List? ?? [])
-                  .map((e) => Map<String, dynamic>.from(e as Map))
-                  .toList();
-              final counts = Map<String, dynamic>.from(result['counts'] ?? {});
-              return ListView(padding: const EdgeInsets.all(14), children: [
-                Card(
-                    child: Padding(
-                        padding: const EdgeInsets.all(18),
-                        child: Row(children: [
-                          const Icon(Icons.groups_outlined,
-                              color: blue, size: 32),
-                          const SizedBox(width: 14),
-                          Expanded(
-                              child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                Text(
-                                    '${counts['active'] ?? result['count'] ?? retailers.length} active retailers',
-                                    style: const TextStyle(
-                                        fontSize: 19,
-                                        fontWeight: FontWeight.w900)),
-                                Text(
-                                    '${counts['pending'] ?? 0} pending approval • ${counts['suspended'] ?? 0} suspended • ${counts['deleted'] ?? 0} deleted • ${counts['total'] ?? retailers.length} total',
-                                    style:
-                                        const TextStyle(color: Colors.black54)),
-                              ])),
-                        ]))),
-                if (retailers.isEmpty)
-                  const Padding(
-                      padding: EdgeInsets.all(24),
-                      child: Text(
-                          'No retailer accounts were returned. Pull down or tap refresh to try again.',
-                          textAlign: TextAlign.center)),
-                for (final retailer in retailers)
-                  Card(
-                      child: ListTile(
-                    leading: CircleAvatar(
-                        backgroundImage:
-                            '${retailer['avatarUrl'] ?? ''}'.isEmpty
-                                ? null
-                                : NetworkImage('${retailer['avatarUrl']}'),
-                        child: '${retailer['avatarUrl'] ?? ''}'.isEmpty
-                            ? const Icon(Icons.storefront)
-                            : null),
-                    title: Text(
-                        '${retailer['name'] ?? 'Retailer'} • ${retailer['accountStatus'] ?? 'active'}',
-                        style: const TextStyle(fontWeight: FontWeight.w800)),
-                    subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      Text('${retailer['phone'] ?? ''} • ${retailer['orderCount'] ?? 0} orders • ${retailer['unitsPurchased'] ?? 0} units\nSpent ${rupees(retailer['totalSpentPaise'])}'),
-                      const SizedBox(height: 5),
-                      Chip(label: Text('Approval: ${retailer['approvalStatus'] ?? 'pending'}')),
-                      if (retailer['approvalStatus'] != 'approved' && (retailer['accountStatus'] ?? 'active') != 'deleted')
-                        Wrap(spacing: 6, children: [
-                          TextButton(onPressed: busy ? null : () => approval(retailer, false), child: const Text('Reject')),
-                          FilledButton(onPressed: busy ? null : () => approval(retailer, true), child: const Text('Approve')),
-                        ]),
-                    ]),
-                    isThreeLine: true,
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () => Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                                builder: (_) =>
-                                    RetailerDetailPage(retailer: retailer)))
-                        .then((_) => reload()),
-                  )),
-              ]);
-            }),
+        body: PagedListView(
+          feed: feed,
+          padding: const EdgeInsets.all(14),
+          emptyMessage: 'No retailer accounts were returned.',
+          headerBuilder: (context, feed) {
+            final counts =
+                Map<String, dynamic>.from(feed.metadata['counts'] ?? {});
+            return [
+              Card(
+                  child: Padding(
+                      padding: const EdgeInsets.all(18),
+                      child: Row(children: [
+                        const Icon(Icons.groups_outlined,
+                            color: blue, size: 32),
+                        const SizedBox(width: 14),
+                        Expanded(
+                            child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                              Text(
+                                  '${counts['active'] ?? feed.metadata['count'] ?? feed.items.length} active retailers',
+                                  style: const TextStyle(
+                                      fontSize: 19,
+                                      fontWeight: FontWeight.w900)),
+                              Text(
+                                  '${counts['pending'] ?? 0} pending approval • ${counts['suspended'] ?? 0} suspended • ${counts['deleted'] ?? 0} deleted • ${counts['total'] ?? feed.items.length} total',
+                                  style:
+                                      const TextStyle(color: Colors.black54)),
+                            ])),
+                      ])))
+            ];
+          },
+          itemBuilder: (context, index) {
+            final retailer =
+                Map<String, dynamic>.from(feed.items[index] as Map);
+            return Card(
+                child: ListTile(
+              leading: CircleAvatar(
+                  backgroundImage: '${retailer['avatarUrl'] ?? ''}'.isEmpty
+                      ? null
+                      : NetworkImage('${retailer['avatarUrl']}'),
+                  child: '${retailer['avatarUrl'] ?? ''}'.isEmpty
+                      ? const Icon(Icons.storefront)
+                      : null),
+              title: Text(
+                  '${retailer['name'] ?? 'Retailer'} • ${retailer['accountStatus'] ?? 'active'}',
+                  style: const TextStyle(fontWeight: FontWeight.w800)),
+              subtitle: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                        '${retailer['phone'] ?? ''} • ${retailer['orderCount'] ?? 0} orders • ${retailer['unitsPurchased'] ?? 0} units\nSpent ${rupees(retailer['totalSpentPaise'])}'),
+                    const SizedBox(height: 5),
+                    Chip(
+                        label: Text(
+                            'Approval: ${retailer['approvalStatus'] ?? 'pending'}')),
+                    if (retailer['approvalStatus'] != 'approved' &&
+                        (retailer['accountStatus'] ?? 'active') != 'deleted')
+                      Wrap(spacing: 6, children: [
+                        TextButton(
+                            onPressed:
+                                busy ? null : () => approval(retailer, false),
+                            child: const Text('Reject')),
+                        FilledButton(
+                            onPressed:
+                                busy ? null : () => approval(retailer, true),
+                            child: const Text('Approve')),
+                      ]),
+                  ]),
+              isThreeLine: true,
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                          builder: (_) =>
+                              RetailerDetailPage(retailer: retailer)))
+                  .then((_) => reload()),
+            ));
+          },
+        ),
       );
 }
 
@@ -6499,8 +6848,7 @@ class RetailerDetailPage extends StatefulWidget {
 }
 
 class _RetailerDetailPageState extends State<RetailerDetailPage> {
-  late Future<Map<String, dynamic>> data = Api.adminRetailerOrders(
-      '${widget.retailer['id'] ?? widget.retailer['_id']}');
+  late final PagedFeed feed = PagedFeed(_loadPage);
   bool editing = false, saving = false;
   String accountStatus = 'active';
   final form = GlobalKey<FormState>();
@@ -6512,6 +6860,16 @@ class _RetailerDetailPageState extends State<RetailerDetailPage> {
       TextEditingController(text: '${widget.retailer['address'] ?? ''}');
   late final area =
       TextEditingController(text: '${widget.retailer['area'] ?? ''}');
+  Future<PagedResponse> _loadPage(String? cursor) => Api.retailerOrdersPage(
+      '${widget.retailer['id'] ?? widget.retailer['_id']}', cursor);
+
+  @override
+  void initState() {
+    super.initState();
+    accountStatus = '${widget.retailer['accountStatus'] ?? 'active'}';
+    unawaited(feed.refresh());
+  }
+
   String rupees(dynamic paise) =>
       '₹${((paise is num ? paise : num.tryParse('$paise') ?? 0) / 100).toStringAsFixed(2)}';
   @override
@@ -6520,6 +6878,7 @@ class _RetailerDetailPageState extends State<RetailerDetailPage> {
     phone.dispose();
     address.dispose();
     area.dispose();
+    feed.dispose();
     super.dispose();
   }
 
@@ -6582,9 +6941,8 @@ class _RetailerDetailPageState extends State<RetailerDetailPage> {
         setState(() {
           accountStatus = next;
           saving = false;
-          data = Api.adminRetailerOrders(
-              '${widget.retailer['id'] ?? widget.retailer['_id']}');
         });
+      if (mounted) await feed.refresh();
     } catch (e) {
       if (mounted) {
         setState(() => saving = false);
@@ -6617,140 +6975,127 @@ class _RetailerDetailPageState extends State<RetailerDetailPage> {
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(title: const Text('Retailer profile'), actions: [
           IconButton(
-              onPressed: editing ||
-                      saving ||
-                      widget.retailer['accountStatus'] == 'deleted'
+              onPressed: editing || saving || accountStatus == 'deleted'
                   ? null
                   : () => setState(() => editing = true),
               icon: const Icon(Icons.edit_outlined))
         ]),
-        body: FutureBuilder<Map<String, dynamic>>(
-            future: data,
-            builder: (context, snapshot) {
-              final result = snapshot.data ?? {};
-              final retailer = Map<String, dynamic>.from(
-                  result['retailer'] ?? widget.retailer);
-              accountStatus = '${retailer['accountStatus'] ?? accountStatus}';
-              final summary =
-                  Map<String, dynamic>.from(result['summary'] ?? {});
-              final orders = (result['orders'] as List? ?? []);
-              return ListView(padding: const EdgeInsets.all(16), children: [
+        body: PagedListView(
+          feed: feed,
+          emptyMessage: 'No completed or active purchases yet.',
+          headerBuilder: (context, feed) {
+            final retailer = Map<String, dynamic>.from(
+                feed.metadata['retailer'] ?? widget.retailer);
+            final summary =
+                Map<String, dynamic>.from(feed.metadata['summary'] ?? {});
+            accountStatus = '${retailer['accountStatus'] ?? accountStatus}';
+            return [
+              Card(
+                  child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('${retailer['name'] ?? ''}',
+                                style: const TextStyle(
+                                    fontSize: 21, fontWeight: FontWeight.w900)),
+                            Text('${retailer['phone'] ?? ''}'),
+                            Text(
+                                '${retailer['address'] ?? ''} • ${retailer['area'] ?? ''}'),
+                            const Divider(),
+                            Text(
+                                '${summary['orderCount'] ?? retailer['orderCount'] ?? 0} orders • ${summary['unitsPurchased'] ?? retailer['unitsPurchased'] ?? 0} units purchased',
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.w700)),
+                            Text(
+                                'Total spend: ${rupees(summary['totalSpentPaise'] ?? retailer['totalSpentPaise'])}',
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.w800)),
+                            Wrap(spacing: 6, children: [
+                              Chip(label: Text('Account: $accountStatus')),
+                              if (accountStatus != 'deleted')
+                                OutlinedButton(
+                                    onPressed:
+                                        saving ? null : changeAccountStatus,
+                                    child: Text(accountStatus == 'suspended'
+                                        ? 'Reactivate'
+                                        : 'Suspend')),
+                              TextButton(
+                                  onPressed: saving ? null : deleteAccount,
+                                  child: Text(accountStatus == 'deleted'
+                                      ? 'Permanently erase data'
+                                      : 'Delete account')),
+                            ]),
+                          ]))),
+              if (editing && accountStatus != 'deleted')
                 Card(
                     child: Padding(
                         padding: const EdgeInsets.all(16),
-                        child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text('${retailer['name'] ?? ''}',
-                                  style: const TextStyle(
-                                      fontSize: 21,
-                                      fontWeight: FontWeight.w900)),
-                              Text(
-                                  '${retailer['phone'] ?? ''}'),
-                              Text(
-                                  '${retailer['address'] ?? ''} • ${retailer['area'] ?? ''}'),
-                              const Divider(),
-                              Text(
-                                  '${summary['orderCount'] ?? retailer['orderCount'] ?? 0} orders • ${summary['unitsPurchased'] ?? retailer['unitsPurchased'] ?? 0} units purchased',
-                                  style: const TextStyle(
-                                      fontWeight: FontWeight.w700)),
-                              Text(
-                                  'Total spend: ${rupees(summary['totalSpentPaise'] ?? retailer['totalSpentPaise'])}',
-                                  style: const TextStyle(
-                                      fontWeight: FontWeight.w800)),
-                              Wrap(spacing: 6, children: [
-                                Chip(label: Text('Account: $accountStatus')),
-                                if (accountStatus != 'deleted')
-                                  OutlinedButton(
-                                      onPressed:
-                                          saving ? null : changeAccountStatus,
-                                      child: Text(accountStatus == 'suspended'
-                                          ? 'Reactivate'
-                                          : 'Suspend')),
-                                TextButton(
-                                    onPressed: saving ? null : deleteAccount,
-                                    child: Text(accountStatus == 'deleted'
-                                        ? 'Permanently erase data'
-                                        : 'Delete account')),
-                              ]),
-                            ]))),
-                if (editing && accountStatus != 'deleted')
-                  Card(
-                      child: Padding(
-                          padding: const EdgeInsets.all(16),
-                          child: Form(
-                              key: form,
-                              child: Column(children: [
-                                const Align(
-                                    alignment: Alignment.centerLeft,
-                                    child: Text('Edit retailer details',
-                                        style: TextStyle(
-                                            fontWeight: FontWeight.w900,
-                                            fontSize: 18))),
-                                TextFormField(
-                                    controller: name,
-                                    decoration: const InputDecoration(
-                                        labelText: 'Name'),
-                                    validator: (v) =>
-                                        (v ?? '').trim().length < 2
-                                            ? 'Enter a valid name'
-                                            : null),
-                                TextFormField(
-                                    controller: phone,
-                                    decoration: const InputDecoration(
-                                        labelText: 'Phone'),
-                                    validator: (v) => (v ?? '').trim().isEmpty
-                                        ? 'Phone is required'
-                                        : null),
-                                TextFormField(
-                                    controller: address,
-                                    decoration: const InputDecoration(
-                                        labelText: 'Address'),
-                                    maxLines: 2),
-                                TextFormField(
-                                    controller: area,
-                                    decoration: const InputDecoration(
-                                        labelText: 'Area')),
-                                const SizedBox(height: 12),
-                                Row(
-                                    mainAxisAlignment: MainAxisAlignment.end,
-                                    children: [
-                                      TextButton(
-                                          onPressed: saving
-                                              ? null
-                                              : () => setState(
-                                                  () => editing = false),
-                                          child: const Text('Cancel')),
-                                      FilledButton(
-                                          onPressed: saving ? null : save,
-                                          child: saving
-                                              ? const SizedBox(
-                                                  width: 18,
-                                                  height: 18,
-                                                  child:
-                                                      CircularProgressIndicator(
-                                                          strokeWidth: 2))
-                                              : const Text('Save changes'))
-                                    ]),
-                              ])))),
-                const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 12),
-                    child: Text('Purchase history',
-                        style: TextStyle(
-                            fontWeight: FontWeight.w900, fontSize: 19))),
-                if (snapshot.connectionState == ConnectionState.waiting)
-                  const Center(child: CircularProgressIndicator()),
-                if (snapshot.hasError)
-                  Text('Could not load purchase history: ${snapshot.error}'),
-                if (snapshot.connectionState == ConnectionState.done &&
-                    orders.isEmpty)
-                  const Text('No completed or active purchases yet.'),
-                for (final raw in orders)
-                  _RetailerOrderCard(
-                      order: Map<String, dynamic>.from(raw as Map),
-                      rupees: rupees),
-              ]);
-            }),
+                        child: Form(
+                            key: form,
+                            child: Column(children: [
+                              const Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: Text('Edit retailer details',
+                                      style: TextStyle(
+                                          fontWeight: FontWeight.w900,
+                                          fontSize: 18))),
+                              TextFormField(
+                                  controller: name,
+                                  decoration:
+                                      const InputDecoration(labelText: 'Name'),
+                                  validator: (v) => (v ?? '').trim().length < 2
+                                      ? 'Enter a valid name'
+                                      : null),
+                              TextFormField(
+                                  controller: phone,
+                                  decoration:
+                                      const InputDecoration(labelText: 'Phone'),
+                                  validator: (v) => (v ?? '').trim().isEmpty
+                                      ? 'Phone is required'
+                                      : null),
+                              TextFormField(
+                                  controller: address,
+                                  decoration: const InputDecoration(
+                                      labelText: 'Address'),
+                                  maxLines: 2),
+                              TextFormField(
+                                  controller: area,
+                                  decoration:
+                                      const InputDecoration(labelText: 'Area')),
+                              const SizedBox(height: 12),
+                              Row(
+                                  mainAxisAlignment: MainAxisAlignment.end,
+                                  children: [
+                                    TextButton(
+                                        onPressed: saving
+                                            ? null
+                                            : () =>
+                                                setState(() => editing = false),
+                                        child: const Text('Cancel')),
+                                    FilledButton(
+                                        onPressed: saving ? null : save,
+                                        child: saving
+                                            ? const SizedBox(
+                                                width: 18,
+                                                height: 18,
+                                                child:
+                                                    CircularProgressIndicator(
+                                                        strokeWidth: 2))
+                                            : const Text('Save changes')),
+                                  ]),
+                            ])))),
+              const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 12),
+                  child: Text('Purchase history',
+                      style: TextStyle(
+                          fontWeight: FontWeight.w900, fontSize: 19))),
+            ];
+          },
+          itemBuilder: (context, index) => _RetailerOrderCard(
+              order: Map<String, dynamic>.from(feed.items[index] as Map),
+              rupees: rupees),
+        ),
       );
 }
 
