@@ -598,11 +598,17 @@ class Api {
           Uri.parse('$apiRoot/admin/scratch-coupon-rule'),
           headers: headers)));
   static Future<Map<String, dynamic>> saveScratchRule(
-          Map<String, dynamic> body) async =>
-      Map<String, dynamic>.from(_decode(await http.put(
-          Uri.parse('$apiRoot/admin/scratch-coupon-rule'),
-          headers: headers,
-          body: jsonEncode(body))));
+      Map<String, dynamic> body) async {
+    final result = Map<String, dynamic>.from(_decode(await http.put(
+        Uri.parse('$apiRoot/admin/scratch-coupon-rule'),
+        headers: headers,
+        body: jsonEncode(body))));
+    if (result['persisted'] != true) {
+      throw ApiException('Server ne MongoDB save confirm nahi kiya.');
+    }
+    return result;
+  }
+
   static Future<Map<String, dynamic>> sellerDashboardSummary() async =>
       Map<String, dynamic>.from(_decode(await http
           .get(Uri.parse('$apiRoot/dashboard-summary'), headers: headers)));
