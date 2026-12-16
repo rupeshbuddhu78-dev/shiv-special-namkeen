@@ -2431,7 +2431,10 @@ class _DashboardHomeState extends State<DashboardHome> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Expanded(
-                          child: ProductPhoto(product: p, fit: BoxFit.contain)),
+                          child: ProductPhoto(
+                              product: p,
+                              fit: BoxFit.contain,
+                              showArrows: false)),
                       Padding(
                           padding: const EdgeInsets.fromLTRB(10, 2, 10, 10),
                           child: Column(
@@ -2718,35 +2721,6 @@ class _DashboardHomeState extends State<DashboardHome> {
                           ]))
                     ])),
                 const SizedBox(height: 17),
-                FutureBuilder<Map<String, dynamic>>(
-                    future: roleOrdersSummary,
-                    builder: (_, snap) {
-                      return FutureBuilder<Map<String, dynamic>>(
-                          future: summary,
-                          builder: (_, dashboard) {
-                            final d =
-                                dashboard.data ?? const <String, dynamic>{};
-                            return Row(children: [
-                              Expanded(
-                                  child: _retailerMetric(
-                                      'Products',
-                                      '${d['productCount'] ?? 0}',
-                                      Icons.inventory_2_outlined)),
-                              const SizedBox(width: 7),
-                              Expanded(
-                                  child: _retailerMetric(
-                                      'Orders',
-                                      '${d['orderCount'] ?? snap.data?['totalCount'] ?? 0}',
-                                      Icons.receipt_long_rounded)),
-                              const SizedBox(width: 7),
-                              Expanded(
-                                  child: _retailerMetric(
-                                      'Stock',
-                                      '${d['stockUnits'] ?? 0}',
-                                      Icons.warehouse_outlined)),
-                            ]);
-                          });
-                    }),
               ])),
         ),
         Padding(
@@ -2962,7 +2936,8 @@ class _DashboardHomeState extends State<DashboardHome> {
                                                     BorderRadius.circular(14)),
                                             child: ProductPhoto(
                                                 product: p,
-                                                fit: BoxFit.contain))),
+                                                fit: BoxFit.contain,
+                                                showArrows: false))),
                                     const SizedBox(height: 8),
                                     Text('${p['name'] ?? 'Namkeen'}',
                                         maxLines: 1,
@@ -6130,7 +6105,13 @@ class _ScratchRuleCard extends StatefulWidget {
 class _ScratchRuleCardState extends State<_ScratchRuleCard> {
   late Future<Map<String, dynamic>> future = Api.scratchRule();
   Future<void> edit() async {
-    final rule = await future;
+    Map<String, dynamic> rule;
+    try {
+      rule = await future;
+    } catch (e) {
+      if (mounted) _snack(context, 'Scratch rule load failed: $e');
+      return;
+    }
     final min = TextEditingController(
         text: ((rule['minOrderPaise'] ?? 0) / 100).toStringAsFixed(0));
     final off = TextEditingController(
@@ -6167,12 +6148,27 @@ class _ScratchRuleCardState extends State<_ScratchRuleCard> {
                           child: const Text('Save'))
                     ])));
     if (ok != true) return;
-    await Api.saveScratchRule({
-      'enabled': enabled,
-      'minOrderPaise': ((num.tryParse(min.text) ?? 0) * 100).round(),
-      'discountPaise': ((num.tryParse(off.text) ?? 0) * 100).round()
-    });
-    if (mounted) setState(() => future = Api.scratchRule());
+    final minPaise = ((num.tryParse(min.text) ?? 0) * 100).round();
+    final discountPaise = ((num.tryParse(off.text) ?? 0) * 100).round();
+    if (enabled && discountPaise <= 0) {
+      if (mounted)
+        _snack(context,
+            'Enable karne ke liye scratch discount ₹0 se zyada hona chahiye.');
+      return;
+    }
+    try {
+      await Api.saveScratchRule({
+        'enabled': enabled,
+        'minOrderPaise': minPaise,
+        'discountPaise': discountPaise
+      });
+      if (mounted) {
+        setState(() => future = Api.scratchRule());
+        _snack(context, 'Scratch coupon rule database me save ho gaya.');
+      }
+    } catch (e) {
+      if (mounted) _snack(context, 'Scratch rule save failed: $e');
+    }
   }
 
   @override
