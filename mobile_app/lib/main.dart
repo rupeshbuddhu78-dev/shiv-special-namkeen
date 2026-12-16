@@ -604,7 +604,18 @@ class Api {
         headers: headers,
         body: jsonEncode(body))));
     if (result['persisted'] != true) {
-      throw ApiException('Server ne MongoDB save confirm nahi kiya.');
+      // Older deployed API versions do not return the persisted flag. Read the
+      // rule back from the server and accept only an exact value match.
+      final saved = await scratchRule();
+      final same = saved['enabled'] == body['enabled'] &&
+          (int.tryParse('${saved['minOrderPaise'] ?? -1}') ?? -1) ==
+              (int.tryParse('${body['minOrderPaise'] ?? -2}') ?? -2) &&
+          (int.tryParse('${saved['discountPaise'] ?? -1}') ?? -1) ==
+              (int.tryParse('${body['discountPaise'] ?? -2}') ?? -2);
+      if (!same) {
+        throw ApiException('Server ne MongoDB save confirm nahi kiya.');
+      }
+      return {...result, 'persisted': true};
     }
     return result;
   }
