@@ -637,7 +637,7 @@ class AppPushNotifications {
           if (notification == null) return;
           appScaffoldMessengerKey.currentState?.showSnackBar(SnackBar(
             content: Text(
-              '${notification.title ?? 'New order placed'}\n${notification.body ?? 'A retailer placed a new order.'}',
+              '${notification.title ?? 'New order placed'}\n${notification.body ?? 'A seller placed a new order.'}',
             ),
             duration: const Duration(seconds: 8),
             backgroundColor: navy,
@@ -889,7 +889,7 @@ class _PendingApprovalPageState extends State<PendingApprovalPage> {
                           color: navy)),
                   const SizedBox(height: 10),
                   Text(
-                      'Thanks, ${currentUser['name'] ?? 'there'}. Your ${currentUser['role'] == 'retailer' ? 'retailer' : 'delivery'} account is awaiting admin approval. This page will open after the administrator approves it.',
+                      'Thanks, ${currentUser['name'] ?? 'there'}. Your ${currentUser['role'] == 'retailer' ? 'seller' : 'delivery'} account is awaiting admin approval. This page will open after the administrator approves it.',
                       textAlign: TextAlign.center,
                       style: const TextStyle(height: 1.45)),
                   if (error != null) ...[
@@ -1647,7 +1647,7 @@ class _RegistrationPageState extends State<RegistrationPage> {
                       prefixIcon: Icon(Icons.badge_outlined)),
                   items: const [
                     DropdownMenuItem(
-                        value: 'retailer', child: Text('Retailer')),
+                        value: 'retailer', child: Text('Seller account')),
                     DropdownMenuItem(
                         value: 'delivery', child: Text('Delivery partner'))
                   ],
@@ -2622,7 +2622,7 @@ class _DashboardHomeState extends State<DashboardHome> {
                               fit: BoxFit.cover))),
                   const SizedBox(width: 12),
                   const Expanded(
-                      child: Text('Retailer Hub',
+                      child: Text('Seller Hub',
                           style: TextStyle(
                               color: Colors.white,
                               fontSize: 23,
@@ -2656,7 +2656,7 @@ class _DashboardHomeState extends State<DashboardHome> {
                               const Icon(Icons.verified_rounded,
                                   color: Color(0xFFFFD45A), size: 17),
                               const SizedBox(width: 5),
-                              const Text('Active retailer',
+                              const Text('Active seller',
                                   style: TextStyle(
                                       color: Colors.white70,
                                       fontSize: 12,
@@ -3303,8 +3303,10 @@ class InvoiceService {
     final document = pw.Document();
     final navyPdf = pdf.PdfColor.fromInt(0xFF092F66);
     final bluePdf = pdf.PdfColor.fromInt(0xFF1769AA);
+    // The PDF package's default font does not contain the ₹ glyph and renders
+    // it as a square. Use an ASCII-safe currency label in generated invoices.
     String money(dynamic paise) =>
-        '₹${((num.tryParse('$paise') ?? 0) / 100).toStringAsFixed(2)}';
+        'Rs. ${((num.tryParse('$paise') ?? 0) / 100).toStringAsFixed(2)}';
     document.addPage(pw.MultiPage(
       pageFormat: pdf.PdfPageFormat.a4,
       margin: const pw.EdgeInsets.all(34),
@@ -3350,7 +3352,7 @@ class InvoiceService {
                             fontSize: 9,
                             fontWeight: pw.FontWeight.bold)),
                     pw.SizedBox(height: 5),
-                    pw.Text('${retailer['name'] ?? 'Retailer'}',
+                    pw.Text('${retailer['name'] ?? 'Seller'}',
                         style: pw.TextStyle(
                             fontSize: 13, fontWeight: pw.FontWeight.bold)),
                     if ('${retailer['phone'] ?? ''}'.trim().isNotEmpty)
@@ -3524,7 +3526,7 @@ class _OrdersPageState extends State<OrdersPage> {
     final status = '${o['status'] ?? 'pending'}';
     final total = _money(o['totalPaise'] ?? 0);
     final customer = o['retailer'] is Map
-        ? '${o['retailer']['name'] ?? 'Retailer'}'
+        ? '${o['retailer']['name'] ?? 'Seller'}'
         : 'Your order';
     final items = o['items'] is List ? o['items'] as List : const [];
     final first =
@@ -4022,7 +4024,7 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
                                   fontWeight: FontWeight.w900)),
                           const SizedBox(height: 10),
                           _contactRow(Icons.person_outline, 'Name',
-                              '${retailer['name'] ?? 'Retailer'}'),
+                              '${retailer['name'] ?? 'Seller'}'),
                           _contactRow(Icons.phone_outlined, 'Phone',
                               '${retailer['phone'] ?? 'Phone not available'}'),
                           if ('${retailer['address'] ?? ''}'.trim().isNotEmpty)
@@ -4620,6 +4622,14 @@ class _ProductListPageState extends State<ProductListPage> {
                       Text('${p['category']}',
                           style: const TextStyle(color: Colors.black54))
                     ],
+                    if ('${p['description'] ?? ''}'.trim().isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Text('${p['description']}',
+                          maxLines: 4,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                              color: Colors.black87, height: 1.3))
+                    ],
                   ])),
               Container(
                   padding:
@@ -4629,11 +4639,18 @@ class _ProductListPageState extends State<ProductListPage> {
                           ? const Color(0xFFE8F8F1)
                           : const Color(0xFFFFEEEE),
                       borderRadius: BorderRadius.circular(20)),
-                  child: Text(inStock ? 'IN STOCK' : 'OUT OF STOCK',
-                      style: TextStyle(
-                          color: inStock ? Colors.green.shade800 : Colors.red,
-                          fontWeight: FontWeight.w700,
-                          fontSize: 11))),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    const Icon(Icons.lock_outline, size: 12, color: navy),
+                    const SizedBox(width: 3),
+                    Text(
+                        inStock
+                            ? 'VIEW ONLY • IN STOCK'
+                            : 'VIEW ONLY • OUT OF STOCK',
+                        style: TextStyle(
+                            color: inStock ? Colors.green.shade800 : Colors.red,
+                            fontWeight: FontWeight.w700,
+                            fontSize: 10))
+                  ])),
             ]),
           ),
           const Divider(height: 1),
@@ -4793,6 +4810,27 @@ class ProductPhoto extends StatefulWidget {
 
 class _ProductPhotoState extends State<ProductPhoto> {
   int index = 0;
+  late final PageController controller;
+
+  @override
+  void initState() {
+    super.initState();
+    controller = PageController();
+  }
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  void move(int delta, int length) {
+    if (length < 2) return;
+    final next = (index + delta + length) % length;
+    controller.animateToPage(next,
+        duration: const Duration(milliseconds: 220), curve: Curves.easeOut);
+  }
+
   @override
   Widget build(BuildContext context) {
     final urls = <String>[];
@@ -4806,6 +4844,7 @@ class _ProductPhotoState extends State<ProductPhoto> {
           child: Icon(Icons.fastfood_outlined, size: 36, color: blue));
     return Stack(alignment: Alignment.bottomCenter, children: [
       PageView.builder(
+          controller: controller,
           itemCount: urls.length,
           onPageChanged: (v) => setState(() => index = v),
           itemBuilder: (_, i) => Image.network(urls[i],
@@ -4813,7 +4852,25 @@ class _ProductPhotoState extends State<ProductPhoto> {
               width: double.infinity,
               errorBuilder: (_, __, ___) =>
                   const Icon(Icons.broken_image_outlined))),
-      if (urls.length > 1)
+      if (urls.length > 1) ...[
+        Positioned(
+            left: 4,
+            top: 0,
+            bottom: 0,
+            child: Center(
+                child: IconButton.filledTonal(
+                    tooltip: 'Previous image',
+                    onPressed: () => move(-1, urls.length),
+                    icon: const Icon(Icons.chevron_left_rounded)))),
+        Positioned(
+            right: 4,
+            top: 0,
+            bottom: 0,
+            child: Center(
+                child: IconButton.filledTonal(
+                    tooltip: 'Next image',
+                    onPressed: () => move(1, urls.length),
+                    icon: const Icon(Icons.chevron_right_rounded)))),
         Padding(
             padding: const EdgeInsets.all(6),
             child: Row(mainAxisSize: MainAxisSize.min, children: [
@@ -4826,6 +4883,7 @@ class _ProductPhotoState extends State<ProductPhoto> {
                         shape: BoxShape.circle,
                         color: i == index ? Colors.white : Colors.white54))
             ]))
+      ]
     ]);
   }
 }
@@ -5941,7 +5999,7 @@ class AdminManagementPage extends StatelessWidget {
                 fontSize: 24, fontWeight: FontWeight.w900, color: navy)),
         const SizedBox(height: 6),
         const Text(
-            'Review delivery-partner applications and manage retailer accounts and purchases.'),
+            'Review delivery-partner applications and manage seller accounts and purchases.'),
         const SizedBox(height: 18),
         _ManagementCard(
             icon: Icons.map_outlined,
@@ -5955,8 +6013,7 @@ class AdminManagementPage extends StatelessWidget {
         _ManagementCard(
             icon: Icons.verified_user_outlined,
             title: 'Account approvals',
-            subtitle:
-                'Approve or reject new retailer and delivery applications',
+            subtitle: 'Approve or reject new seller and delivery applications',
             onTap: () => Navigator.push(
                 context,
                 MaterialPageRoute(
@@ -5973,9 +6030,9 @@ class AdminManagementPage extends StatelessWidget {
         const SizedBox(height: 12),
         _ManagementCard(
             icon: Icons.storefront_outlined,
-            title: 'Retailers & purchases',
+            title: 'Seller accounts & purchases',
             subtitle:
-                'Retailer count, order totals, purchase history and profile edits',
+                'Seller count, order totals, purchase history and profile edits',
             onTap: () => Navigator.push(
                 context,
                 MaterialPageRoute(
@@ -6689,7 +6746,7 @@ class _AdminDeliveryDetailPageState extends State<AdminDeliveryDetailPage> {
               title: Text(
                   'Order ${order['orderNo'] ?? ''} • ${order['status'] ?? ''}'),
               subtitle: Text(
-                  'Retailer: ${retailer['name'] ?? '—'} • ${retailer['phone'] ?? ''}\n${_dateTimeLabel(order['createdAt'])}'),
+                  'Seller: ${retailer['name'] ?? '—'} • ${retailer['phone'] ?? ''}\n${_dateTimeLabel(order['createdAt'])}'),
               isThreeLine: true,
             ));
           },
@@ -6722,12 +6779,11 @@ class _RetailerManagementPageState extends State<RetailerManagementPage> {
   String idOf(Map<String, dynamic> retailer) =>
       '${retailer['id'] ?? retailer['_id']}';
   Future<void> approval(Map<String, dynamic> retailer, bool approve) async {
-    final name = retailer['name'] ?? 'This retailer';
+    final name = retailer['name'] ?? 'This seller';
     final ok = await showDialog<bool>(
             context: context,
             builder: (context) => AlertDialog(
-                  title:
-                      Text(approve ? 'Approve retailer?' : 'Reject retailer?'),
+                  title: Text(approve ? 'Approve seller?' : 'Reject seller?'),
                   content: Text(
                     '$name will ${approve ? 'be allowed to sign in and place orders' : 'remain unable to use the app until approved'}.',
                   ),
@@ -6759,13 +6815,15 @@ class _RetailerManagementPageState extends State<RetailerManagementPage> {
       '₹${((paise is num ? paise : num.tryParse('$paise') ?? 0) / 100).toStringAsFixed(2)}';
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('Retailers & purchases'), actions: [
-          IconButton(onPressed: reload, icon: const Icon(Icons.refresh))
-        ]),
+        appBar: AppBar(
+            title: const Text('Seller accounts & purchases'),
+            actions: [
+              IconButton(onPressed: reload, icon: const Icon(Icons.refresh))
+            ]),
         body: PagedListView(
           feed: feed,
           padding: const EdgeInsets.all(14),
-          emptyMessage: 'No retailer accounts were returned.',
+          emptyMessage: 'No seller accounts were returned.',
           headerBuilder: (context, feed) {
             final counts =
                 Map<String, dynamic>.from(feed.metadata['counts'] ?? {});
@@ -6782,7 +6840,7 @@ class _RetailerManagementPageState extends State<RetailerManagementPage> {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                               Text(
-                                  '${counts['active'] ?? feed.metadata['count'] ?? feed.items.length} active retailers',
+                                  '${counts['active'] ?? feed.metadata['count'] ?? feed.items.length} active sellers',
                                   style: const TextStyle(
                                       fontSize: 19,
                                       fontWeight: FontWeight.w900)),
@@ -6807,7 +6865,7 @@ class _RetailerManagementPageState extends State<RetailerManagementPage> {
                       ? const Icon(Icons.storefront)
                       : null),
               title: Text(
-                  '${retailer['name'] ?? 'Retailer'} • ${retailer['accountStatus'] ?? 'active'}',
+                  '${retailer['name'] ?? 'Seller'} • ${retailer['accountStatus'] ?? 'active'}',
                   style: const TextStyle(fontWeight: FontWeight.w800)),
               subtitle: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -6900,7 +6958,7 @@ class _RetailerDetailPageState extends State<RetailerDetailPage> {
       });
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Retailer details updated')));
+            const SnackBar(content: Text('Seller details updated')));
         setState(() {
           saving = false;
           editing = false;
@@ -6933,10 +6991,10 @@ class _RetailerDetailPageState extends State<RetailerDetailPage> {
   Future<void> changeAccountStatus() async {
     final next = accountStatus == 'active' ? 'suspended' : 'active';
     if (!await confirmAccountAction(
-        next == 'suspended' ? 'Suspend retailer?' : 'Reactivate retailer?',
+        next == 'suspended' ? 'Suspend seller?' : 'Reactivate seller?',
         next == 'suspended'
-            ? 'The retailer loses access immediately and existing sessions are revoked.'
-            : 'The retailer will be able to sign in again.',
+            ? 'The seller loses access immediately and existing sessions are revoked.'
+            : 'The seller will be able to sign in again.',
         next == 'suspended' ? 'Suspend' : 'Reactivate')) return;
     setState(() => saving = true);
     try {
@@ -6959,8 +7017,8 @@ class _RetailerDetailPageState extends State<RetailerDetailPage> {
 
   Future<void> deleteAccount() async {
     if (!await confirmAccountAction(
-        'Delete retailer account?',
-        'This permanently deletes the retailer profile and phone number, removes OTP records, and revokes sign-in. Order history is retained without retailer-identifying details.',
+        'Delete seller account?',
+        'This permanently deletes the seller profile and phone number, removes OTP records, and revokes sign-in. Order history is retained without seller-identifying details.',
         'Delete account')) return;
     setState(() => saving = true);
     try {
@@ -6978,7 +7036,7 @@ class _RetailerDetailPageState extends State<RetailerDetailPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('Retailer profile'), actions: [
+        appBar: AppBar(title: const Text('Seller profile'), actions: [
           IconButton(
               onPressed: editing || saving || accountStatus == 'deleted'
                   ? null
@@ -7041,7 +7099,7 @@ class _RetailerDetailPageState extends State<RetailerDetailPage> {
                             child: Column(children: [
                               const Align(
                                   alignment: Alignment.centerLeft,
-                                  child: Text('Edit retailer details',
+                                  child: Text('Edit seller details',
                                       style: TextStyle(
                                           fontWeight: FontWeight.w900,
                                           fontSize: 18))),
