@@ -567,6 +567,23 @@ class Api {
     return v is List ? v : <dynamic>[];
   }
 
+  static Future<List<dynamic>> adminScratchCoupons() async {
+    final d = _decode(await http
+        .get(Uri.parse('$apiRoot/admin/scratch-coupons'), headers: headers));
+    final v = d is Map ? d['coupons'] : d;
+    return v is List ? v : <dynamic>[];
+  }
+
+  static Future<Map<String, dynamic>> saveScratchCoupon(
+          String id, Map<String, dynamic> body) async =>
+      Map<String, dynamic>.from(_decode(await http.patch(
+          Uri.parse('$apiRoot/admin/scratch-coupons/$id'),
+          headers: headers,
+          body: jsonEncode(body))));
+  static Future<void> deleteScratchCoupon(String id) async =>
+      _decode(await http.delete(Uri.parse('$apiRoot/admin/scratch-coupons/$id'),
+          headers: headers));
+
   static Future<Map<String, dynamic>> saveCoupon(Map<String, dynamic> body,
           [String? id]) async =>
       Map<String, dynamic>.from(_decode(await (id == null
@@ -5955,6 +5972,14 @@ class CouponPage extends StatefulWidget {
 
 class _CouponPageState extends State<CouponPage> {
   late Future<List<dynamic>> future = Api.adminCoupons();
+  late Future<List<dynamic>> scratchFuture = Api.adminScratchCoupons();
+  void reloadCoupons() {
+    setState(() {
+      future = Api.adminCoupons();
+      scratchFuture = Api.adminScratchCoupons();
+    });
+  }
+
   Future<void> add() async {
     final code = TextEditingController(),
         name = TextEditingController(),
@@ -6026,9 +6051,43 @@ class _CouponPageState extends State<CouponPage> {
         'endsAt': endsAt.toUtc().toIso8601String(),
         'active': true
       });
-      setState(() {
-        future = Api.adminCoupons();
+      reloadCoupons();
+    } catch (e) {
+      if (mounted) _snack(context, e.toString());
+    }
+  }
+
+  Future<void> editScratch(Map coupon) async {
+    final discount = TextEditingController(
+        text: ((num.tryParse('${coupon['discountPaise'] ?? 0}') ?? 0) / 100)
+            .toStringAsFixed(0));
+    final minimum = TextEditingController(
+        text: ((num.tryParse('${coupon['minOrderPaise'] ?? 0}') ?? 0) / 100)
+            .toStringAsFixed(0));
+    final ok = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+                title: const Text('Edit scratch coupon'),
+                content: Column(mainAxisSize: MainAxisSize.min, children: [
+                  _field(discount, 'Discount (₹)', numeric: true),
+                  _field(minimum, 'Minimum order (₹)', numeric: true)
+                ]),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(c, false),
+                      child: const Text('Cancel')),
+                  FilledButton(
+                      onPressed: () => Navigator.pop(c, true),
+                      child: const Text('Save'))
+                ]));
+    if (ok != true) return;
+    try {
+      await Api.saveScratchCoupon('${coupon['id'] ?? coupon['_id']}', {
+        'discountPaise': ((num.tryParse(discount.text) ?? 0) * 100).round(),
+        'minOrderPaise': ((num.tryParse(minimum.text) ?? 0) * 100).round()
       });
+      reloadCoupons();
+      if (mounted) _snack(context, 'Scratch coupon updated.');
     } catch (e) {
       if (mounted) _snack(context, e.toString());
     }
@@ -6088,10 +6147,50 @@ class _CouponPageState extends State<CouponPage> {
                                 color: Colors.red),
                             onPressed: () async {
                               await Api.deleteCoupon('${c['id'] ?? c['_id']}');
-                              setState(() {
-                                future = Api.adminCoupons();
-                              });
-                            })))
+                              reloadCoupons();
+                            }))),
+              const SizedBox(height: 18),
+              const Text('Generated scratch coupons',
+                  style: TextStyle(
+                      fontSize: 20, fontWeight: FontWeight.w900, color: navy)),
+              const SizedBox(height: 8),
+              FutureBuilder<List<dynamic>>(
+                  future: scratchFuture,
+                  builder: (_, scratch) => Column(children: [
+                        if (scratch.hasError)
+                          Text('Scratch coupons unavailable: ${scratch.error}'),
+                        for (final raw in (scratch.data ?? []).whereType<Map>())
+                          Card(
+                              child: ListTile(
+                            leading:
+                                const Icon(Icons.redeem_rounded, color: navy),
+                            title: Text('${raw['code'] ?? 'Scratch reward'}'),
+                            subtitle: Text(
+                                '${raw['retailer'] ?? 'Seller'} • ${raw['sourceOrder'] ?? 'Online payment'}\n${_money(raw['discountPaise'])} off • minimum ${_money(raw['minOrderPaise'])}\n${raw['usedAt'] == null ? 'Available' : 'Used'}'),
+                            isThreeLine: true,
+                            trailing: Wrap(children: [
+                              IconButton(
+                                  icon: const Icon(Icons.edit_outlined,
+                                      color: navy),
+                                  onPressed: () => editScratch(raw)),
+                              IconButton(
+                                  icon: const Icon(Icons.delete_outline,
+                                      color: Colors.red),
+                                  onPressed: () async {
+                                    try {
+                                      await Api.deleteScratchCoupon(
+                                          '${raw['id'] ?? raw['_id']}');
+                                      reloadCoupons();
+                                    } catch (e) {
+                                      if (mounted)
+                                        _snack(context, e.toString());
+                                    }
+                                  })
+                            ]),
+                          )),
+                        if (!scratch.hasError && (scratch.data ?? []).isEmpty)
+                          const Text('No scratch coupons issued yet.')
+                      ]))
             ]);
           }));
 }
