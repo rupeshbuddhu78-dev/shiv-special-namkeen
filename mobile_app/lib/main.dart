@@ -576,6 +576,19 @@ class Api {
               headers: headers, body: jsonEncode(body)))));
   static Future<void> deleteCoupon(String id) async => _decode(await http
       .delete(Uri.parse('$apiRoot/admin/coupons/$id'), headers: headers));
+  static Future<Map<String, dynamic>> scratchRule() async =>
+      Map<String, dynamic>.from(_decode(await http.get(
+          Uri.parse('$apiRoot/admin/scratch-coupon-rule'),
+          headers: headers)));
+  static Future<Map<String, dynamic>> saveScratchRule(
+          Map<String, dynamic> body) async =>
+      Map<String, dynamic>.from(_decode(await http.put(
+          Uri.parse('$apiRoot/admin/scratch-coupon-rule'),
+          headers: headers,
+          body: jsonEncode(body))));
+  static Future<Map<String, dynamic>> sellerDashboardSummary() async =>
+      Map<String, dynamic>.from(_decode(await http
+          .get(Uri.parse('$apiRoot/dashboard-summary'), headers: headers)));
 
   static Future<void> saveProduct(Map<String, dynamic> body,
           [String? id]) async =>
@@ -1799,7 +1812,7 @@ class _DashboardPageState extends State<DashboardPage> {
         ? const ['Home', 'Products', 'Orders', 'Manage', 'Settings']
         : delivery
             ? const ['Home', 'Deliveries', 'Account']
-            : const ['Home', 'Shop', 'Orders', 'Account'];
+            : const ['Home', 'Shop', 'Orders', 'Coupons', 'Account'];
     void openPage(Widget page) => Navigator.of(context)
         .push<void>(MaterialPageRoute(builder: (_) => page));
     final views = admin
@@ -1833,8 +1846,8 @@ class _DashboardPageState extends State<DashboardPage> {
                 onNotifications: () => setState(() => tab = 0),
                 onFinance: () => setState(() => tab = 0),
                 onReports: () => setState(() => tab = 0),
-                onSettings: () => setState(() => tab = delivery ? 2 : 3),
-                onCoupons: () => setState(() => tab = 0),
+                onSettings: () => setState(() => tab = delivery ? 2 : 4),
+                onCoupons: () => setState(() => tab = delivery ? 0 : 3),
                 onLogout: logout),
             if (delivery)
               const OrdersPage(deliveryMode: true)
@@ -1843,6 +1856,7 @@ class _DashboardPageState extends State<DashboardPage> {
                   readOnly: true,
                   onOrderCompleted: () => setState(() => tab = 2)),
             if (!delivery) OrdersPage(adminMode: false),
+            if (!delivery) const SellerCouponsPage(),
             ProfilePage(user: user, onSaved: (v) => setState(() => user = v))
           ];
     return Scaffold(
@@ -1944,6 +1958,9 @@ class _DashboardPageState extends State<DashboardPage> {
                       const NavigationDestination(
                           icon: Icon(Icons.receipt_long_outlined),
                           label: 'Orders'),
+                    if (!delivery)
+                      const NavigationDestination(
+                          icon: Icon(Icons.redeem_outlined), label: 'Coupons'),
                     const NavigationDestination(
                         icon: Icon(Icons.person_outline), label: 'Account'),
                   ]),
@@ -1983,7 +2000,8 @@ class DashboardHome extends StatefulWidget {
 class _DashboardHomeState extends State<DashboardHome> {
   late Future<List<dynamic>> products =
       Api.productsPage(null).then((page) => page.items);
-  late Future<Map<String, dynamic>> summary = Api.adminDashboardSummary();
+  late Future<Map<String, dynamic>> summary =
+      widget.admin ? Api.adminDashboardSummary() : Api.sellerDashboardSummary();
   late Future<Map<String, dynamic>> roleOrdersSummary =
       widget.admin ? Future.value(<String, dynamic>{}) : Api.ordersSummary();
   Timer? _refreshTimer;
@@ -2014,6 +2032,7 @@ class _DashboardHomeState extends State<DashboardHome> {
           setState(() {
             roleOrdersSummary = Future.value(result[0] as Map<String, dynamic>);
             if (!widget.delivery) {
+              summary = Api.sellerDashboardSummary();
               products = Future.value((result[1] as PagedResponse).items);
             }
           });
@@ -2702,13 +2721,31 @@ class _DashboardHomeState extends State<DashboardHome> {
                 FutureBuilder<Map<String, dynamic>>(
                     future: roleOrdersSummary,
                     builder: (_, snap) {
-                      return Row(children: [
-                        Expanded(
-                            child: _retailerMetric(
-                                'Orders Placed',
-                                '${snap.data?['totalCount'] ?? 0}',
-                                Icons.receipt_long_rounded)),
-                      ]);
+                      return FutureBuilder<Map<String, dynamic>>(
+                          future: summary,
+                          builder: (_, dashboard) {
+                            final d =
+                                dashboard.data ?? const <String, dynamic>{};
+                            return Row(children: [
+                              Expanded(
+                                  child: _retailerMetric(
+                                      'Products',
+                                      '${d['productCount'] ?? 0}',
+                                      Icons.inventory_2_outlined)),
+                              const SizedBox(width: 7),
+                              Expanded(
+                                  child: _retailerMetric(
+                                      'Orders',
+                                      '${d['orderCount'] ?? snap.data?['totalCount'] ?? 0}',
+                                      Icons.receipt_long_rounded)),
+                              const SizedBox(width: 7),
+                              Expanded(
+                                  child: _retailerMetric(
+                                      'Stock',
+                                      '${d['stockUnits'] ?? 0}',
+                                      Icons.warehouse_outlined)),
+                            ]);
+                          });
                     }),
               ])),
         ),
@@ -2716,6 +2753,14 @@ class _DashboardHomeState extends State<DashboardHome> {
             padding: const EdgeInsets.fromLTRB(20, 22, 20, 30),
             child:
                 Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Row(children: [
+                Expanded(child: _sectionTitle('Shop Products', null, null)),
+                TextButton(
+                    onPressed: widget.onProducts, child: const Text('View all'))
+              ]),
+              const SizedBox(height: 11),
+              _retailerProductsPreview(),
+              const SizedBox(height: 25),
               _sectionTitle('Quick Actions', null, null),
               const SizedBox(height: 12),
               Row(children: [
@@ -2754,13 +2799,6 @@ class _DashboardHomeState extends State<DashboardHome> {
                         widget.onOrders))
               ]),
               const SizedBox(height: 25),
-              Row(children: [
-                Expanded(child: _sectionTitle('Shop Products', null, null)),
-                TextButton(
-                    onPressed: widget.onProducts, child: const Text('View all'))
-              ]),
-              const SizedBox(height: 11),
-              _retailerProductsPreview(),
             ]))
       ]));
 
@@ -3562,8 +3600,10 @@ class _OrdersPageState extends State<OrdersPage> {
                 height: 82,
                 child: ClipRRect(
                     borderRadius: BorderRadius.circular(14),
-                    child:
-                        ProductPhoto(product: product, fit: BoxFit.contain))),
+                    child: ProductPhoto(
+                        product: product,
+                        fit: BoxFit.contain,
+                        showArrows: false))),
             const SizedBox(width: 12),
             Expanded(
                 child: Column(
@@ -3985,8 +4025,10 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
                 child: Column(children: [
                   SizedBox(
                       height: 220,
-                      child:
-                          ProductPhoto(product: gallery, fit: BoxFit.contain)),
+                      child: ProductPhoto(
+                          product: gallery,
+                          fit: BoxFit.contain,
+                          showArrows: false)),
                   Padding(
                       padding: const EdgeInsets.all(16),
                       child: Column(
@@ -4801,8 +4843,12 @@ class CartStore {
 
 class ProductPhoto extends StatefulWidget {
   const ProductPhoto(
-      {super.key, required this.product, this.fit = BoxFit.cover});
+      {super.key,
+      required this.product,
+      this.fit = BoxFit.cover,
+      this.showArrows = true});
   final Map product;
+  final bool showArrows;
   final BoxFit fit;
   @override
   State<ProductPhoto> createState() => _ProductPhotoState();
@@ -4852,7 +4898,7 @@ class _ProductPhotoState extends State<ProductPhoto> {
               width: double.infinity,
               errorBuilder: (_, __, ___) =>
                   const Icon(Icons.broken_image_outlined))),
-      if (urls.length > 1) ...[
+      if (urls.length > 1 && widget.showArrows) ...[
         Positioned(
             left: 4,
             top: 0,
@@ -4870,7 +4916,9 @@ class _ProductPhotoState extends State<ProductPhoto> {
                 child: IconButton.filledTonal(
                     tooltip: 'Next image',
                     onPressed: () => move(1, urls.length),
-                    icon: const Icon(Icons.chevron_right_rounded)))),
+                    icon: const Icon(Icons.chevron_right_rounded))))
+      ],
+      if (urls.length > 1)
         Padding(
             padding: const EdgeInsets.all(6),
             child: Row(mainAxisSize: MainAxisSize.min, children: [
@@ -4883,7 +4931,6 @@ class _ProductPhotoState extends State<ProductPhoto> {
                         shape: BoxShape.circle,
                         color: i == index ? Colors.white : Colors.white54))
             ]))
-      ]
     ]);
   }
 }
@@ -4924,7 +4971,35 @@ class _CartPageState extends State<CartPage> {
   Future<void> _loadCoupons() async {
     try {
       final latest = await Api.availableCoupons();
-      if (mounted) setState(() => coupons = latest);
+      if (!mounted) return;
+      setState(() {
+        coupons = latest;
+        final currentCode = selectedCoupon?['code']?.toString();
+        final current = latest
+            .whereType<Map>()
+            .where((c) =>
+                c['code']?.toString() == currentCode &&
+                (int.tryParse('${c['minOrderPaise'] ?? 0}') ?? 0) <=
+                    CartStore.totalPaise)
+            .toList();
+        if (current.isNotEmpty) {
+          selectedCoupon = Map<String, dynamic>.from(current.first);
+        } else {
+          final eligible = latest
+              .whereType<Map>()
+              .where((c) =>
+                  (int.tryParse('${c['minOrderPaise'] ?? 0}') ?? 0) <=
+                      CartStore.totalPaise &&
+                  c['active'] != false)
+              .toList();
+          eligible.sort((a, b) =>
+              (int.tryParse('${b['discountPaise'] ?? 0}') ?? 0)
+                  .compareTo(int.tryParse('${a['discountPaise'] ?? 0}') ?? 0));
+          selectedCoupon = eligible.isEmpty
+              ? null
+              : Map<String, dynamic>.from(eligible.first);
+        }
+      });
     } catch (_) {}
   }
 
@@ -5842,6 +5917,61 @@ class SettingsPage extends StatelessWidget {
       );
 }
 
+class SellerCouponsPage extends StatefulWidget {
+  const SellerCouponsPage({super.key});
+  @override
+  State<SellerCouponsPage> createState() => _SellerCouponsPageState();
+}
+
+class _SellerCouponsPageState extends State<SellerCouponsPage> {
+  late Future<List<dynamic>> future = Api.availableCoupons();
+  Future<void> reload() async {
+    setState(() => future = Api.availableCoupons());
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+      backgroundColor: const Color(0xFFF7F9FC),
+      body: RefreshIndicator(
+          onRefresh: reload,
+          child: FutureBuilder<List<dynamic>>(
+              future: future,
+              builder: (_, snap) => ListView(
+                      padding: const EdgeInsets.fromLTRB(18, 20, 18, 30),
+                      children: [
+                        const Text('Coupons',
+                            style: TextStyle(
+                                fontSize: 27,
+                                fontWeight: FontWeight.w900,
+                                color: navy)),
+                        const SizedBox(height: 6),
+                        const Text(
+                            'Your available coupons and scratch rewards.'),
+                        const SizedBox(height: 16),
+                        if (snap.connectionState == ConnectionState.waiting)
+                          const Center(child: CircularProgressIndicator()),
+                        if ((snap.data ?? []).isEmpty &&
+                            snap.connectionState != ConnectionState.waiting)
+                          const Card(
+                              child: Padding(
+                                  padding: EdgeInsets.all(20),
+                                  child: Text(
+                                      'No scratch coupon is available yet. Make a qualifying online payment to earn one.'))),
+                        for (final raw in (snap.data ?? []).whereType<Map>())
+                          Card(
+                              child: ListTile(
+                                  leading: Icon(
+                                      raw['type'] == 'scratch'
+                                          ? Icons.redeem_rounded
+                                          : Icons.local_offer_outlined,
+                                      color: navy),
+                                  title: Text('${raw['name'] ?? 'Coupon'}'),
+                                  subtitle: Text(
+                                      '${raw['code']}\n${_money(raw['discountPaise'])} off • minimum ${_money(raw['minOrderPaise'])}'),
+                                  isThreeLine: true))
+                      ]))));
+}
+
 class CouponPage extends StatefulWidget {
   const CouponPage({super.key});
   @override
@@ -5969,6 +6099,8 @@ class _CouponPageState extends State<CouponPage> {
                     label: const Text('New'))
               ]),
               const SizedBox(height: 14),
+              _ScratchRuleCard(),
+              const SizedBox(height: 14),
               for (final c in rows.whereType<Map>())
                 Card(
                     child: ListTile(
@@ -5987,6 +6119,71 @@ class _CouponPageState extends State<CouponPage> {
                             })))
             ]);
           }));
+}
+
+class _ScratchRuleCard extends StatefulWidget {
+  const _ScratchRuleCard();
+  @override
+  State<_ScratchRuleCard> createState() => _ScratchRuleCardState();
+}
+
+class _ScratchRuleCardState extends State<_ScratchRuleCard> {
+  late Future<Map<String, dynamic>> future = Api.scratchRule();
+  Future<void> edit() async {
+    final rule = await future;
+    final min = TextEditingController(
+        text: ((rule['minOrderPaise'] ?? 0) / 100).toStringAsFixed(0));
+    final off = TextEditingController(
+        text: ((rule['discountPaise'] ?? 0) / 100).toStringAsFixed(0));
+    bool enabled = rule['enabled'] == true;
+    final ok = await showDialog<bool>(
+        context: context,
+        builder: (c) => StatefulBuilder(
+            builder: (c, set) => AlertDialog(
+                    title: const Text('Scratch coupon rule'),
+                    content: Column(mainAxisSize: MainAxisSize.min, children: [
+                      SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          value: enabled,
+                          onChanged: (v) => set(() => enabled = v),
+                          title: const Text('Enable scratch rewards')),
+                      TextField(
+                          controller: min,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                              labelText: 'Qualifying online order (₹)')),
+                      TextField(
+                          controller: off,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                              labelText: 'Scratch discount (₹)'))
+                    ]),
+                    actions: [
+                      TextButton(
+                          onPressed: () => Navigator.pop(c, false),
+                          child: const Text('Cancel')),
+                      FilledButton(
+                          onPressed: () => Navigator.pop(c, true),
+                          child: const Text('Save'))
+                    ])));
+    if (ok != true) return;
+    await Api.saveScratchRule({
+      'enabled': enabled,
+      'minOrderPaise': ((num.tryParse(min.text) ?? 0) * 100).round(),
+      'discountPaise': ((num.tryParse(off.text) ?? 0) * 100).round()
+    });
+    if (mounted) setState(() => future = Api.scratchRule());
+  }
+
+  @override
+  Widget build(BuildContext context) => Card(
+      child: ListTile(
+          leading: const Icon(Icons.redeem_outlined, color: navy),
+          title: const Text('Scratch coupon rewards'),
+          subtitle: const Text(
+              'Configure the qualifying online shopping amount and reward discount.'),
+          trailing:
+              FilledButton(onPressed: edit, child: const Text('Configure'))));
 }
 
 class AdminManagementPage extends StatelessWidget {

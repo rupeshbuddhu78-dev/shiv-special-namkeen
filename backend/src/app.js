@@ -7,7 +7,7 @@ import { v2 as cloudinary } from 'cloudinary';
 import { createHash, randomBytes, randomInt } from 'node:crypto';
 import DEFAULT_LOCATIONS from '../data/default-locations.json' with { type: 'json' };
 import { z } from 'zod';
-import { User, Product, Order, OtpChallenge, Coupon, AppSetting } from './models.js';
+import { User, Product, Order, OtpChallenge, Coupon, AppSetting, ScratchCoupon } from './models.js';
 import { auth, allow, hash, compare, token } from './auth.js';
 import { config } from './config.js';
 import { notifyAdminsOfNewOrder, notifyAdminsOfOrderUpdate, notifyDeliveryAgent, notifyRetailerOfOrderUpdate, registerDevice, unregisterDevice } from './notifications.js';
@@ -653,12 +653,24 @@ app.delete('/api/products/:id', auth, allow('admin'), async (req, res) => {
 
 const couponFields = z.object({ code: z.string().trim().min(2).max(40), name: z.string().trim().min(2).max(80), discountPaise: z.number().int().positive(), minOrderPaise: z.number().int().nonnegative().default(0), startsAt: z.coerce.date(), endsAt: z.coerce.date(), active: z.boolean().default(true) });
 const couponInput = couponFields.refine((v) => v.endsAt > v.startsAt, 'End date must be after start date');
-const couponPublic = (coupon) => ({ id: coupon._id, code: coupon.code, name: coupon.name, discountPaise: coupon.discountPaise, minOrderPaise: coupon.minOrderPaise, startsAt: coupon.startsAt, endsAt: coupon.endsAt, active: coupon.active });
-app.get('/api/coupons/available', auth, allow('retailer'), async (_, res) => { const now = new Date(); const coupons = await Coupon.find({ active: true, startsAt: { $lte: now }, endsAt: { $gte: now } }).sort({ discountPaise: -1 }).lean(); res.json({ coupons: coupons.map(couponPublic) }); });
+const couponPublic = (coupon) => ({ id: coupon._id, code: coupon.code, name: coupon.name, discountPaise: coupon.discountPaise, minOrderPaise: coupon.minOrderPaise, startsAt: coupon.startsAt, endsAt: coupon.endsAt, active: coupon.active, type: coupon.type || 'regular' });
+const scratchPublic = (coupon) => ({ id: coupon._id, code: coupon.code, name: 'Scratch reward', discountPaise: coupon.discountPaise, minOrderPaise: coupon.minOrderPaise, startsAt: coupon.createdAt, endsAt: null, active: !coupon.usedAt && !coupon.reservedOrder, type: 'scratch' });
+app.get('/api/coupons/available', auth, allow('retailer'), async (req, res) => { const now = new Date(); const [coupons, scratch] = await Promise.all([Coupon.find({ active: true, startsAt: { $lte: now }, endsAt: { $gte: now } }).sort({ discountPaise: -1 }).lean(), ScratchCoupon.find({ retailer: req.user.sub, usedAt: null, reservedOrder: null }).sort({ discountPaise: -1, createdAt: -1 }).lean()]); res.json({ coupons: [...coupons.map(couponPublic), ...scratch.map(scratchPublic)] }); });
+app.get('/api/admin/scratch-coupon-rule', auth, allow('admin'), async (_, res) => { const rule = await AppSetting.findOne({ key: 'scratch_coupon_rule' }).lean(); res.json({ enabled: rule?.enabled || false, minOrderPaise: rule?.minOrderPaise || 0, discountPaise: rule?.discountPaise || 0 }); });
+app.put('/api/admin/scratch-coupon-rule', auth, allow('admin'), async (req, res) => { try { const body = z.object({ enabled: z.boolean(), minOrderPaise: z.number().int().nonnegative(), discountPaise: z.number().int().positive() }).parse(req.body); const rule = await AppSetting.findOneAndUpdate({ key: 'scratch_coupon_rule' }, { $set: body }, { upsert: true, new: true }); res.json({ enabled: rule.enabled, minOrderPaise: rule.minOrderPaise, discountPaise: rule.discountPaise }); } catch (e) { res.status(400).json({ error: e.message }); } });
 app.get('/api/admin/coupons', auth, allow('admin'), async (_, res) => res.json({ coupons: (await Coupon.find().sort({ createdAt: -1 }).lean()).map(couponPublic) }));
 app.post('/api/admin/coupons', auth, allow('admin'), async (req, res) => { try { const body = couponInput.parse(req.body); const coupon = await Coupon.create({ ...body, code: body.code.toUpperCase() }); res.status(201).json(couponPublic(coupon.toObject())); } catch (error) { res.status(400).json({ error: error.message }); } });
 app.patch('/api/admin/coupons/:id', auth, allow('admin'), async (req, res) => { try { const body = couponFields.partial().parse(req.body); if (body.code) body.code = body.code.toUpperCase(); if (body.startsAt && body.endsAt && body.endsAt <= body.startsAt) return res.status(400).json({ error: 'End date must be after start date' }); const coupon = await Coupon.findByIdAndUpdate(req.params.id, body, { new: true, runValidators: true }); if (!coupon) return res.status(404).json({ error: 'Coupon not found' }); res.json(couponPublic(coupon.toObject())); } catch (error) { res.status(400).json({ error: error.message }); } });
 app.delete('/api/admin/coupons/:id', auth, allow('admin'), async (req, res) => { const coupon = await Coupon.findByIdAndDelete(req.params.id); if (!coupon) return res.status(404).json({ error: 'Coupon not found' }); res.json({ ok: true }); });
+
+app.get('/api/dashboard-summary', auth, allow('retailer'), async (req, res) => {
+  const [productCount, stock, orderCount] = await Promise.all([
+    Product.countDocuments({ active: true }),
+    Product.aggregate([{ $match: { active: true } }, { $group: { _id: null, stockUnits: { $sum: { $ifNull: ['$stockUnits', 0] } } } }]),
+    Order.countDocuments({ retailer: req.user.sub, status: { $ne: 'payment_pending' } }),
+  ]);
+  res.json({ productCount, stockUnits: stock[0]?.stockUnits || 0, orderCount });
+});
 
 app.get('/api/admin/dashboard-summary', auth, allow('admin'), async (_, res) => {
   const [productCount, stock, orderCount] = await Promise.all([
@@ -750,15 +762,20 @@ app.post('/api/orders', auth, allow('retailer'), async (req, res) => {
     }
 
     let discountPaise = 0; let couponCode = '';
+    let scratchCoupon = null;
     if (body.couponCode) {
-      const coupon = await Coupon.findOne({ code: body.couponCode.toUpperCase(), active: true, startsAt: { $lte: new Date() }, endsAt: { $gte: new Date() } });
-      if (!coupon) throw Object.assign(new Error('Coupon is invalid or expired'), { statusCode: 400 });
-      if (totalPaise < coupon.minOrderPaise) throw Object.assign(new Error(`Minimum order for this coupon is ₹${coupon.minOrderPaise / 100}`), { statusCode: 400 });
-      discountPaise = Math.min(coupon.discountPaise, totalPaise); couponCode = coupon.code; totalPaise -= discountPaise;
+      const code = body.couponCode.toUpperCase();
+      const coupon = await Coupon.findOne({ code, active: true, startsAt: { $lte: new Date() }, endsAt: { $gte: new Date() } });
+      scratchCoupon = coupon ? null : await ScratchCoupon.findOne({ code, retailer: req.user.sub, usedAt: null, reservedOrder: null });
+      if (!coupon && !scratchCoupon) throw Object.assign(new Error('Coupon is invalid, expired, or already used'), { statusCode: 400 });
+      const min = coupon?.minOrderPaise ?? scratchCoupon.minOrderPaise;
+      if (totalPaise < min) throw Object.assign(new Error(`Minimum order for this coupon is ₹${min / 100}`), { statusCode: 400 });
+      discountPaise = Math.min(coupon?.discountPaise ?? scratchCoupon.discountPaise, totalPaise); couponCode = code; totalPaise -= discountPaise;
     }
     const orderNo = createOrderNumber();
     const initialStatus = body.paymentMethod === 'upi' ? 'payment_pending' : 'confirmed';
     const order = await Order.create({ orderNo, retailer: req.user.sub, items: snapshots, totalPaise, discountPaise, couponCode, paymentMethod: body.paymentMethod, status: initialStatus, statusHistory: [{ status: initialStatus, note: initialStatus === 'confirmed' ? 'Order placed and auto-confirmed' : 'Payment started', changedBy: req.user.sub }] });
+    if (scratchCoupon) await ScratchCoupon.updateOne({ _id: scratchCoupon._id, usedAt: null, reservedOrder: null }, body.paymentMethod === 'upi' ? { $set: { reservedOrder: order._id } } : { $set: { usedAt: new Date() } });
     if (body.paymentMethod === 'cod') await notifyAdminsOfNewOrder(order, req.account.name).then((result) => {
       if (!result.sent && result.reason) console.warn(`Order push not sent: ${result.reason}`);
     }).catch((error) => console.error('Order push failed:', error.message));
@@ -851,6 +868,12 @@ app.post('/api/payments/cashfree/verify', auth, allow('retailer'), async (req, r
       { new: true },
     );
     if (!paidOrder) return res.status(409).json({ error: 'Payment was already processed.' });
+    const rule = await AppSetting.findOne({ key: 'scratch_coupon_rule', enabled: true }).lean();
+    if (rule && paidOrder.totalPaise >= rule.minOrderPaise) {
+      const code = `SCRATCH-${paidOrder.orderNo}`;
+      await ScratchCoupon.updateOne({ sourceOrder: paidOrder._id }, { $setOnInsert: { code, retailer: paidOrder.retailer, sourceOrder: paidOrder._id, discountPaise: rule.discountPaise, minOrderPaise: 0 } }, { upsert: true });
+    }
+    if (paidOrder.couponCode?.startsWith('SCRATCH-')) await ScratchCoupon.updateOne({ code: paidOrder.couponCode, reservedOrder: paidOrder._id, usedAt: null }, { $set: { usedAt: new Date(), reservedOrder: null } });
     await notifyAdminsOfNewOrder(paidOrder, req.account.name).then((result) => {
       if (!result.sent && result.reason) console.warn(`Order push not sent: ${result.reason}`);
     }).catch((error) => console.error('Order push failed:', error.message));
@@ -860,6 +883,7 @@ app.post('/api/payments/cashfree/verify', auth, allow('retailer'), async (req, r
   }
 });
 
+app.post('/api/payments/cashfree/cancel', auth, allow('retailer'), async (req, res, next) => { try { const orderId = z.string().regex(/^[a-f\d]{24}$/i).parse(req.body?.orderId); await ScratchCoupon.updateOne({ retailer: req.user.sub, reservedOrder: orderId, usedAt: null }, { $set: { reservedOrder: null } }); next(); } catch (e) { next(e); } });
 app.post('/api/payments/cashfree/cancel', auth, allow('retailer'), async (req, res) => {
   try {
     const orderId = z.string().regex(/^[a-f\d]{24}$/i).parse(req.body?.orderId);

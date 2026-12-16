@@ -41,6 +41,9 @@ export const OtpChallenge = mongoose.model('OtpChallenge', new mongoose.Schema({
 }, { timestamps: true }));
 OtpChallenge.schema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 
-export const AppSetting = mongoose.model('AppSetting', new mongoose.Schema({ key: { type: String, unique: true, required: true }, locations: { type: [mongoose.Schema.Types.Mixed], default: [] } }, { timestamps: true }));
+export const AppSetting = mongoose.model('AppSetting', new mongoose.Schema({ key: { type: String, unique: true, required: true }, locations: { type: [mongoose.Schema.Types.Mixed], default: [] }, enabled: { type: Boolean, default: false }, minOrderPaise: { type: Number, min: 0, default: 0 }, discountPaise: { type: Number, min: 0, default: 0 } }, { timestamps: true }));
 
 export const Coupon = mongoose.model('Coupon', new mongoose.Schema({ code: { type: String, required: true, unique: true, uppercase: true, trim: true }, name: { type: String, required: true }, discountPaise: { type: Number, min: 0, required: true }, minOrderPaise: { type: Number, min: 0, default: 0 }, startsAt: { type: Date, required: true }, endsAt: { type: Date, required: true }, active: { type: Boolean, default: true } }, { timestamps: true }));
+
+export const ScratchCoupon = mongoose.model('ScratchCoupon', new mongoose.Schema({ code: { type: String, unique: true, uppercase: true, trim: true }, retailer: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true }, sourceOrder: { type: mongoose.Schema.Types.ObjectId, ref: 'Order', unique: true }, discountPaise: { type: Number, min: 1, required: true }, minOrderPaise: { type: Number, min: 0, default: 0 }, usedAt: { type: Date, default: null }, reservedOrder: { type: mongoose.Schema.Types.ObjectId, ref: 'Order', default: null } }, { timestamps: true }));
+ScratchCoupon.schema.index({ retailer: 1, usedAt: 1, createdAt: -1 });
