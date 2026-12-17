@@ -122,7 +122,7 @@ app.post('/api/auth/register', async (req, res) => {
     const verifiedPhone = await OtpChallenge.findOneAndUpdate(
       { destination: body.phone, purpose: 'registration', consumedAt: { $ne: null }, registrationTokenHash: verificationHash, registrationTokenExpiresAt: { $gt: new Date() } },
       { $unset: { registrationTokenHash: 1, registrationTokenExpiresAt: 1 } },
-      { new: true },
+      { returnDocument: 'after' },
     );
     if (!verifiedPhone) return res.status(403).json({ error: 'Please verify your phone with a new OTP before creating an account' });
     const location = body.location || (body.latitude !== undefined ? { latitude: body.latitude, longitude: body.longitude } : {});
@@ -293,13 +293,13 @@ app.get('/api/admin/accounts/pending', auth, allow('admin'), async (req, res) =>
 for (const [action, approvalStatus] of [['approve','approved'],['reject','rejected']]) {
   app.patch(`/api/admin/accounts/:id/${action}`, auth, allow('admin'), async (req,res) => {
     if (!/^[a-f\d]{24}$/i.test(req.params.id)) return res.status(400).json({error:'Invalid account ID'});
-    const account = await User.findOneAndUpdate({_id:req.params.id, role:{$in:['retailer','delivery']}, accountStatus:{$ne:'deleted'}}, {$set:{approvalStatus}}, {new:true});
+    const account = await User.findOneAndUpdate({_id:req.params.id, role:{$in:['retailer','delivery']}, accountStatus:{$ne:'deleted'}}, {$set:{approvalStatus}}, {returnDocument:'after'});
     if (!account) return res.status(404).json({error:'Account not found'});
     res.json(profile(account));
   });
 }
 app.get('/api/locations', async (_,res)=>{ const s=await AppSetting.findOne({key:'locations'}).lean(); res.json({locations:s?s.locations:DEFAULT_LOCATIONS, source:s?'admin':'lgd', observedOn:'2026-12-08'}); });
-app.put('/api/admin/locations', auth, allow('admin'), async (req,res)=>{ try { const locations=z.array(z.object({state:z.string().trim().min(2),enabled:z.boolean(),districts:z.array(z.object({name:z.string().trim().min(2),enabled:z.boolean(),blocks:z.array(z.object({name:z.string().trim().min(1),enabled:z.boolean()}))}))})).parse(req.body?.locations); const setting=await AppSetting.findOneAndUpdate({key:'locations'},{$set:{locations}},{upsert:true,new:true}); res.json({locations:setting.locations}); } catch(e){res.status(400).json({error:e.message});} });
+app.put('/api/admin/locations', auth, allow('admin'), async (req,res)=>{ try { const locations=z.array(z.object({state:z.string().trim().min(2),enabled:z.boolean(),districts:z.array(z.object({name:z.string().trim().min(2),enabled:z.boolean(),blocks:z.array(z.object({name:z.string().trim().min(1),enabled:z.boolean()}))}))})).parse(req.body?.locations); const setting=await AppSetting.findOneAndUpdate({key:'locations'},{$set:{locations}},{upsert:true,returnDocument:'after'}); res.json({locations:setting.locations}); } catch(e){res.status(400).json({error:e.message});} });
 app.get('/api/admin/delivery-accounts', auth, allow('admin'), async (req, res) => {
   const pagination = parsePagination(req);
   if (pagination?.error) return res.status(400).json({ error: pagination.error });
@@ -320,7 +320,7 @@ app.get('/api/admin/delivery-accounts/stats', auth, allow('admin'), async (_, re
 for (const [action, approvalStatus] of [['approve', 'approved'], ['reject', 'rejected']]) {
   app.patch(`/api/admin/delivery-accounts/:id/${action}`, auth, allow('admin'), async (req, res) => {
     if (!/^[a-f\d]{24}$/i.test(req.params.id)) return res.status(400).json({ error: 'Invalid delivery account ID' });
-    const account = await User.findOneAndUpdate({ _id: req.params.id, role: 'delivery', accountStatus: { $ne: 'deleted' } }, { $set: { approvalStatus } }, { new: true });
+    const account = await User.findOneAndUpdate({ _id: req.params.id, role: 'delivery', accountStatus: { $ne: 'deleted' } }, { $set: { approvalStatus } }, { returnDocument: 'after' });
     if (!account) return res.status(404).json({ error: 'Delivery account not found' });
     res.json(profile(account));
   });
@@ -372,7 +372,7 @@ for (const rolePath of ['delivery-accounts']) {
       const account = await User.findOneAndUpdate(
         { _id: req.params.id, role: 'delivery', accountStatus: { $ne: 'deleted' } },
         { $set: { accountStatus }, $inc: { sessionVersion: 1 }, $unset: { fcmTokens: 1 } },
-        { new: true, runValidators: true },
+        { returnDocument: 'after', runValidators: true },
       );
       if (!account) return res.status(404).json({ error: 'Delivery account not found' });
       res.json(profile(account));
@@ -383,7 +383,7 @@ for (const rolePath of ['delivery-accounts']) {
     const account = await User.findOneAndUpdate(
       { _id: req.params.id, role: 'delivery', accountStatus: { $ne: 'deleted' } },
       { $set: { accountStatus: 'deleted', fcmTokens: [] }, $inc: { sessionVersion: 1 } },
-      { new: true },
+      { returnDocument: 'after' },
     );
     if (!account) return res.status(404).json({ error: 'Delivery account not found' });
     await Order.updateMany({ deliveryAgent: account._id, status: { $nin: ['delivered', 'cancelled'] } }, { $set: { deliveryAgent: null } });
@@ -444,7 +444,7 @@ app.get('/api/admin/retailers/list', auth, allow('admin'), listAdminRetailers);
 for (const [action, approvalStatus] of [['approve', 'approved'], ['reject', 'rejected']]) {
   app.patch(`/api/admin/retailers/:id/${action}`, auth, allow('admin'), async (req, res) => {
     if (!/^[a-f\d]{24}$/i.test(req.params.id)) return res.status(400).json({ error: 'Invalid retailer ID' });
-    const retailer = await User.findOneAndUpdate({ _id: req.params.id, role: 'retailer', accountStatus: { $ne: 'deleted' } }, { $set: { approvalStatus } }, { new: true });
+    const retailer = await User.findOneAndUpdate({ _id: req.params.id, role: 'retailer', accountStatus: { $ne: 'deleted' } }, { $set: { approvalStatus } }, { returnDocument: 'after' });
     if (!retailer) return res.status(404).json({ error: 'Retailer account not found' });
     res.json(profile(retailer));
   });
@@ -499,7 +499,7 @@ app.patch('/api/admin/retailers/:id/status', auth, allow('admin'), async (req, r
     const retailer = await User.findOneAndUpdate(
       { _id: req.params.id, role: 'retailer', accountStatus: { $ne: 'deleted' } },
       { $set: { accountStatus }, $inc: { sessionVersion: 1 } },
-      { new: true, runValidators: true },
+      { returnDocument: 'after', runValidators: true },
     );
     if (!retailer) return res.status(404).json({ error: 'Retailer not found' });
     res.json(profile(retailer));
@@ -659,7 +659,7 @@ app.patch('/api/products/:id', auth, allow('admin'), async (req, res) => {
       if (body.imageUrls.length) update.$set.imageUrl = body.imageUrls[0];
       else update.$unset = { imageUrl: 1 };
     }
-    const product = await Product.findOneAndUpdate({ _id: req.params.id, active: true }, update, { new: true, runValidators: true });
+    const product = await Product.findOneAndUpdate({ _id: req.params.id, active: true }, update, { returnDocument: 'after', runValidators: true });
     const beforeUrls = before.imageUrls?.length ? before.imageUrls : (before.imageUrl ? [before.imageUrl] : []);
     const afterUrls = body.imageUrls ?? beforeUrls;
     await destroyCloudinaryUrls(beforeUrls.filter((url) => !afterUrls.includes(url)));
@@ -681,14 +681,14 @@ const couponPublic = (coupon) => ({ id: coupon._id, code: coupon.code, name: cou
 const scratchPublic = (coupon) => ({ id: coupon._id, code: coupon.code, name: 'Scratch reward', discountPaise: coupon.discountPaise, minOrderPaise: coupon.minOrderPaise, startsAt: coupon.createdAt, endsAt: null, active: !coupon.usedAt && !coupon.reservedOrder, type: 'scratch' });
 app.get('/api/coupons/available', auth, allow('retailer'), async (req, res) => { const now = new Date(); const [coupons, scratch] = await Promise.all([Coupon.find({ active: true, startsAt: { $lte: now }, endsAt: { $gte: now } }).sort({ discountPaise: -1 }).lean(), ScratchCoupon.find({ retailer: req.user.sub, usedAt: null, reservedOrder: null }).sort({ discountPaise: -1, createdAt: -1 }).lean()]); res.json({ coupons: [...coupons.map(couponPublic), ...scratch.map(scratchPublic)] }); });
 app.get('/api/admin/scratch-coupon-rule', auth, allow('admin'), async (_, res) => { try { const rule = await AppSetting.findOne({ key: 'scratch_coupon_rule' }).lean(); res.json({ enabled: rule?.enabled || false, minOrderPaise: rule?.minOrderPaise || 0, discountPaise: rule?.discountPaise || 0, persisted: Boolean(rule), updatedAt: rule?.updatedAt || null }); } catch (e) { res.status(503).json({ error: 'Scratch rule database read failed.' }); } });
-app.put('/api/admin/scratch-coupon-rule', auth, allow('admin'), async (req, res) => { try { const body = z.object({ enabled: z.boolean(), minOrderPaise: z.number().int().nonnegative(), discountPaise: z.number().int().nonnegative() }).parse(req.body); if (body.enabled && body.discountPaise <= 0) return res.status(400).json({ error: 'Enabled scratch rewards need a discount greater than zero.' }); await AppSetting.findOneAndUpdate({ key: 'scratch_coupon_rule' }, { $set: body }, { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true }); const persisted = await AppSetting.findOne({ key: 'scratch_coupon_rule' }).lean(); if (!persisted || persisted.enabled !== body.enabled || persisted.minOrderPaise !== body.minOrderPaise || persisted.discountPaise !== body.discountPaise) return res.status(503).json({ error: 'Scratch rule was not confirmed in MongoDB.' }); res.json({ enabled: persisted.enabled, minOrderPaise: persisted.minOrderPaise, discountPaise: persisted.discountPaise, persisted: true, updatedAt: persisted.updatedAt }); } catch (e) { console.error('Scratch rule save failed:', e); res.status(400).json({ error: e.message }); } });
+app.put('/api/admin/scratch-coupon-rule', auth, allow('admin'), async (req, res) => { try { const body = z.object({ enabled: z.boolean(), minOrderPaise: z.number().int().nonnegative(), discountPaise: z.number().int().nonnegative() }).parse(req.body); if (body.enabled && body.discountPaise <= 0) return res.status(400).json({ error: 'Enabled scratch rewards need a discount greater than zero.' }); await AppSetting.findOneAndUpdate({ key: 'scratch_coupon_rule' }, { $set: body }, { upsert: true, returnDocument: 'after', runValidators: true, setDefaultsOnInsert: true }); const persisted = await AppSetting.findOne({ key: 'scratch_coupon_rule' }).lean(); if (!persisted || persisted.enabled !== body.enabled || persisted.minOrderPaise !== body.minOrderPaise || persisted.discountPaise !== body.discountPaise) return res.status(503).json({ error: 'Scratch rule was not confirmed in MongoDB.' }); res.json({ enabled: persisted.enabled, minOrderPaise: persisted.minOrderPaise, discountPaise: persisted.discountPaise, persisted: true, updatedAt: persisted.updatedAt }); } catch (e) { console.error('Scratch rule save failed:', e); res.status(400).json({ error: e.message }); } });
 app.get('/api/admin/coupons', auth, allow('admin'), async (_, res) => res.json({ coupons: (await Coupon.find().sort({ createdAt: -1 }).lean()).map(couponPublic) }));
 const scratchAdminPublic = (coupon) => ({ ...scratchPublic(coupon), retailer: coupon.retailer?.name || coupon.retailer?.phone || `${coupon.retailer || ''}`, sourceOrder: coupon.sourceOrder?.orderNo || `${coupon.sourceOrder || ''}`, usedAt: coupon.usedAt, reservedOrder: coupon.reservedOrder });
 app.get('/api/admin/scratch-coupons', auth, allow('admin'), async (_, res) => { const rows = await ScratchCoupon.find().populate('retailer', 'name phone').populate('sourceOrder', 'orderNo').sort({ createdAt: -1 }).lean(); res.json({ coupons: rows.map(scratchAdminPublic) }); });
-app.patch('/api/admin/scratch-coupons/:id', auth, allow('admin'), async (req, res) => { try { const body = z.object({ discountPaise: z.number().int().positive(), minOrderPaise: z.number().int().nonnegative() }).partial().parse(req.body); const coupon = await ScratchCoupon.findByIdAndUpdate(req.params.id, body, { new: true, runValidators: true }).populate('retailer', 'name phone').populate('sourceOrder', 'orderNo'); if (!coupon) return res.status(404).json({ error: 'Scratch coupon not found' }); res.json(scratchAdminPublic(coupon.toObject())); } catch (e) { res.status(400).json({ error: e.message }); } });
+app.patch('/api/admin/scratch-coupons/:id', auth, allow('admin'), async (req, res) => { try { const body = z.object({ discountPaise: z.number().int().positive(), minOrderPaise: z.number().int().nonnegative() }).partial().parse(req.body); const coupon = await ScratchCoupon.findByIdAndUpdate(req.params.id, body, { returnDocument: 'after', runValidators: true }).populate('retailer', 'name phone').populate('sourceOrder', 'orderNo'); if (!coupon) return res.status(404).json({ error: 'Scratch coupon not found' }); res.json(scratchAdminPublic(coupon.toObject())); } catch (e) { res.status(400).json({ error: e.message }); } });
 app.delete('/api/admin/scratch-coupons/:id', auth, allow('admin'), async (req, res) => { const coupon = await ScratchCoupon.findByIdAndDelete(req.params.id); if (!coupon) return res.status(404).json({ error: 'Scratch coupon not found' }); res.json({ ok: true }); });
 app.post('/api/admin/coupons', auth, allow('admin'), async (req, res) => { try { const body = couponInput.parse(req.body); const coupon = await Coupon.create({ ...body, code: body.code.toUpperCase() }); res.status(201).json(couponPublic(coupon.toObject())); } catch (error) { res.status(400).json({ error: error.message }); } });
-app.patch('/api/admin/coupons/:id', auth, allow('admin'), async (req, res) => { try { const body = couponFields.partial().parse(req.body); if (body.code) body.code = body.code.toUpperCase(); if (body.startsAt && body.endsAt && body.endsAt <= body.startsAt) return res.status(400).json({ error: 'End date must be after start date' }); const coupon = await Coupon.findByIdAndUpdate(req.params.id, body, { new: true, runValidators: true }); if (!coupon) return res.status(404).json({ error: 'Coupon not found' }); res.json(couponPublic(coupon.toObject())); } catch (error) { res.status(400).json({ error: error.message }); } });
+app.patch('/api/admin/coupons/:id', auth, allow('admin'), async (req, res) => { try { const body = couponFields.partial().parse(req.body); if (body.code) body.code = body.code.toUpperCase(); if (body.startsAt && body.endsAt && body.endsAt <= body.startsAt) return res.status(400).json({ error: 'End date must be after start date' }); const coupon = await Coupon.findByIdAndUpdate(req.params.id, body, { returnDocument: 'after', runValidators: true }); if (!coupon) return res.status(404).json({ error: 'Coupon not found' }); res.json(couponPublic(coupon.toObject())); } catch (error) { res.status(400).json({ error: error.message }); } });
 app.delete('/api/admin/coupons/:id', auth, allow('admin'), async (req, res) => { const coupon = await Coupon.findByIdAndDelete(req.params.id); if (!coupon) return res.status(404).json({ error: 'Coupon not found' }); res.json({ ok: true }); });
 
 app.get('/api/dashboard-summary', auth, allow('retailer'), async (req, res) => {
@@ -893,7 +893,7 @@ app.post('/api/payments/cashfree/verify', auth, allow('retailer'), async (req, r
     const paidOrder = await Order.findOneAndUpdate(
       { _id: order._id, retailer: req.user.sub, paymentMethod: 'upi', status: 'payment_pending' },
       { $set: { status: 'confirmed' }, $push: { statusHistory: { status: 'confirmed', note: 'Payment verified and order auto-confirmed', changedBy: req.user.sub, at: new Date() } } },
-      { new: true },
+      { returnDocument: 'after' },
     );
     if (!paidOrder) return res.status(409).json({ error: 'Payment was already processed.' });
     const rule = await AppSetting.findOne({ key: 'scratch_coupon_rule', enabled: true }).lean();
@@ -933,7 +933,7 @@ app.post('/api/payments/cashfree/cancel', auth, allow('retailer'), async (req, r
         if (data.order_status === 'PAID') {
           const paidOrder = await Order.findOneAndUpdate(
             { _id: pending._id, retailer: req.user.sub, status: 'payment_pending' },
-          { $set: { status: 'confirmed' }, $push: { statusHistory: { status: 'confirmed', note: 'Payment verified and order auto-confirmed', changedBy: req.user.sub, at: new Date() } } }, { new: true },
+          { $set: { status: 'confirmed' }, $push: { statusHistory: { status: 'confirmed', note: 'Payment verified and order auto-confirmed', changedBy: req.user.sub, at: new Date() } } }, { returnDocument: 'after' },
           );
           if (paidOrder) await notifyAdminsOfNewOrder(paidOrder, req.account.name).catch((error) => console.error('Order push failed:', error.message));
           return res.json({ ok: true, paid: true, order: paidOrder });
@@ -963,7 +963,7 @@ app.patch('/api/orders/:id/status', auth, allow('admin', 'delivery'), approvedDe
     if (status === 'cancelled') query.status = { $ne: 'cancelled' };
     if (req.user.role === 'admin' && ['assigned', 'dispatched'].includes(status)) return res.status(400).json({ error: 'Choose a delivery partner using Dispatch order.' });
     const update = { $set: { status, ...(req.user.role === 'delivery' ? { deliveryAgent: req.user.sub } : {}) }, $push: { statusHistory: { status, note, changedBy: req.user.sub, at: new Date() } } };
-    const order = await Order.findOneAndUpdate(query, update, { new: true, runValidators: true }).populate('retailer', 'name address area');
+    const order = await Order.findOneAndUpdate(query, update, { returnDocument: 'after', runValidators: true }).populate('retailer', 'name address area');
     if (!order) return res.status(404).json({ error: 'Order not found, already cancelled, or not assigned to this delivery user' });
     if (status === 'delivered') { order.deliveredAt = new Date(); await order.save(); }
     if (status === 'delivered' && order.deliveryAgent) await User.updateOne({ _id: order.deliveryAgent }, { $inc: { 'deliveryStats.ordersDelivered': 1 } });
@@ -992,8 +992,8 @@ app.patch('/api/orders/:id/status', auth, allow('admin', 'delivery'), approvedDe
 
 const returnReq = z.object({reason:z.string().trim().min(3).max(500),refundMethod:z.enum(['cash','upi']),upiId:z.string().trim().max(100).optional()}).superRefine((v,c)=>{if(v.refundMethod==='upi'&&!v.upiId)c.addIssue({code:'custom',message:'UPI ID is required for online refund',path:['upiId']});});
 app.post('/api/orders/:id/return', auth, allow('retailer'), async(req,res)=>{ try { const b=returnReq.parse(req.body); const order=await Order.findOne({_id:req.params.id,retailer:req.user.sub,status:'delivered'}); if(!order)return res.status(404).json({error:'Delivered order not found'}); const delivered=order.deliveredAt||order.updatedAt; if(Date.now()-new Date(delivered).getTime()>7*24*60*60*1000)return res.status(410).json({error:'Return window has expired'}); if(order.returnRequest?.status&&order.returnRequest.status!=='none')return res.status(409).json({error:'Return request already exists'}); order.returnRequest={status:'requested',requestedAt:new Date(),reason:b.reason,refundMethod:b.refundMethod,upiId:b.refundMethod==='upi'?b.upiId:''}; await order.save(); res.status(201).json(order); }catch(e){res.status(400).json({error:e.message});} });
-app.patch('/api/orders/:id/return/review', auth, allow('admin'), async(req,res)=>{ const decision=z.enum(['accepted','rejected']).safeParse(req.body?.status); if(!decision.success)return res.status(400).json({error:'status must be accepted or rejected'}); const o=await Order.findOneAndUpdate({_id:req.params.id,'returnRequest.status':'requested'},{$set:{'returnRequest.status':decision.data,'returnRequest.adminNote':String(req.body?.note||'').slice(0,300)}},{new:true}); if(!o)return res.status(404).json({error:'Pending return request not found'}); res.json(o); });
-app.patch('/api/orders/:id/return/assign', auth, allow('admin'), async(req,res)=>{ const id=z.string().regex(/^[a-f\d]{24}$/i).safeParse(req.body?.deliveryAgentId); if(!id.success)return res.status(400).json({error:'Invalid delivery partner ID'}); const agent=await User.findOne({_id:id.data,role:'delivery',approvalStatus:'approved',accountStatus:'active'}); if(!agent)return res.status(409).json({error:'Selected delivery partner is not approved or active'}); const o=await Order.findOneAndUpdate({_id:req.params.id,'returnRequest.status':'accepted'},{$set:{'returnRequest.pickupAgent':agent._id}},{new:true}); if(!o)return res.status(409).json({error:'Return must be accepted before pickup assignment'}); res.json(o); });
+app.patch('/api/orders/:id/return/review', auth, allow('admin'), async(req,res)=>{ const decision=z.enum(['accepted','rejected']).safeParse(req.body?.status); if(!decision.success)return res.status(400).json({error:'status must be accepted or rejected'}); const o=await Order.findOneAndUpdate({_id:req.params.id,'returnRequest.status':'requested'},{$set:{'returnRequest.status':decision.data,'returnRequest.adminNote':String(req.body?.note||'').slice(0,300)}},{returnDocument:'after'}); if(!o)return res.status(404).json({error:'Pending return request not found'}); res.json(o); });
+app.patch('/api/orders/:id/return/assign', auth, allow('admin'), async(req,res)=>{ const id=z.string().regex(/^[a-f\d]{24}$/i).safeParse(req.body?.deliveryAgentId); if(!id.success)return res.status(400).json({error:'Invalid delivery partner ID'}); const agent=await User.findOne({_id:id.data,role:'delivery',approvalStatus:'approved',accountStatus:'active'}); if(!agent)return res.status(409).json({error:'Selected delivery partner is not approved or active'}); const o=await Order.findOneAndUpdate({_id:req.params.id,'returnRequest.status':'accepted'},{$set:{'returnRequest.pickupAgent':agent._id}},{returnDocument:'after'}); if(!o)return res.status(409).json({error:'Return must be accepted before pickup assignment'}); res.json(o); });
 app.patch('/api/orders/:id/return/status', auth, allow('admin','delivery'), async(req,res)=>{ const action=z.enum(['picked_up','received','paid']).safeParse(req.body?.status); if(!action.success)return res.status(400).json({error:'Invalid return status'}); const query={_id:req.params.id}; if(req.user.role==='delivery'){query['returnRequest.pickupAgent']=req.user.sub;if(action.data!=='picked_up'&&action.data!=='received')return res.status(403).json({error:'Delivery can only update pickup and received status'});} const o=await Order.findOne(query); if(!o)return res.status(404).json({error:'Return order not found'}); const allowed={picked_up:['accepted'],received:['picked_up'],paid:['received','refund_pending']}[action.data]; if(!allowed.includes(o.returnRequest?.status))return res.status(409).json({error:'Return steps must be completed in sequence'}); if(action.data==='paid'&&o.returnRequest.refundMethod!=='cash')return res.status(409).json({error:'Online refunds are issued by the payment gateway after item receipt'}); o.returnRequest.status=action.data; if(action.data==='picked_up')o.returnRequest.pickupAt=new Date();if(action.data==='received')o.returnRequest.receivedAt=new Date();if(action.data==='paid')o.returnRequest.refundedAt=new Date();await o.save();
  if(action.data==='received' && o.returnRequest.refundMethod==='upi' && o.paymentMethod==='upi'){
    if(!cashfreeConfigured()) return res.status(503).json({error:'Cashfree sandbox refund credentials are not configured; refund remains pending', order:o});

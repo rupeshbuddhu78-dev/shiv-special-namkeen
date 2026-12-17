@@ -38,7 +38,7 @@ try {
     await User.findOneAndUpdate(
       { phone: account.phone },
       { name: account.name, phone: account.phone, role: account.role, passwordHash },
-      { upsert: true, new: true, setDefaultsOnInsert: true },
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
     );
     console.log(`Seeded ${account.role} account: ${account.phone}`);
   }

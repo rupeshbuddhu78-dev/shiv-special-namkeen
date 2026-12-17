@@ -31,7 +31,7 @@ export const OtpChallenge = mongoose.model('OtpChallenge', new mongoose.Schema({
   purpose: { type: String, enum: ['registration', 'password-reset'], default: 'registration', index: true },
   codeHash: { type: String, required: true },
   attempts: { type: Number, default: 0 },
-  expiresAt: { type: Date, required: true, index: true },
+  expiresAt: { type: Date, required: true },
   consumedAt: { type: Date, default: null },
   registrationTokenHash: { type: String, default: null },
   registrationTokenExpiresAt: { type: Date, default: null },
