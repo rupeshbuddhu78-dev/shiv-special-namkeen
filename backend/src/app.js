@@ -30,9 +30,11 @@ app.use(helmet({
     directives: {
       defaultSrc: ["'self'"],
       baseUri: ["'self'"],
+      connectSrc: ["'self'", 'https://sandbox.cashfree.com', 'https://payments-test.cashfree.com', 'https://sdk.cashfree.com'],
       fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
-      formAction: ["'self'"],
+      formAction: ["'self'", 'https://payments-test.cashfree.com', 'https://sandbox.cashfree.com'],
       frameAncestors: ["'self'"],
+      frameSrc: ["'self'", 'https://payments-test.cashfree.com', 'https://sandbox.cashfree.com'],
       imgSrc: ["'self'", 'data:', 'https:'],
       objectSrc: ["'none'"],
       scriptSrc: ["'self'", 'https://sdk.cashfree.com'],
