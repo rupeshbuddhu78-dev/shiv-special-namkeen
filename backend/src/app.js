@@ -1,4 +1,6 @@
 import express from 'express';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import helmet from 'helmet';
 import cors from 'cors';
 import rateLimit from 'express-rate-limit';
@@ -23,10 +25,27 @@ export const SAMASTIPUR_SERVICE_AREAS = Object.freeze([
 export const SERVICE_AREAS = SAMASTIPUR_SERVICE_AREAS;
 const serviceAreaSchema = z.string().trim().min(1).max(100);
 app.set('trust proxy', 1);
-app.use(helmet());
+app.use(helmet({
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'self'"],
+      baseUri: ["'self'"],
+      fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
+      formAction: ["'self'"],
+      frameAncestors: ["'self'"],
+      imgSrc: ["'self'", 'data:', 'https:'],
+      objectSrc: ["'none'"],
+      scriptSrc: ["'self'", 'https://sdk.cashfree.com'],
+      styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+    },
+  },
+}));
 app.use(cors({ origin: config.corsOrigin === '*' ? true : config.corsOrigin }));
 app.use(express.json({ limit: '8mb' }));
 app.use(rateLimit({ windowMs: 60_000, limit: 120 }));
+
+const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../web');
+app.use(express.static(webRoot, { index: false }));
 
 const cloudinaryConfigured = () => Boolean(
   config.cloudinary.cloudName && config.cloudinary.apiKey && config.cloudinary.apiSecret,
@@ -43,7 +62,7 @@ const cloudinaryUrl = z.string().url().refine(
   'image must be a Cloudinary URL',
 );
 
-app.get('/', (_, res) => res.json({ ok: true, name: 'Shiv Special API', message: 'API is running', health: '/health', version: '1.2.0' }));
+app.get('/', (_, res) => res.sendFile(path.join(webRoot, 'index.html')));
 const cashfreeConfigured = () => Boolean(config.cashfree.environment === 'sandbox' && config.cashfree.appId && config.cashfree.secretKey);
 const cashfreeBaseUrl = 'https://sandbox.cashfree.com/pg';
 app.get('/health', (_, res) => res.json({ ok: true, name: 'Shiv Special API', version: '1.2.0', imageStorage: cloudinaryConfigured() ? 'cloudinary' : 'not-configured', cashfree: cashfreeConfigured() ? 'sandbox-configured' : 'not-configured', otp: twoFactorConfigured() ? '2factor-configured' : 'not-configured' }));
@@ -605,6 +624,11 @@ const productSchema = z.object({
   stockUnits: z.number().int().nonnegative().default(0),
   inStock: z.boolean().default(true),
   packaging: z.array(packageSchema).min(1),
+});
+
+app.get('/api/products/public', async (_, res) => {
+  const products = await Product.find({ active: true }).select('-stockUnits -wholesalePricePaise').sort({ name: 1 }).lean();
+  res.json(products);
 });
 
 app.get('/api/products', auth, allow('admin', 'retailer'), async (req, res) => {
