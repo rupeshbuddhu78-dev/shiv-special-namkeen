@@ -4954,6 +4954,8 @@ class CartPage extends StatefulWidget {
 class _CartPageState extends State<CartPage> {
   bool busy = false;
   bool _orderFinished = false;
+  bool _paymentLaunching = false;
+  String? _activePaymentOrderId;
   String paymentMethod = 'cod';
   List<dynamic> coupons = [];
   Map<String, dynamic>? selectedCoupon;
@@ -4972,6 +4974,7 @@ class _CartPageState extends State<CartPage> {
   @override
   void initState() {
     super.initState();
+    _cashfree.setCallback(_onCashfreeSuccess, _onCashfreeError);
     _loadCoupons();
     _couponRefreshTimer =
         Timer.periodic(const Duration(seconds: 15), (_) => _loadCoupons());
@@ -5020,6 +5023,35 @@ class _CartPageState extends State<CartPage> {
 
   final CFPaymentGatewayService _cashfree = CFPaymentGatewayService();
 
+  Future<void> _onCashfreeSuccess(String cashfreeOrderId) async {
+    final orderId = _activePaymentOrderId;
+    if (orderId == null || orderId.isEmpty || _orderFinished) return;
+    try {
+      final result = await Api.verifyCashfreePayment(orderId);
+      if (result['paid'] != true) {
+        throw ApiException('Payment is still being verified. Please do not pay again.');
+      }
+      if (mounted && !_orderFinished) {
+        await _finishOrder('Payment successful',
+            'Your online payment was verified and the order was sent to Shiv Special.');
+      }
+    } catch (_) {
+      unawaited(_reconcilePayment(orderId));
+      if (mounted) _snack(context, 'Payment is being verified. Please do not pay again.');
+    }
+  }
+
+  void _onCashfreeError(CFErrorResponse error, String cashfreeOrderId) {
+    final orderId = _activePaymentOrderId;
+    if (orderId == null || orderId.isEmpty || _orderFinished) return;
+    unawaited(() async {
+      await _reconcilePayment(orderId);
+      if (mounted && !_orderFinished) {
+        _snack(context, 'Payment was not completed. You can try again.');
+      }
+    }());
+  }
+
   Future<void> placeOrder() async {
     setState(() => busy = true);
     Map<String, dynamic>? createdOrder;
@@ -5050,58 +5082,42 @@ class _CartPageState extends State<CartPage> {
   }
 
   Future<void> _startCashfree(Map<String, dynamic> order) async {
+    if (_paymentLaunching) return;
+    _paymentLaunching = true;
     final mongoId = '${order['_id'] ?? order['id'] ?? ''}';
-    if (mongoId.isEmpty) throw ApiException('Payment reference is missing.');
-    final sessionData = await Api.cashfreeSession(mongoId);
-    final environmentName = '${sessionData['environment']}'.trim().toLowerCase();
-    if (environmentName != 'production' && environmentName != 'sandbox') {
-      throw ApiException('Cashfree payment environment is unavailable. Please contact support.');
-    }
-    final cashfreeOrderId = '${sessionData['orderId'] ?? ''}'.trim();
-    final paymentSessionId = '${sessionData['paymentSessionId'] ?? ''}'.trim();
-    if (cashfreeOrderId.isEmpty || paymentSessionId.isEmpty) {
-      throw ApiException('Cashfree could not prepare a secure payment session. Please try again.');
-    }
-    final environment = environmentName == 'production'
-        ? CFEnvironment.PRODUCTION
-        : CFEnvironment.SANDBOX;
-    final session = CFSessionBuilder()
-        .setEnvironment(environment)
-        .setOrderId(cashfreeOrderId)
-        .setPaymentSessionId(paymentSessionId)
-        .build();
-    _cashfree.setCallback((orderId) async {
-      try {
-        final result = await Api.verifyCashfreePayment(mongoId);
-        if (result['paid'] != true) {
-          throw ApiException('Payment is still being verified. Please do not pay again.');
-        }
-        if (mounted && !_orderFinished)
-          await _finishOrder('Payment successful',
-              'Your online payment was verified and the order was sent to Shiv Special.');
-      } catch (error) {
-        unawaited(_reconcilePayment(mongoId));
-        if (mounted)
-          _snack(
-              context, 'Payment is being verified. Please do not pay again.');
+    try {
+      if (mongoId.isEmpty) throw ApiException('Payment reference is missing.');
+      _activePaymentOrderId = mongoId;
+      final sessionData = await Api.cashfreeSession(mongoId);
+      final environmentName = '${sessionData['environment']}'.trim().toLowerCase();
+      if (environmentName != 'production' && environmentName != 'sandbox') {
+        throw ApiException('Cashfree payment environment is unavailable. Please contact support.');
       }
-    }, (CFErrorResponse error, String data) {
-      unawaited(() async {
-        await _reconcilePayment(mongoId);
-        if (mounted && !_orderFinished)
-          _snack(
-              context, 'Payment is being verified. Please do not pay again.');
-      }());
-    });
-    final theme = CFThemeBuilder()
-        .setNavigationBarBackgroundColorColor('#0B45C3')
-        .setNavigationBarTextColor('#FFFFFF')
-        .build();
-    final payment = CFWebCheckoutPaymentBuilder()
-        .setSession(session)
-        .setTheme(theme)
-        .build();
-    _cashfree.doPayment(payment);
+      final cashfreeOrderId = '${sessionData['orderId'] ?? ''}'.trim();
+      final paymentSessionId = '${sessionData['paymentSessionId'] ?? ''}'.trim();
+      if (cashfreeOrderId.isEmpty || paymentSessionId.isEmpty) {
+        throw ApiException('Cashfree could not prepare a secure payment session. Please try again.');
+      }
+      final environment = environmentName == 'production'
+          ? CFEnvironment.PRODUCTION
+          : CFEnvironment.SANDBOX;
+      final session = CFSessionBuilder()
+          .setEnvironment(environment)
+          .setOrderId(cashfreeOrderId)
+          .setPaymentSessionId(paymentSessionId)
+          .build();
+      final theme = CFThemeBuilder()
+          .setNavigationBarBackgroundColorColor('#0B45C3')
+          .setNavigationBarTextColor('#FFFFFF')
+          .build();
+      final payment = CFWebCheckoutPaymentBuilder()
+          .setSession(session)
+          .setTheme(theme)
+          .build();
+      await _cashfree.doPayment(payment);
+    } finally {
+      _paymentLaunching = false;
+    }
   }
 
   Future<void> _reconcilePayment(String orderId) async {

@@ -13,7 +13,7 @@ dependencies:
   geocoding: ^5.1.0
   firebase_core: ^5.2.0
   firebase_messaging: ^17.1.0
-  flutter_cashfree_pg_sdk: ^2.7.0+55
+  flutter_cashfree_pg_sdk: ^2.8.1+57
   pdf: ^3.11.1
   path_provider: ^2.1.4
   share_plus: ^10.1.4
