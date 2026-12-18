@@ -2,13 +2,14 @@ import mongoose from 'mongoose';
 
 const packagingSchema = new mongoose.Schema({ name: { type: String, required: true }, units: { type: Number, min: 1, required: true }, pricePaise: { type: Number, min: 0, required: true }, enabled: { type: Boolean, default: true } }, { _id: false });
 const deliveryStatsSchema = new mongoose.Schema({ ordersDelivered: { type: Number, min: 0, default: 0 } }, { _id: false });
+const deletionRequestSchema = new mongoose.Schema({ status: { type: String, enum: ['pending', 'processing', 'completed', 'rejected'], default: 'pending' }, requestedAt: { type: Date, required: true } }, { _id: false });
 
 export const User = mongoose.model('User', new mongoose.Schema({
   name: { type: String, required: true }, phone: { type: String, unique: true }, email: { type: String, default: '' }, address: { type: String, default: '' }, avatarUrl: { type: String, default: '' },
   area: { type: String, default: '' }, state: { type: String, default: '' }, district: { type: String, default: '' }, block: { type: String, default: '' }, latitude: { type: Number, min: -90, max: 90 }, longitude: { type: Number, min: -180, max: 180 }, locationUpdatedAt: { type: Date },
   passwordHash: String, fcmTokens: { type: [String], default: [] }, sessionVersion: { type: Number, default: 0 }, role: { type: String, enum: ['admin', 'retailer', 'delivery'], default: 'retailer' },
   accountStatus: { type: String, enum: ['active', 'suspended', 'deleted'], default: 'active' },
-  approvalStatus: { type: String, enum: ['approved', 'pending', 'rejected'], default: 'approved' }, deliveryStats: { type: deliveryStatsSchema, default: () => ({}) },
+  approvalStatus: { type: String, enum: ['approved', 'pending', 'rejected'], default: 'approved' }, deliveryStats: { type: deliveryStatsSchema, default: () => ({}) }, deletionRequest: { type: deletionRequestSchema, default: null },
 }, { timestamps: true }));
 
 export const Product = mongoose.model('Product', new mongoose.Schema({ name: { type: String, required: true }, category: String, description: { type: String, default: '' }, imageUrl: String, imageUrls: { type: [String], default: [] }, mrpPaise: Number, wholesalePricePaise: { type: Number, min: 0, default: 0 }, stockUnits: { type: Number, default: 0 }, inStock: { type: Boolean, default: true }, packaging: [packagingSchema], active: { type: Boolean, default: true } }, { timestamps: true }));

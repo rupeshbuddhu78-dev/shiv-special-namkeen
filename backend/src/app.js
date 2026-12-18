@@ -89,6 +89,7 @@ const profile = (user) => ({
   approvalStatus: user.approvalStatus || 'approved',
   accountStatus: user.accountStatus || 'active',
   deliveryStats: user.deliveryStats || { ordersDelivered: 0 },
+  deletionRequest: user.deletionRequest ? { status: user.deletionRequest.status, requestedAt: user.deletionRequest.requestedAt } : null,
 });
 
 export const normalizePhone = (value) => value.replace(/[\s().-]/g, '');
@@ -272,6 +273,15 @@ app.delete('/api/notifications/token', auth, allow('admin', 'retailer', 'deliver
   }
 });
 app.get('/api/users/me', auth, (req, res) => res.json(profile(req.account)));
+app.post('/api/users/deletion-request', auth, allow('retailer', 'delivery'), async (req, res) => {
+  const existing = req.account.deletionRequest;
+  if (existing && ['pending', 'processing'].includes(existing.status)) {
+    return res.status(409).json({ error: 'An account deletion request is already in progress', deletionRequest: existing });
+  }
+  req.account.deletionRequest = { status: 'pending', requestedAt: new Date() };
+  await req.account.save();
+  res.status(201).json({ deletionRequest: profile(req.account).deletionRequest });
+});
 app.patch('/api/users/me', auth, async (req, res) => {
   try {
     const body = profileUpdateSchema.parse(req.body);

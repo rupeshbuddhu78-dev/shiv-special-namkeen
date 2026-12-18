@@ -347,6 +347,9 @@ class Api {
           Map<String, dynamic> body) async =>
       _decode(await http.patch(Uri.parse('$apiRoot/users/me'),
           headers: headers, body: jsonEncode(body)));
+  static Future<Map<String, dynamic>> requestAccountDeletion() async =>
+      Map<String, dynamic>.from(_decode(await http.post(
+          Uri.parse('$apiRoot/users/deletion-request'), headers: headers)));
   static Future<List<dynamic>> pendingAccounts() async {
     final d = _decode(await http
         .get(Uri.parse('$apiRoot/admin/accounts/pending'), headers: headers));
@@ -3105,7 +3108,15 @@ class _ProfilePageState extends State<ProfilePage> {
       TextEditingController(text: '${widget.user['address'] ?? ''}');
   late String? avatar = widget.user['avatarUrl']?.toString();
   bool saving = false;
+  bool requestingDeletion = false;
+  Map<String, dynamic>? deletionRequest;
   String? error;
+  @override
+  void initState() {
+    super.initState();
+    final existing = widget.user['deletionRequest'];
+    if (existing is Map) deletionRequest = Map<String, dynamic>.from(existing);
+  }
   @override
   void dispose() {
     name.dispose();
@@ -3154,6 +3165,45 @@ class _ProfilePageState extends State<ProfilePage> {
     }
   }
 
+  Future<void> requestAccountDeletion() async {
+    final role = widget.user['role'] == 'delivery' ? 'Delivery Partner' : 'Seller';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Request account deletion?'),
+        content: Text(
+          'This sends a deletion request for your $role account using your registered mobile number. Your account will not be deleted immediately. After verification, we aim to process the request within 30 days. Order, payment, transaction, and business records may be retained where required by law or for accounting purposes.',
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel')),
+          FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Send request')),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() {
+      requestingDeletion = true;
+      error = null;
+    });
+    try {
+      final result = await Api.requestAccountDeletion();
+      if (!mounted) return;
+      setState(() {
+        deletionRequest = Map<String, dynamic>.from(result['deletionRequest'] as Map);
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Account deletion request submitted')));
+    } catch (e) {
+      if (mounted) setState(() => error = e.toString());
+    } finally {
+      if (mounted) setState(() => requestingDeletion = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) =>
       ListView(padding: const EdgeInsets.all(20), children: [
@@ -3193,7 +3243,50 @@ class _ProfilePageState extends State<ProfilePage> {
                     height: 18,
                     child: CircularProgressIndicator(strokeWidth: 2))
                 : const Icon(Icons.save_outlined),
-            label: const Text('Save profile'))
+            label: const Text('Save profile')),
+        if (['retailer', 'delivery'].contains(widget.user['role'])) ...[
+          const SizedBox(height: 28),
+          const Divider(),
+          const SizedBox(height: 12),
+          Text('Account deletion',
+              style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                    color: navy,
+                    fontWeight: FontWeight.w700,
+                  )),
+          const SizedBox(height: 6),
+          if (deletionRequest != null &&
+              ['pending', 'processing'].contains(deletionRequest!['status']))
+            Card(
+              child: ListTile(
+                leading: const Icon(Icons.hourglass_top, color: navy),
+                title: Text(deletionRequest!['status'] == 'processing'
+                    ? 'Deletion request processing'
+                    : 'Deletion request submitted'),
+                subtitle: const Text(
+                    'We aim to process verified requests within 30 days. Some order or legal records may need to be retained.'),
+              ),
+            )
+          else ...[
+            const Text(
+                'You can request deletion of your account and eligible personal data. Order, payment, transaction, and business records may be retained where legally required.'),
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              onPressed: saving || requestingDeletion
+                  ? null
+                  : requestAccountDeletion,
+              icon: requestingDeletion
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.delete_outline, color: Colors.red),
+              label: Text(requestingDeletion
+                  ? 'Submitting request…'
+                  : 'Request account deletion'),
+              style: OutlinedButton.styleFrom(foregroundColor: Colors.red),
+            ),
+          ],
+        ],
       ]);
   Widget _field(TextEditingController c, String label, IconData icon,
           {TextInputType? type, int lines = 1}) =>
