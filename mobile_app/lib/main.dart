@@ -5044,12 +5044,13 @@ class _CartPageState extends State<CartPage> {
   void _onCashfreeError(CFErrorResponse error, String cashfreeOrderId) {
     final orderId = _activePaymentOrderId;
     if (orderId == null || orderId.isEmpty || _orderFinished) return;
-    unawaited(() async {
-      await _reconcilePayment(orderId);
-      if (mounted && !_orderFinished) {
-        _snack(context, 'Payment was not completed. You can try again.');
-      }
-    }());
+    final detail = error.getMessage()?.trim();
+    if (mounted) {
+      _snack(context, detail == null || detail.isEmpty
+          ? 'Cashfree checkout open nahi ho paaya. Please try again.'
+          : 'Cashfree: $detail');
+    }
+    unawaited(_reconcilePayment(orderId));
   }
 
   Future<void> placeOrder() async {
@@ -5088,6 +5089,7 @@ class _CartPageState extends State<CartPage> {
     try {
       if (mongoId.isEmpty) throw ApiException('Payment reference is missing.');
       _activePaymentOrderId = mongoId;
+      if (mounted) _snack(context, 'Secure payment window opening…');
       final sessionData = await Api.cashfreeSession(mongoId);
       final environmentName = '${sessionData['environment']}'.trim().toLowerCase();
       if (environmentName != 'production' && environmentName != 'sandbox') {
@@ -5114,7 +5116,9 @@ class _CartPageState extends State<CartPage> {
           .setSession(session)
           .setTheme(theme)
           .build();
-      await _cashfree.doPayment(payment);
+      _cashfree.setCallback(_onCashfreeSuccess, _onCashfreeError);
+      _cashfree.doPayment(payment);
+      if (mounted) _snack(context, 'Cashfree checkout launch requested.');
     } finally {
       _paymentLaunching = false;
     }
