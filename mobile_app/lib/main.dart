@@ -5035,10 +5035,15 @@ class _CartPageState extends State<CartPage> {
       }
     } catch (e) {
       final orderId = createdOrder?['_id']?.toString();
+      var paymentPending = false;
       if (paymentMethod == 'upi' && orderId != null && orderId.isNotEmpty) {
-        await _cancelOrKeepPending(orderId);
+        paymentPending = await _cancelOrKeepPending(orderId);
       }
-      if (mounted) _snack(context, e.toString());
+      if (mounted) {
+        _snack(context, paymentPending
+            ? 'Payment is still being verified. Amount debited ho sakta hai—please dobara payment na karein.'
+            : e.toString());
+      }
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -5048,18 +5053,29 @@ class _CartPageState extends State<CartPage> {
     final mongoId = '${order['_id'] ?? order['id'] ?? ''}';
     if (mongoId.isEmpty) throw ApiException('Payment reference is missing.');
     final sessionData = await Api.cashfreeSession(mongoId);
-    final environment =
-        '${sessionData['environment']}'.toLowerCase() == 'production'
-            ? CFEnvironment.PRODUCTION
-            : CFEnvironment.SANDBOX;
+    final environmentName = '${sessionData['environment']}'.trim().toLowerCase();
+    if (environmentName != 'production' && environmentName != 'sandbox') {
+      throw ApiException('Cashfree payment environment is unavailable. Please contact support.');
+    }
+    final cashfreeOrderId = '${sessionData['orderId'] ?? ''}'.trim();
+    final paymentSessionId = '${sessionData['paymentSessionId'] ?? ''}'.trim();
+    if (cashfreeOrderId.isEmpty || paymentSessionId.isEmpty) {
+      throw ApiException('Cashfree could not prepare a secure payment session. Please try again.');
+    }
+    final environment = environmentName == 'production'
+        ? CFEnvironment.PRODUCTION
+        : CFEnvironment.SANDBOX;
     final session = CFSessionBuilder()
         .setEnvironment(environment)
-        .setOrderId('${sessionData['orderId']}')
-        .setPaymentSessionId('${sessionData['paymentSessionId']}')
+        .setOrderId(cashfreeOrderId)
+        .setPaymentSessionId(paymentSessionId)
         .build();
     _cashfree.setCallback((orderId) async {
       try {
-        await Api.verifyCashfreePayment(mongoId);
+        final result = await Api.verifyCashfreePayment(mongoId);
+        if (result['paid'] != true) {
+          throw ApiException('Payment is still being verified. Please do not pay again.');
+        }
         if (mounted && !_orderFinished)
           await _finishOrder('Payment successful',
               'Your online payment was verified and the order was sent to Shiv Special.');
@@ -5086,13 +5102,16 @@ class _CartPageState extends State<CartPage> {
         .setTheme(theme)
         .build();
     _cashfree.doPayment(payment);
-    unawaited(_reconcilePayment(mongoId));
   }
 
   Future<void> _reconcilePayment(String orderId) async {
     for (var attempt = 0; attempt < 24 && !_orderFinished; attempt++) {
       try {
-        await Api.verifyCashfreePayment(orderId);
+        final result = await Api.verifyCashfreePayment(orderId);
+        if (result['paid'] != true) {
+          await Future<void>.delayed(const Duration(seconds: 5));
+          continue;
+        }
         if (mounted && !_orderFinished) {
           await _finishOrder('Payment successful',
               'Your online payment was verified and the order was sent to Shiv Special.');
@@ -5117,11 +5136,8 @@ class _CartPageState extends State<CartPage> {
   Future<bool> _cancelOrKeepPending(String orderId) async {
     try {
       final result = await Api.cancelCashfreePayment(orderId);
-      if (result['paymentPending'] == true) {
-        if (mounted)
-          _snack(context,
-              'Payment is still being verified. Amount debited ho sakta hai—please dobara payment na karein.');
-        return true;
+      if (result['paymentPending'] == true || result['paid'] == true) {
+        return result['paymentPending'] == true;
       }
     } catch (_) {}
     return false;

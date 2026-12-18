@@ -1,5 +1,7 @@
 import 'dotenv/config';
 import { resolveCloudinaryCredentials } from './cloudinary-config.js';
+import { normalizeCashfreeEnvironment } from './cashfree-config.js';
+const cashfreeEnvironment = normalizeCashfreeEnvironment(process.env.CASHFREE_ENVIRONMENT);
 if (process.env.NODE_ENV === 'production' && (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32 || process.env.JWT_SECRET === 'dev-only-change-me')) {
   throw new Error('JWT_SECRET must be configured with at least 32 characters in production');
 }
@@ -12,8 +14,7 @@ export const config = {
   cashfree: {
     appId: (process.env.CASHFREE_APP_ID || '').trim(),
     secretKey: (process.env.CASHFREE_SECRET_KEY || '').trim(),
-    // Keep this app on Cashfree sandbox until live payments are explicitly reviewed.
-    environment: 'sandbox',
+    environment: cashfreeEnvironment,
   },
   firebaseServiceAccountJson: process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '',
   twoFactor: {
