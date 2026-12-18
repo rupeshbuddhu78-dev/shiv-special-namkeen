@@ -11,7 +11,10 @@ export function cashfreeBaseUrl(environment) {
   return null;
 }
 
-export function cashfreeCredentialsMatch(environment, appId, secretKey) {
-  const prefix = environment === 'production' ? 'PROD_' : environment === 'sandbox' ? 'TEST_' : null;
-  return Boolean(prefix && String(appId || '').startsWith(prefix) && String(secretKey || '').startsWith(prefix));
+export function cashfreeCredentialsPresent(environment, appId, secretKey) {
+  return Boolean(
+    ['production', 'sandbox'].includes(environment)
+    && String(appId || '').trim()
+    && String(secretKey || '').trim(),
+  );
 }

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   cashfreeBaseUrl,
-  cashfreeCredentialsMatch,
+  cashfreeCredentialsPresent,
   normalizeCashfreeEnvironment,
 } from '../src/cashfree-config.js';
 
@@ -22,11 +22,10 @@ test('Cashfree production and sandbox use their separate API hosts', () => {
   assert.equal(cashfreeBaseUrl('invalid'), null);
 });
 
-test('Cashfree rejects missing or mismatched credential modes without exposing values', () => {
-  assert.equal(cashfreeCredentialsMatch('production', 'PROD_APP', 'PROD_SECRET'), true);
-  assert.equal(cashfreeCredentialsMatch('sandbox', 'TEST_APP', 'TEST_SECRET'), true);
-  assert.equal(cashfreeCredentialsMatch('production', 'TEST_APP', 'TEST_SECRET'), false);
-  assert.equal(cashfreeCredentialsMatch('sandbox', 'PROD_APP', 'PROD_SECRET'), false);
-  assert.equal(cashfreeCredentialsMatch('production', '', ''), false);
-  assert.equal(cashfreeCredentialsMatch('invalid', 'PROD_APP', 'PROD_SECRET'), false);
+test('Cashfree requires both credentials and a valid environment without exposing values', () => {
+  assert.equal(cashfreeCredentialsPresent('production', 'APP_ID', 'SECRET'), true);
+  assert.equal(cashfreeCredentialsPresent('sandbox', 'APP_ID', 'SECRET'), true);
+  assert.equal(cashfreeCredentialsPresent('production', '', 'SECRET'), false);
+  assert.equal(cashfreeCredentialsPresent('production', 'APP_ID', ''), false);
+  assert.equal(cashfreeCredentialsPresent('invalid', 'APP_ID', 'SECRET'), false);
 });

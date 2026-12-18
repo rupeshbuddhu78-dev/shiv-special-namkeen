@@ -12,7 +12,7 @@ import { z } from 'zod';
 import { User, Product, Order, OtpChallenge, Coupon, AppSetting, ScratchCoupon } from './models.js';
 import { auth, allow, hash, compare, token } from './auth.js';
 import { config } from './config.js';
-import { cashfreeBaseUrl as cashfreeUrlForEnvironment, cashfreeCredentialsMatch } from './cashfree-config.js';
+import { cashfreeBaseUrl as cashfreeUrlForEnvironment, cashfreeCredentialsPresent } from './cashfree-config.js';
 import { notifyAdminsOfNewOrder, notifyAdminsOfOrderUpdate, notifyDeliveryAgent, notifyRetailerOfOrderUpdate, registerDevice, unregisterDevice } from './notifications.js';
 import { createOrderNumber } from './order-number.js';
 import { createOtpSendHandler } from './otp-send-handler.js';
@@ -66,7 +66,7 @@ const cloudinaryUrl = z.string().url().refine(
 );
 
 app.get('/', (_, res) => res.sendFile(path.join(webRoot, 'index.html')));
-const cashfreeConfigured = () => cashfreeCredentialsMatch(config.cashfree.environment, config.cashfree.appId, config.cashfree.secretKey);
+const cashfreeConfigured = () => cashfreeCredentialsPresent(config.cashfree.environment, config.cashfree.appId, config.cashfree.secretKey);
 const cashfreeBaseUrl = cashfreeUrlForEnvironment(config.cashfree.environment);
 app.get('/health', (_, res) => res.json({ ok: true, name: 'Shiv Special API', version: '1.2.0', imageStorage: cloudinaryConfigured() ? 'cloudinary' : 'not-configured', cashfree: cashfreeConfigured() ? `${config.cashfree.environment}-configured` : 'not-configured', otp: twoFactorConfigured() ? '2factor-configured' : 'not-configured' }));
 app.get('/api/payments/config', auth, allow('retailer'), (_, res) => res.json({ enabled: cashfreeConfigured(), environment: config.cashfree.environment }));
