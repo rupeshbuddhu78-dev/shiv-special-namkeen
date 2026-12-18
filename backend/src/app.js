@@ -65,6 +65,7 @@ const cloudinaryUrl = z.string().url().refine(
   'image must be a Cloudinary URL',
 );
 
+app.get('/delete-account', (_, res) => res.sendFile(path.join(webRoot, 'account-deletion.html')));
 app.get('/', (_, res) => res.sendFile(path.join(webRoot, 'index.html')));
 const cashfreeConfigured = () => cashfreeCredentialsPresent(config.cashfree.environment, config.cashfree.appId, config.cashfree.secretKey);
 const cashfreeBaseUrl = cashfreeUrlForEnvironment(config.cashfree.environment);
