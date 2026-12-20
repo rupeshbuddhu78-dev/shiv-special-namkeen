@@ -1828,6 +1828,7 @@ class _DashboardPageState extends State<DashboardPage> {
   int tab = 0;
   int dashboardVersion = 0;
   bool busy = false;
+  int newCouponCount = 0;
   String get role => (user['role'] ?? '').toString().toLowerCase();
   bool get admin => role == 'admin';
   bool get delivery => role == 'delivery';
@@ -1835,6 +1836,15 @@ class _DashboardPageState extends State<DashboardPage> {
   void initState() {
     super.initState();
     unawaited(AppPushNotifications.initialize());
+    SharedPreferences.getInstance().then((prefs) {
+      if (mounted) setState(() => newCouponCount = prefs.getInt('new_coupon_count') ?? 0);
+    });
+  }
+
+  Future<void> _openCoupons() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('new_coupon_count');
+    if (mounted) setState(() => newCouponCount = 0);
   }
 
   Future<void> logout() async {
@@ -1893,7 +1903,7 @@ class _DashboardPageState extends State<DashboardPage> {
                 onFinance: () => setState(() => tab = 0),
                 onReports: () => setState(() => tab = 0),
                 onSettings: () => setState(() => tab = delivery ? 2 : 4),
-                onCoupons: () => setState(() => tab = delivery ? 0 : 3),
+                onCoupons: () { unawaited(_openCoupons()); setState(() => tab = delivery ? 0 : 3); },
                 onLogout: logout),
             if (delivery)
               const OrdersPage(deliveryMode: true)
@@ -1970,6 +1980,7 @@ class _DashboardPageState extends State<DashboardPage> {
             selectedIndex: tab,
             onDestinationSelected: (v) => setState(() {
                   tab = v;
+                  if (v == 3 && !admin) unawaited(_openCoupons());
                   if (v == 0) dashboardVersion++;
                 }),
             destinations: admin
@@ -2005,8 +2016,8 @@ class _DashboardPageState extends State<DashboardPage> {
                           icon: Icon(Icons.receipt_long_outlined),
                           label: 'Orders'),
                     if (!delivery)
-                      const NavigationDestination(
-                          icon: Icon(Icons.redeem_outlined), label: 'Coupons'),
+                      NavigationDestination(
+                          icon: Stack(clipBehavior: Clip.none, children: [const Icon(Icons.redeem_outlined), if (newCouponCount > 0) Positioned(right: -7, top: -7, child: CircleAvatar(radius: 9, backgroundColor: gold, child: Text('$newCouponCount', style: const TextStyle(color: navy, fontSize: 10, fontWeight: FontWeight.w900))))]), label: 'Coupons'),
                     const NavigationDestination(
                         icon: Icon(Icons.person_outline), label: 'Account'),
                   ]),
@@ -5157,6 +5168,40 @@ class _ProductPhotoState extends State<ProductPhoto> {
   }
 }
 
+class OrderSuccessDialog extends StatefulWidget {
+  const OrderSuccessDialog({super.key, required this.title, required this.message, this.scratchCouponCode, this.scratchRewardPaise});
+  final String title, message;
+  final String? scratchCouponCode;
+  final int? scratchRewardPaise;
+  @override
+  State<OrderSuccessDialog> createState() => _OrderSuccessDialogState();
+}
+
+class _OrderSuccessDialogState extends State<OrderSuccessDialog> {
+  int scratches = 0;
+  bool get hasCoupon => widget.scratchCouponCode != null && widget.scratchCouponCode!.trim().isNotEmpty;
+  bool get revealed => !hasCoupon || scratches >= 6;
+
+  @override
+  Widget build(BuildContext context) => Dialog(
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
+    child: Padding(padding: const EdgeInsets.fromLTRB(24, 26, 24, 20), child: Column(mainAxisSize: MainAxisSize.min, children: [
+      Container(width: 72, height: 72, decoration: BoxDecoration(color: const Color(0xFFE8F8F0), borderRadius: BorderRadius.circular(24)), child: const Icon(Icons.check_rounded, color: Colors.green, size: 44)),
+      const SizedBox(height: 14),
+      Text(widget.title, textAlign: TextAlign.center, style: const TextStyle(color: navy, fontSize: 23, fontWeight: FontWeight.w900)),
+      const SizedBox(height: 8),
+      Text(widget.message, textAlign: TextAlign.center, style: const TextStyle(color: Colors.black54, height: 1.35)),
+      if (hasCoupon) ...[
+        const SizedBox(height: 16),
+        GestureDetector(onPanUpdate: (_) { if (!revealed) setState(() => scratches++); }, onTap: () { if (!revealed) setState(() => scratches = 6); }, child: Container(width: double.infinity, height: 128, decoration: BoxDecoration(color: revealed ? const Color(0xFFFFF3C4) : const Color(0xFFB8C2D1), borderRadius: BorderRadius.circular(18), border: Border.all(color: const Color(0xFFE6B93D), width: 2)), child: Center(child: revealed ? Column(mainAxisAlignment: MainAxisAlignment.center, children: [const Text('Coupon unlocked!', style: TextStyle(color: Color(0xFF795400), fontWeight: FontWeight.w900)), const SizedBox(height: 5), Text('₹${((widget.scratchRewardPaise ?? 0) / 100).toStringAsFixed(0)} OFF', style: const TextStyle(color: navy, fontSize: 26, fontWeight: FontWeight.w900)), Text(widget.scratchCouponCode!, style: const TextStyle(color: navy, fontWeight: FontWeight.w800, letterSpacing: 1.1))]) : const Column(mainAxisAlignment: MainAxisAlignment.center, children: [Icon(Icons.touch_app_rounded, color: navy, size: 34), SizedBox(height: 6), Text('Scratch or tap to reveal', style: TextStyle(color: navy, fontWeight: FontWeight.w900))])))),
+        const SizedBox(height: 7),
+        Text(revealed ? 'Coupon aapke Coupons section me save ho gaya hai.' : 'Card par ungli se scratch karein.', textAlign: TextAlign.center, style: const TextStyle(color: Color(0xFF795400), fontSize: 12)),
+      ],
+      const SizedBox(height: 20),
+      SizedBox(width: double.infinity, child: FilledButton(onPressed: () => Navigator.pop(context), child: const Text('View my orders')))
+    ])));
+}
+
 class CartPage extends StatefulWidget {
   const CartPage({super.key, this.onOrderCompleted});
   final VoidCallback? onOrderCompleted;
@@ -5252,7 +5297,8 @@ class _CartPageState extends State<CartPage> {
       if (mounted && !_orderFinished) {
         await _finishOrder('Payment successful',
             'Your online payment was verified and the order was sent to Shiv Special.',
-            scratchCouponCode: result['scratchCouponCode']?.toString());
+            scratchCouponCode: result['scratchCoupon'] is Map ? result['scratchCoupon']['code']?.toString() : null,
+            scratchRewardPaise: result['scratchCoupon'] is Map ? int.tryParse('${result['scratchCoupon']['discountPaise'] ?? 0}') : null);
       }
     } catch (_) {
       unawaited(_reconcilePayment(orderId));
@@ -5295,7 +5341,8 @@ class _CartPageState extends State<CartPage> {
       } else {
         await _finishOrder('Order placed',
             'Your COD order has been sent to Shiv Special. Track confirmation in My Orders.',
-            scratchCouponCode: createdOrder['scratchCouponCode']?.toString());
+            scratchCouponCode: createdOrder['scratchCoupon'] is Map ? createdOrder['scratchCoupon']['code']?.toString() : null,
+            scratchRewardPaise: createdOrder['scratchCoupon'] is Map ? int.tryParse('${createdOrder['scratchCoupon']['discountPaise'] ?? 0}') : null);
       }
     } catch (e) {
       final orderId = createdOrder?['_id']?.toString();
@@ -5366,7 +5413,8 @@ class _CartPageState extends State<CartPage> {
         if (mounted && !_orderFinished) {
           await _finishOrder('Payment successful',
               'Your online payment was verified and the order was sent to Shiv Special.',
-              scratchCouponCode: result['scratchCouponCode']?.toString());
+              scratchCouponCode: result['scratchCoupon'] is Map ? result['scratchCoupon']['code']?.toString() : null,
+              scratchRewardPaise: result['scratchCoupon'] is Map ? int.tryParse('${result['scratchCoupon']['discountPaise'] ?? 0}') : null);
         }
         return;
       } on ApiException catch (error) {
@@ -5395,38 +5443,18 @@ class _CartPageState extends State<CartPage> {
     return false;
   }
 
-  Future<void> _finishOrder(String title, String message, {String? scratchCouponCode}) async {
+  Future<void> _finishOrder(String title, String message, {String? scratchCouponCode, int? scratchRewardPaise}) async {
     if (_orderFinished) return;
     _orderFinished = true;
     CartStore.clear();
+    if (scratchCouponCode != null && scratchCouponCode.trim().isNotEmpty) {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt('new_coupon_count', (prefs.getInt('new_coupon_count') ?? 0) + 1);
+    }
     if (!mounted) return;
     await showDialog<void>(
         context: context,
-        builder: (c) => Dialog(
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(24, 26, 24, 20),
-                child: Column(mainAxisSize: MainAxisSize.min, children: [
-                  Container(width: 72, height: 72, decoration: BoxDecoration(color: const Color(0xFFE8F8F0), borderRadius: BorderRadius.circular(24)), child: const Icon(Icons.check_rounded, color: Colors.green, size: 44)),
-                  const SizedBox(height: 14),
-                  Text(title, textAlign: TextAlign.center, style: const TextStyle(color: navy, fontSize: 23, fontWeight: FontWeight.w900)),
-                  const SizedBox(height: 8),
-                  Text(message, textAlign: TextAlign.center, style: const TextStyle(color: Colors.black54, height: 1.35)),
-                  if (scratchCouponCode != null && scratchCouponCode.trim().isNotEmpty) ...[
-                    const SizedBox(height: 16),
-                    Container(width: double.infinity, padding: const EdgeInsets.all(14), decoration: BoxDecoration(color: const Color(0xFFFFF3C4), borderRadius: BorderRadius.circular(18), border: Border.all(color: const Color(0xFFE6B93D))), child: Column(children: [
-                      const Text('Scratch coupon unlocked!', style: TextStyle(color: Color(0xFF795400), fontWeight: FontWeight.w900)),
-                      const SizedBox(height: 5),
-                      Text(scratchCouponCode, style: const TextStyle(color: navy, fontSize: 16, fontWeight: FontWeight.w900, letterSpacing: 1.1)),
-                      const SizedBox(height: 3),
-                      const Text('Ye coupon aapke Coupons section me save ho gaya hai.', textAlign: TextAlign.center, style: TextStyle(color: Color(0xFF795400), fontSize: 12))
-                    ])),
-                  ],
-                  const SizedBox(height: 20),
-                  SizedBox(width: double.infinity, child: FilledButton(onPressed: () => Navigator.pop(c), child: const Text('View my orders')))
-                ]),
-              ),
-            ));
+        builder: (c) => OrderSuccessDialog(title: title, message: message, scratchCouponCode: scratchCouponCode, scratchRewardPaise: scratchRewardPaise));
     if (mounted) {
       widget.onOrderCompleted?.call();
       Navigator.pop(context);
