@@ -3644,7 +3644,7 @@ class _OrdersPageState extends State<OrdersPage> {
     final code = prefs.getString('pending_scratch_code');
     if (!mounted || code == null || code.isEmpty) return;
     final reward = prefs.getInt('pending_scratch_reward') ?? 0;
-    await showDialog<void>(context: context, builder: (c) => OrderSuccessDialog(title: 'Your scratch card', message: 'Scratch to reveal your reward. Use this coupon on your next order.', scratchCouponCode: code, scratchRewardPaise: reward));
+    await showDialog<void>(context: context, builder: (c) => ScratchRewardDialog(code: code, rewardPaise: reward));
     await prefs.remove('pending_scratch_code');
     await prefs.remove('pending_scratch_reward');
   }
@@ -5220,37 +5220,48 @@ class _ProductPhotoState extends State<ProductPhoto> {
   }
 }
 
-class OrderSuccessDialog extends StatefulWidget {
-  const OrderSuccessDialog({super.key, required this.title, required this.message, this.scratchCouponCode, this.scratchRewardPaise});
+class OrderSuccessDialog extends StatelessWidget {
+  const OrderSuccessDialog({super.key, required this.title, required this.message});
   final String title, message;
-  final String? scratchCouponCode;
-  final int? scratchRewardPaise;
-  @override
-  State<OrderSuccessDialog> createState() => _OrderSuccessDialogState();
-}
-
-class _OrderSuccessDialogState extends State<OrderSuccessDialog> {
-  int scratches = 0;
-  bool get hasCoupon => widget.scratchCouponCode != null && widget.scratchCouponCode!.trim().isNotEmpty;
-  bool get revealed => !hasCoupon || scratches >= 6;
-
   @override
   Widget build(BuildContext context) => Dialog(
     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
     child: Padding(padding: const EdgeInsets.fromLTRB(24, 26, 24, 20), child: Column(mainAxisSize: MainAxisSize.min, children: [
       Container(width: 72, height: 72, decoration: BoxDecoration(color: const Color(0xFFE8F8F0), borderRadius: BorderRadius.circular(24)), child: const Icon(Icons.check_rounded, color: Colors.green, size: 44)),
       const SizedBox(height: 14),
-      Text(widget.title, textAlign: TextAlign.center, style: const TextStyle(color: navy, fontSize: 23, fontWeight: FontWeight.w900)),
+      Text(title, textAlign: TextAlign.center, style: const TextStyle(color: navy, fontSize: 23, fontWeight: FontWeight.w900)),
       const SizedBox(height: 8),
-      Text(widget.message, textAlign: TextAlign.center, style: const TextStyle(color: Colors.black54, height: 1.35)),
-      if (hasCoupon) ...[
-        const SizedBox(height: 16),
-        GestureDetector(onPanUpdate: (_) { if (!revealed) setState(() => scratches++); }, onTap: () { if (!revealed) setState(() => scratches = 6); }, child: Container(width: double.infinity, height: 128, decoration: BoxDecoration(color: revealed ? const Color(0xFFFFF3C4) : const Color(0xFFB8C2D1), borderRadius: BorderRadius.circular(18), border: Border.all(color: const Color(0xFFE6B93D), width: 2)), child: Center(child: revealed ? Column(mainAxisAlignment: MainAxisAlignment.center, children: [const Text('Coupon unlocked!', style: TextStyle(color: Color(0xFF795400), fontWeight: FontWeight.w900)), const SizedBox(height: 5), Text('₹${((widget.scratchRewardPaise ?? 0) / 100).toStringAsFixed(0)} OFF', style: const TextStyle(color: navy, fontSize: 26, fontWeight: FontWeight.w900)), Text(widget.scratchCouponCode!, style: const TextStyle(color: navy, fontWeight: FontWeight.w800, letterSpacing: 1.1))]) : const Column(mainAxisAlignment: MainAxisAlignment.center, children: [Icon(Icons.touch_app_rounded, color: navy, size: 34), SizedBox(height: 6), Text('Scratch or tap to reveal', style: TextStyle(color: navy, fontWeight: FontWeight.w900))])))),
-        const SizedBox(height: 7),
-        Text(revealed ? 'Coupon aapke Coupons section me save ho gaya hai.' : 'Card par ungli se scratch karein.', textAlign: TextAlign.center, style: const TextStyle(color: Color(0xFF795400), fontSize: 12)),
-      ],
+      Text(message, textAlign: TextAlign.center, style: const TextStyle(color: Colors.black54, height: 1.35)),
       const SizedBox(height: 20),
-      SizedBox(width: double.infinity, child: FilledButton(onPressed: () => Navigator.pop(context), child: const Text('View my orders')))
+      SizedBox(width: double.infinity, child: FilledButton(onPressed: () => Navigator.pop(context), child: const Text('Continue')))
+    ])));
+}
+
+class ScratchRewardDialog extends StatefulWidget {
+  const ScratchRewardDialog({super.key, required this.code, required this.rewardPaise});
+  final String code;
+  final int rewardPaise;
+  @override State<ScratchRewardDialog> createState() => _ScratchRewardDialogState();
+}
+
+class _ScratchRewardDialogState extends State<ScratchRewardDialog> {
+  int scratches = 0;
+  bool get revealed => scratches >= 6;
+  @override
+  Widget build(BuildContext context) => Dialog(
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(26)),
+    child: Padding(padding: const EdgeInsets.all(22), child: Column(mainAxisSize: MainAxisSize.min, children: [
+      const Icon(Icons.redeem_rounded, color: Color(0xFF9A6500), size: 38),
+      const SizedBox(height: 8),
+      const Text('Scratch your reward!', style: TextStyle(color: navy, fontSize: 22, fontWeight: FontWeight.w900)),
+      const SizedBox(height: 6),
+      const Text('Order confirmed. Scratch below to reveal your next-order discount.', textAlign: TextAlign.center, style: TextStyle(color: Colors.black54)),
+      const SizedBox(height: 18),
+      GestureDetector(onPanUpdate: (_) { if (!revealed) setState(() => scratches++); }, onTap: () { if (!revealed) setState(() => scratches = 6); }, child: Container(width: double.infinity, height: 142, decoration: BoxDecoration(color: revealed ? const Color(0xFFFFF3C4) : const Color(0xFFB8C2D1), borderRadius: BorderRadius.circular(18), border: Border.all(color: const Color(0xFFE6B93D), width: 2)), child: Center(child: revealed ? Column(mainAxisAlignment: MainAxisAlignment.center, children: [const Text('YOU WON', style: TextStyle(color: Color(0xFF795400), fontWeight: FontWeight.w900)), const SizedBox(height: 5), Text('₹${(widget.rewardPaise / 100).toStringAsFixed(0)} OFF', style: const TextStyle(color: navy, fontSize: 30, fontWeight: FontWeight.w900)), Text(widget.code, style: const TextStyle(color: navy, fontWeight: FontWeight.w800, letterSpacing: 1.1))]) : const Column(mainAxisAlignment: MainAxisAlignment.center, children: [Icon(Icons.touch_app_rounded, color: navy, size: 36), SizedBox(height: 7), Text('Rub here to reveal', style: TextStyle(color: navy, fontWeight: FontWeight.w900))])))),
+      const SizedBox(height: 10),
+      Text(revealed ? 'Reward saved in Coupons. Use it on your next order.' : 'Scratch with your finger to reveal the discount.', textAlign: TextAlign.center, style: const TextStyle(color: Color(0xFF795400), fontSize: 12)),
+      const SizedBox(height: 16),
+      SizedBox(width: double.infinity, child: FilledButton(onPressed: revealed ? () => Navigator.pop(context) : null, child: const Text('Done'))),
     ])));
 }
 
@@ -5508,7 +5519,18 @@ class _CartPageState extends State<CartPage> {
     if (!mounted) return;
     await showDialog<void>(
         context: context,
-        builder: (c) => OrderSuccessDialog(title: title, message: message, scratchCouponCode: scratchCouponCode, scratchRewardPaise: scratchRewardPaise));
+        builder: (c) => OrderSuccessDialog(title: title, message: message));
+    if (mounted && scratchCouponCode != null && scratchCouponCode.trim().isNotEmpty) {
+      await showDialog<void>(
+          context: context,
+          barrierDismissible: false,
+          builder: (c) => ScratchRewardDialog(
+              code: scratchCouponCode,
+              rewardPaise: scratchRewardPaise ?? 0));
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('pending_scratch_code');
+      await prefs.remove('pending_scratch_reward');
+    }
     if (mounted) {
       widget.onOrderCompleted?.call();
       Navigator.pop(context);
