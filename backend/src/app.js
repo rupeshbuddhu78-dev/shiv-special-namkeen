@@ -663,13 +663,33 @@ app.get('/api/products', auth, allow('admin', 'retailer', 'customer'), async (re
   const pagination = parsePagination(req, 'product');
   if (pagination?.error) return res.status(400).json({ error: pagination.error });
   const filter = { active: true };
+  const audience = `${req.query.audience || ''}`.trim();
+  const search = `${req.query.search || ''}`.trim();
+  const minPrice = Number.parseInt(`${req.query.minPricePaise || ''}`, 10);
+  const maxPrice = Number.parseInt(`${req.query.maxPricePaise || ''}`, 10);
   if (req.user.role === 'retailer') filter.$or = [{ audience: 'retailer' }, { audience: { $exists: false } }];
   else if (req.user.role === 'customer') filter.audience = 'customer';
+  else if (['customer', 'retailer'].includes(audience)) filter.audience = audience;
+  if (search) filter.$and = [{ $or: [{ name: { $regex: search, $options: 'i' } }, { category: { $regex: search, $options: 'i' } }] }];
+  if (Number.isInteger(minPrice) || Number.isInteger(maxPrice)) {
+    filter.mrpPaise = {};
+    if (Number.isInteger(minPrice)) filter.mrpPaise.$gte = minPrice;
+    if (Number.isInteger(maxPrice)) filter.mrpPaise.$lte = maxPrice;
+  }
   const query = Product.find(pagination ? withCursorFilter(filter, pagination) : filter);
   if (['retailer', 'customer'].includes(req.user.role)) query.select('-stockUnits -wholesalePricePaise');
   if (!pagination) return res.json(await query.sort({ name: 1 }).lean());
   const rows = await query.sort({ name: 1, _id: 1 }).limit(pagination.limit + 1).lean();
-  res.json(pageFromRows(rows, pagination));
+  const page = pageFromRows(rows, pagination);
+  if (req.user.role === 'admin' && !pagination.cursor) {
+    const [customerCount, retailerCount] = await Promise.all([
+      Product.countDocuments({ ...filter, audience: 'customer' }),
+      Product.countDocuments({ ...filter, audience: 'retailer' }),
+    ]);
+    page.customerCount = customerCount;
+    page.retailerCount = retailerCount;
+  }
+  res.json(page);
 });
 app.post('/api/products', auth, allow('admin'), async (req, res) => {
   try {
@@ -793,6 +813,20 @@ const orderRequestSchema = z.object({
   paymentMethod: z.enum(['cod', 'upi']).default('cod'),
   couponCode: z.string().trim().max(40).optional(),
 });
+async function createScratchCouponForOrder(order) {
+  const productRewardPaise = qualifyingScratchReward(order.items);
+  const legacyRule = productRewardPaise > 0 ? null : await AppSetting.findOne({ key: 'scratch_coupon_rule', enabled: true }).lean();
+  const rewardPaise = productRewardPaise || (legacyRule && order.totalPaise >= legacyRule.minOrderPaise ? legacyRule.discountPaise : 0);
+  if (!rewardPaise) return null;
+  const code = `SCRATCH-${order.orderNo}`;
+  await ScratchCoupon.updateOne(
+    { sourceOrder: order._id },
+    { $setOnInsert: { code, retailer: order.retailer, sourceOrder: order._id, discountPaise: rewardPaise, minOrderPaise: 0 } },
+    { upsert: true },
+  );
+  return code;
+}
+
 app.post('/api/orders', auth, allow('retailer', 'customer'), async (req, res) => {
   const decremented = [];
   try {
@@ -836,9 +870,13 @@ app.post('/api/orders', auth, allow('retailer', 'customer'), async (req, res) =>
     const initialStatus = body.paymentMethod === 'upi' ? 'payment_pending' : 'confirmed';
     const order = await Order.create({ orderNo, retailer: req.user.sub, items: snapshots, totalPaise, discountPaise, couponCode, paymentMethod: body.paymentMethod, status: initialStatus, statusHistory: [{ status: initialStatus, note: initialStatus === 'confirmed' ? 'Order placed and auto-confirmed' : 'Payment started', changedBy: req.user.sub }] });
     if (scratchCoupon) await ScratchCoupon.updateOne({ _id: scratchCoupon._id, usedAt: null, reservedOrder: null }, body.paymentMethod === 'upi' ? { $set: { reservedOrder: order._id } } : { $set: { usedAt: new Date() } });
-    if (body.paymentMethod === 'cod') await notifyAdminsOfNewOrder(order, req.account.name).then((result) => {
+    // COD orders qualify immediately; online orders qualify after Cashfree verification.
+    if (body.paymentMethod === 'cod') {
+      await createScratchCouponForOrder(order);
+      await notifyAdminsOfNewOrder(order, req.account.name).then((result) => {
       if (!result.sent && result.reason) console.warn(`Order push not sent: ${result.reason}`);
-    }).catch((error) => console.error('Order push failed:', error.message));
+      }).catch((error) => console.error('Order push failed:', error.message));
+    }
     res.status(201).json(order);
   } catch (error) {
     await Promise.all(decremented.map(({ productId, units }) => Product.updateOne({ _id: productId }, { $inc: { stockUnits: units } })));
@@ -932,13 +970,7 @@ app.post('/api/payments/cashfree/verify', auth, allow('retailer', 'customer'), a
       { returnDocument: 'after' },
     );
     if (!paidOrder) return res.status(409).json({ error: 'Payment was already processed.' });
-    const productRewardPaise = qualifyingScratchReward(paidOrder.items);
-    const legacyRule = productRewardPaise > 0 ? null : await AppSetting.findOne({ key: 'scratch_coupon_rule', enabled: true }).lean();
-    const rewardPaise = productRewardPaise || (legacyRule && paidOrder.totalPaise >= legacyRule.minOrderPaise ? legacyRule.discountPaise : 0);
-    if (rewardPaise > 0) {
-      const code = `SCRATCH-${paidOrder.orderNo}`;
-      await ScratchCoupon.updateOne({ sourceOrder: paidOrder._id }, { $setOnInsert: { code, retailer: paidOrder.retailer, sourceOrder: paidOrder._id, discountPaise: rewardPaise, minOrderPaise: 0 } }, { upsert: true });
-    }
+    await createScratchCouponForOrder(paidOrder);
     if (paidOrder.couponCode?.startsWith('SCRATCH-')) await ScratchCoupon.updateOne({ code: paidOrder.couponCode, reservedOrder: paidOrder._id, usedAt: null }, { $set: { usedAt: new Date(), reservedOrder: null } });
     await notifyAdminsOfNewOrder(paidOrder, req.account.name).then((result) => {
       if (!result.sent && result.reason) console.warn(`Order push not sent: ${result.reason}`);

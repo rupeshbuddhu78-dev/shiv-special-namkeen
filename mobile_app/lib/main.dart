@@ -433,18 +433,25 @@ class Api {
   }
 
   static Future<PagedResponse> _fetchPage(String path, String? cursor,
-      {String itemsKey = 'items'}) async {
+      {String itemsKey = 'items', Map<String, String> query = const {}}) async {
     final uri = Uri.parse(path).replace(queryParameters: {
       'paged': '1',
       'limit': '10',
+      ...query,
       if (cursor != null) 'cursor': cursor,
     });
     return PagedResponse.from(_decode(await http.get(uri, headers: headers)),
         itemsKey: itemsKey);
   }
 
-  static Future<PagedResponse> productsPage(String? cursor) =>
-      _fetchPage('$apiRoot/products', cursor);
+  static Future<PagedResponse> productsPage(String? cursor,
+      {String? audience, String? search, int? minPricePaise, int? maxPricePaise}) =>
+      _fetchPage('$apiRoot/products', cursor, query: {
+        if (audience != null && audience.isNotEmpty) 'audience': audience,
+        if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
+        if (minPricePaise != null) 'minPricePaise': '$minPricePaise',
+        if (maxPricePaise != null) 'maxPricePaise': '$maxPricePaise',
+      });
   static Future<PagedResponse> ordersPage(String? cursor) =>
       _fetchPage('$apiRoot/orders', cursor);
   static Future<PagedResponse> pendingAccountsPage(String? cursor) =>
@@ -2679,8 +2686,8 @@ class _DashboardHomeState extends State<DashboardHome> {
                               'assets/images/shiv-special-namkeen-logo-small.webp',
                               fit: BoxFit.cover))),
                   const SizedBox(width: 12),
-                  const Expanded(
-                      child: Text('Seller Hub',
+                  Expanded(
+                      child: Text(widget.user['role'] == 'customer' ? 'Customer Hub' : 'Seller Hub',
                           style: TextStyle(
                               color: Colors.white,
                               fontSize: 23,
@@ -2714,7 +2721,7 @@ class _DashboardHomeState extends State<DashboardHome> {
                               const Icon(Icons.verified_rounded,
                                   color: Color(0xFFFFD45A), size: 17),
                               const SizedBox(width: 5),
-                              const Text('Active seller',
+                              Text(widget.user['role'] == 'customer' ? 'Active customer' : 'Active seller',
                                   style: TextStyle(
                                       color: Colors.white70,
                                       fontSize: 12,
@@ -4562,7 +4569,10 @@ class ProductListPage extends StatefulWidget {
 }
 
 class _ProductListPageState extends State<ProductListPage> {
-  late final PagedFeed _feed = PagedFeed(Api.productsPage);
+  String audience = '';
+  String search = '';
+  int? minPricePaise, maxPricePaise;
+  late final PagedFeed _feed = PagedFeed((cursor) => Api.productsPage(cursor, audience: audience, search: search, minPricePaise: minPricePaise, maxPricePaise: maxPricePaise));
   final Set<String> changingStock = {};
   Future<void> refresh() async {
     await _feed.refresh();
@@ -4622,6 +4632,24 @@ class _ProductListPageState extends State<ProductListPage> {
     }
   }
 
+  Future<void> _filters() async {
+    final searchController = TextEditingController(text: search);
+    final minController = TextEditingController(text: minPricePaise == null ? '' : '${minPricePaise! / 100}');
+    final maxController = TextEditingController(text: maxPricePaise == null ? '' : '${maxPricePaise! / 100}');
+    var nextAudience = audience;
+    final applied = await showModalBottomSheet<bool>(context: context, isScrollControlled: true, builder: (sheet) => StatefulBuilder(builder: (sheet, setSheet) => Padding(
+      padding: EdgeInsets.fromLTRB(18, 18, 18, MediaQuery.of(sheet).viewInsets.bottom + 18),
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        Row(children: [const Expanded(child: Text('Filter products', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900, color: navy))), IconButton(onPressed: () => Navigator.pop(sheet, false), icon: const Icon(Icons.close))]),
+        if (!widget.readOnly) DropdownButtonFormField<String>(value: nextAudience, decoration: const InputDecoration(labelText: 'Catalogue'), items: const [DropdownMenuItem(value: '', child: Text('All products')), DropdownMenuItem(value: 'customer', child: Text('Customer products')), DropdownMenuItem(value: 'retailer', child: Text('Seller products'))], onChanged: (v) => setSheet(() => nextAudience = v ?? '')),
+        const SizedBox(height: 10), TextField(controller: searchController, decoration: const InputDecoration(labelText: 'Search product or category', prefixIcon: Icon(Icons.search))),
+        const SizedBox(height: 10), Row(children: [Expanded(child: TextField(controller: minController, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Min price ₹'))), const SizedBox(width: 10), Expanded(child: TextField(controller: maxController, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Max price ₹')))]),
+        const SizedBox(height: 14), SizedBox(width: double.infinity, child: FilledButton.icon(onPressed: () { audience = nextAudience; search = searchController.text; minPricePaise = _pricePaise(minController.text); maxPricePaise = _pricePaise(maxController.text); Navigator.pop(sheet, true); }, icon: const Icon(Icons.check), label: const Text('Apply filters')))
+      ]))));
+    if (applied == true) await refresh();
+  }
+  int? _pricePaise(String value) { final n = num.tryParse(value.trim()); return n == null ? null : (n * 100).round(); }
+
   @override
   Widget build(BuildContext context) => Scaffold(
       backgroundColor: Colors.transparent,
@@ -4666,8 +4694,14 @@ class _ProductListPageState extends State<ProductListPage> {
           : null,
       body: PagedListView(
           feed: _feed,
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 90),
-          emptyMessage: 'Create a product to populate the catalogue.',
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 90),
+          headerBuilder: (context, feed) => [
+            Row(children: [Expanded(child: Text(widget.readOnly ? 'Shop products' : 'Product catalogue', style: const TextStyle(fontSize: 23, fontWeight: FontWeight.w900, color: navy))), OutlinedButton.icon(onPressed: _filters, icon: const Icon(Icons.tune), label: const Text('Filter'))]),
+            const SizedBox(height: 8),
+            if (!widget.readOnly && feed.metadata['customerCount'] != null) Padding(padding: const EdgeInsets.only(bottom: 8), child: Text('Customer products: ${feed.metadata['customerCount']}  •  Seller products: ${feed.metadata['retailerCount'] ?? 0}', style: const TextStyle(color: navy, fontWeight: FontWeight.w800))),
+            if (search.isNotEmpty || audience.isNotEmpty || minPricePaise != null || maxPricePaise != null) Padding(padding: const EdgeInsets.only(bottom: 8), child: Text('Active: ${audience.isEmpty ? 'all catalogues' : audience == 'customer' ? 'customer' : 'seller'}${search.isEmpty ? '' : ' • $search'}', style: const TextStyle(color: blue, fontWeight: FontWeight.w700))),
+          ],
+          emptyMessage: widget.readOnly ? 'No products match your filters.' : 'Create a product to populate the catalogue.',
           itemBuilder: (context, index) => _productCard(_feed.items[index])));
   Future<void> _editProduct(Map<String, dynamic> product) async {
     final saved = await Navigator.push<bool>(context,
@@ -4838,8 +4872,8 @@ class _ProductListPageState extends State<ProductListPage> {
     final terms = <String>[];
     if (quantity > 0) terms.add('$quantity pack${quantity == 1 ? '' : 's'}');
     if (spend > 0) terms.add('${_money(spend)} spend on this product');
-    if (terms.isEmpty) return 'Online scratch offer';
-    return 'Pay online to get a ${_money(offer['rewardPaise'])} scratch coupon after ${terms.join(' OR ')}.';
+    if (terms.isEmpty) return 'Online or cash scratch offer';
+    return 'Pay online or cash to get a ${_money(offer['rewardPaise'])} scratch coupon after ${terms.join(' OR ')}.';
   }
 
   void _addRetailerPackage(Map product, Map pack) {
