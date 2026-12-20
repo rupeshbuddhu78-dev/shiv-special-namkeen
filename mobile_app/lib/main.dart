@@ -3636,6 +3636,17 @@ class _OrdersPageState extends State<OrdersPage> {
       if (mounted && _feed.items.length <= 10) unawaited(refresh());
     });
     unawaited(_feed.refresh());
+    if (!widget.adminMode && !widget.deliveryMode) WidgetsBinding.instance.addPostFrameCallback((_) => _showPendingScratch());
+  }
+
+  Future<void> _showPendingScratch() async {
+    final prefs = await SharedPreferences.getInstance();
+    final code = prefs.getString('pending_scratch_code');
+    if (!mounted || code == null || code.isEmpty) return;
+    final reward = prefs.getInt('pending_scratch_reward') ?? 0;
+    await showDialog<void>(context: context, builder: (c) => OrderSuccessDialog(title: 'Your scratch card', message: 'Scratch to reveal your reward. Use this coupon on your next order.', scratchCouponCode: code, scratchRewardPaise: reward));
+    await prefs.remove('pending_scratch_code');
+    await prefs.remove('pending_scratch_reward');
   }
 
   @override
@@ -4929,24 +4940,8 @@ class _ProductListPageState extends State<ProductListPage> {
                   ])),
             ]),
           ),
-          if (p['scratchOffer'] is Map && p['scratchOffer']['enabled'] == true)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
-              child: Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                    color: const Color(0xFFFFF6D9),
-                    borderRadius: BorderRadius.circular(12)),
-                child: Text(
-                  _scratchOfferText(Map<String, dynamic>.from(p['scratchOffer'])),
-                  style: const TextStyle(
-                      color: Color(0xFF755000),
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700),
-                ),
-              ),
-            ),
+          if (p['packaging'] is List && (p['packaging'] as List).whereType<Map>().any((x) => (x['onlineScratchOffer'] is Map && x['onlineScratchOffer']['enabled'] == true) || (x['codScratchOffer'] is Map && x['codScratchOffer']['enabled'] == true) || p['scratchOffer'] is Map && p['scratchOffer']['enabled'] == true))
+            Padding(padding: const EdgeInsets.fromLTRB(14, 0, 14, 10), child: Container(width: double.infinity, padding: const EdgeInsets.all(12), decoration: BoxDecoration(color: const Color(0xFFFFF6D9), borderRadius: BorderRadius.circular(12)), child: Text('Scratch rewards on selected packs: ${_offerAdText(p)}', style: const TextStyle(color: Color(0xFF755000), fontSize: 12, fontWeight: FontWeight.w700)))),
           const Divider(height: 1),
           Padding(
             padding: const EdgeInsets.all(12),
@@ -4964,6 +4959,8 @@ class _ProductListPageState extends State<ProductListPage> {
           )
         ]),
       );
+
+  String _offerAdText(Map product) { final rows = <String>[]; for (final raw in (product['packaging'] as List).whereType<Map>()) { final online = raw['onlineScratchOffer'] is Map ? raw['onlineScratchOffer'] as Map : product['scratchOffer'] is Map ? product['scratchOffer'] as Map : const {}; final cod = raw['codScratchOffer'] is Map ? raw['codScratchOffer'] as Map : product['scratchOffer'] is Map ? product['scratchOffer'] as Map : const {}; if (online['enabled'] == true) rows.add('${raw['name']}: Online ₹${((num.tryParse('${online['rewardPaise']}') ?? 0)/100).toStringAsFixed(0)} scratch'); if (cod['enabled'] == true) rows.add('${raw['name']}: COD ₹${((num.tryParse('${cod['rewardPaise']}') ?? 0)/100).toStringAsFixed(0)} scratch'); } return rows.join(' • '); }
 
   String _scratchOfferText(Map<String, dynamic> offer) {
     final quantity = int.tryParse('${offer['minQuantity'] ?? 0}') ?? 0;
@@ -5505,6 +5502,8 @@ class _CartPageState extends State<CartPage> {
     if (scratchCouponCode != null && scratchCouponCode.trim().isNotEmpty) {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setInt('new_coupon_count', (prefs.getInt('new_coupon_count') ?? 0) + 1);
+      await prefs.setString('pending_scratch_code', scratchCouponCode);
+      await prefs.setInt('pending_scratch_reward', scratchRewardPaise ?? 0);
     }
     if (!mounted) return;
     await showDialog<void>(
@@ -5815,12 +5814,22 @@ class ProductEditorPage extends StatefulWidget {
 }
 
 class _PackInput {
-  _PackInput({String name = '', String units = '', String price = ''})
+  _PackInput({String name = '', String units = '', String price = '', Map? online, Map? cod, Map? legacy})
       : name = TextEditingController(text: name),
         units = TextEditingController(text: units),
-        price = TextEditingController(text: price);
-  final TextEditingController name, units, price;
-  void dispose() { name.dispose(); units.dispose(); price.dispose(); }
+        price = TextEditingController(text: price),
+        onlineEnabled = (online ?? legacy ?? const {})['enabled'] == true,
+        onlineMinQuantity = TextEditingController(text: '${(online ?? legacy ?? const {})['minQuantity'] ?? ''}'),
+        onlineMinSpend = TextEditingController(text: _formatPaise((online ?? legacy ?? const {})['minSpendPaise'])),
+        onlineReward = TextEditingController(text: _formatPaise((online ?? legacy ?? const {})['rewardPaise'])),
+        codEnabled = (cod ?? legacy ?? const {})['enabled'] == true,
+        codMinQuantity = TextEditingController(text: '${(cod ?? legacy ?? const {})['minQuantity'] ?? ''}'),
+        codMinSpend = TextEditingController(text: _formatPaise((cod ?? legacy ?? const {})['minSpendPaise'])),
+        codReward = TextEditingController(text: _formatPaise((cod ?? legacy ?? const {})['rewardPaise']));
+  static String _formatPaise(dynamic value) { final n = (num.tryParse('$value') ?? 0) / 100; return n == 0 ? '' : n.toStringAsFixed(n == n.roundToDouble() ? 0 : 2); }
+  final TextEditingController name, units, price, onlineMinQuantity, onlineMinSpend, onlineReward, codMinQuantity, codMinSpend, codReward;
+  bool onlineEnabled, codEnabled;
+  void dispose() { for (final c in [name, units, price, onlineMinQuantity, onlineMinSpend, onlineReward, codMinQuantity, codMinSpend, codReward]) { c.dispose(); } }
 }
 
 class _ProductEditorPageState extends State<ProductEditorPage> {
@@ -5829,8 +5838,6 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
   late List<_PackInput> packs;
   late String audience;
   late List<String> imageUrls;
-  final minQuantity = TextEditingController(), minSpend = TextEditingController(), reward = TextEditingController();
-  bool offerEnabled = false;
   Uint8List? previewBytes;
   bool busy = false;
   double uploadProgress = 0;
@@ -5862,18 +5869,14 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
     audience = '${p['audience'] ?? 'retailer'}';
     imageUrls = _initialImageUrls();
     final offer = p['scratchOffer'] is Map ? Map<String, dynamic>.from(p['scratchOffer']) : <String, dynamic>{};
-    offerEnabled = offer['enabled'] == true;
-    minQuantity.text = '${offer['minQuantity'] ?? ''}';
-    minSpend.text = _rupees(offer['minSpendPaise']);
-    reward.text = _rupees(offer['rewardPaise']);
     final saved = p['packaging'];
     packs = saved is List && saved.isNotEmpty
-        ? saved.whereType<Map>().map((x) => _PackInput(name: '${x['name'] ?? ''}', units: '${x['units'] ?? ''}', price: _rupees(x['pricePaise']))).toList()
+        ? saved.whereType<Map>().map((x) => _PackInput(name: '${x['name'] ?? ''}', units: '${x['units'] ?? ''}', price: _rupees(x['pricePaise']), online: x['onlineScratchOffer'] is Map && x['onlineScratchOffer']['enabled'] == true ? Map<String,dynamic>.from(x['onlineScratchOffer']) : null, cod: x['codScratchOffer'] is Map && x['codScratchOffer']['enabled'] == true ? Map<String,dynamic>.from(x['codScratchOffer']) : null, legacy: offer)).toList()
         : [_PackInput(name: '1 bag', units: '30', price: '220')];
   }
   @override
   void dispose() {
-    for (final c in [name, category, description, mrp, wholesale, stock, minQuantity, minSpend, reward]) { c.dispose(); }
+    for (final c in [name, category, description, mrp, wholesale, stock]) { c.dispose(); }
     for (final pack in packs) { pack.dispose(); }
     super.dispose();
   }
@@ -5899,12 +5902,9 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
         final units = int.tryParse(pack.units.text.trim()) ?? 0;
         final price = ((num.tryParse(pack.price.text.trim()) ?? 0) * 100).round();
         if (pack.name.text.trim().isEmpty || units <= 0 || price <= 0) throw ApiException('Each package needs a name, positive units and a price.');
-        packageRows.add({'name': pack.name.text.trim(), 'units': units, 'pricePaise': price});
+        Map<String,dynamic> offer(bool enabled, TextEditingController qty, TextEditingController spend, TextEditingController reward) { final minQty = int.tryParse(qty.text.trim()) ?? 0; final minSpend = ((num.tryParse(spend.text.trim()) ?? 0) * 100).round(); final rewardP = ((num.tryParse(reward.text.trim()) ?? 0) * 100).round(); if (enabled && (minQty <= 0 && minSpend <= 0 || rewardP <= 0)) throw ApiException('Har enabled scratch offer ke liye threshold aur reward amount set karein.'); return {'enabled': enabled, 'minQuantity': enabled ? minQty : 0, 'minSpendPaise': enabled ? minSpend : 0, 'rewardPaise': enabled ? rewardP : 0}; }
+        packageRows.add({'name': pack.name.text.trim(), 'units': units, 'pricePaise': price, 'onlineScratchOffer': offer(pack.onlineEnabled, pack.onlineMinQuantity, pack.onlineMinSpend, pack.onlineReward), 'codScratchOffer': offer(pack.codEnabled, pack.codMinQuantity, pack.codMinSpend, pack.codReward)});
       }
-      final minQty = int.tryParse(minQuantity.text.trim()) ?? 0;
-      final minSpendPaise = ((num.tryParse(minSpend.text.trim()) ?? 0) * 100).round();
-      final rewardPaise = ((num.tryParse(reward.text.trim()) ?? 0) * 100).round();
-      if (offerEnabled && (minQty <= 0 && minSpendPaise <= 0 || rewardPaise <= 0)) throw ApiException('Scratch offer ke liye quantity ya spend threshold aur reward amount zaroori hai.');
       final selectedUrls = imageUrls.where((u) => u.isNotEmpty).take(3).toList();
       final body = <String, dynamic>{
         'name': name.text.trim(), 'category': category.text.trim(), 'description': description.text.trim(),
@@ -5912,7 +5912,7 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
         'wholesalePricePaise': ((num.tryParse(wholesale.text.trim()) ?? 0) * 100).round(),
         'stockUnits': int.tryParse(stock.text.trim()) ?? 0,
         'packaging': packageRows, 'imageUrls': selectedUrls,
-        'scratchOffer': {'enabled': offerEnabled, 'minQuantity': offerEnabled ? minQty : 0, 'minSpendPaise': offerEnabled ? minSpendPaise : 0, 'rewardPaise': offerEnabled ? rewardPaise : 0},
+        'scratchOffer': {'enabled': false, 'minQuantity': 0, 'minSpendPaise': 0, 'rewardPaise': 0},
       };
       if (selectedUrls.isNotEmpty) body['imageUrl'] = selectedUrls.first;
       await Api.saveProduct(body, widget.product?['id']?.toString() ?? widget.product?['_id']?.toString());
@@ -5931,9 +5931,8 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
       DropdownButtonFormField<String>(value:audience,decoration:const InputDecoration(labelText:'Catalogue audience'),items:const [DropdownMenuItem(value:'retailer',child:Text('Seller / Retailer catalogue')),DropdownMenuItem(value:'customer',child:Text('Customer catalogue'))],onChanged:busy?null:(v)=>setState(()=>audience=v??'retailer')),
       const SizedBox(height:10), Row(children:[Expanded(child:_input(mrp,'MRP (₹)',numeric:true,required:true)),const SizedBox(width:10),Expanded(child:_input(wholesale,'Wholesale price (₹)',numeric:true,required:true))]),const SizedBox(height:10),_input(stock,'Stock units',numeric:true,required:true),
       const SizedBox(height:18), Row(children:[const Expanded(child:Text('Package options / prices',style:TextStyle(fontWeight:FontWeight.bold,fontSize:16))),TextButton.icon(onPressed:busy?null:()=>setState(()=>packs.add(_PackInput(name:'',units:'',price:''))),icon:const Icon(Icons.add),label:const Text('Add option'))]),
-      for(var i=0;i<packs.length;i++) ...[Row(children:[Expanded(child:_input(packs[i].name,'Package type (e.g. 1 kg bag)',required:true)),IconButton(tooltip:'Remove package',onPressed:packs.length<=1?null:()=>setState(()=>packs.removeAt(i).dispose()),icon:const Icon(Icons.delete_outline,color:Colors.redAccent))]),Row(children:[Expanded(child:_input(packs[i].units,'Stock units',numeric:true,required:true)),const SizedBox(width:10),Expanded(child:_input(packs[i].price,'Price (₹)',numeric:true,required:true))]),const SizedBox(height:10)],
-      const Divider(height:28), SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('Online payment scratch coupon'),subtitle:const Text('Coupon is created after successful Cashfree payment.'),value:offerEnabled,onChanged:busy?null:(v)=>setState(()=>offerEnabled=v)),
-      if(offerEnabled) ...[const SizedBox(height:6),_input(minQuantity,'Minimum package quantity (0 to skip)',numeric:true),const SizedBox(height:8),_input(minSpend,'Minimum spend on this product (₹, 0 to skip)',numeric:true),const SizedBox(height:8),_input(reward,'Scratch coupon reward (₹)',numeric:true,required:true)],
+      for(var i=0;i<packs.length;i++) ...[
+        Card(margin:const EdgeInsets.only(top:10), child:Padding(padding:const EdgeInsets.all(12), child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Row(children:[Expanded(child:_input(packs[i].name,'Package type / version',required:true)),IconButton(tooltip:'Remove package',onPressed:packs.length<=1?null:()=>setState(()=>packs.removeAt(i).dispose()),icon:const Icon(Icons.delete_outline,color:Colors.redAccent))]),Row(children:[Expanded(child:_input(packs[i].units,'Stock units',numeric:true,required:true)),const SizedBox(width:10),Expanded(child:_input(packs[i].price,'Price (₹)',numeric:true,required:true))]),const Divider(),SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('Online payment scratch offer'),value:packs[i].onlineEnabled,onChanged:busy?null:(v)=>setState(()=>packs[i].onlineEnabled=v)),if(packs[i].onlineEnabled)...[Row(children:[Expanded(child:_input(packs[i].onlineMinQuantity,'Min quantity',numeric:true)),const SizedBox(width:8),Expanded(child:_input(packs[i].onlineMinSpend,'Min spend ₹',numeric:true))]),_input(packs[i].onlineReward,'Online reward ₹',numeric:true,required:true)],SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('Cash / COD scratch offer'),subtitle:const Text('Cash order reward can be configured separately.'),value:packs[i].codEnabled,onChanged:busy?null:(v)=>setState(()=>packs[i].codEnabled=v)),if(packs[i].codEnabled)...[Row(children:[Expanded(child:_input(packs[i].codMinQuantity,'Min quantity',numeric:true)),const SizedBox(width:8),Expanded(child:_input(packs[i].codMinSpend,'Min spend ₹',numeric:true))]),_input(packs[i].codReward,'COD reward ₹',numeric:true,required:true)]]))),
       if(error!=null) Padding(padding:const EdgeInsets.only(top:12),child:Text(error!,style:const TextStyle(color:Colors.red))),const SizedBox(height:20),FilledButton(onPressed:busy?null:save,child:busy?const SizedBox(width:20,height:20,child:CircularProgressIndicator(strokeWidth:2)):Text(widget.product==null?'Create product':'Save changes'))
     ])));
   Widget _input(TextEditingController c,String label,{bool numeric=false,bool required=false,int lines=1})=>TextFormField(controller:c,keyboardType:numeric?const TextInputType.numberWithOptions(decimal:true):TextInputType.text,maxLines:lines,validator:required?(v)=>v==null||v.trim().isEmpty?'$label is required':null:null,decoration:InputDecoration(labelText:label));
@@ -6137,20 +6136,35 @@ class _SellerCouponsPageState extends State<SellerCouponsPage> {
                               child: Padding(
                                   padding: EdgeInsets.all(20),
                                   child: Text(
-                                      'No scratch coupon is available yet. Make a qualifying online payment to earn one.'))),
-                        for (final raw in (snap.data ?? []).whereType<Map>())
-                          Card(
-                              child: ListTile(
-                                  leading: Icon(
-                                      raw['type'] == 'scratch'
-                                          ? Icons.redeem_rounded
-                                          : Icons.local_offer_outlined,
-                                      color: navy),
-                                  title: Text('${raw['name'] ?? 'Coupon'}'),
-                                  subtitle: Text(
-                                      '${raw['code']}\n${_money(raw['discountPaise'])} off • minimum ${_money(raw['minOrderPaise'])}'),
-                                  isThreeLine: true))
+                                      'No scratch coupon is available yet. Place an eligible online or cash order to earn one.'))),
+                        if ((snap.data ?? []).whereType<Map>().any((c) => c['type'] == 'scratch')) ...[
+                          const Text('Scratch cards', style: TextStyle(fontSize:18,fontWeight:FontWeight.w900,color:navy)),
+                          const SizedBox(height:8),
+                          for (final raw in (snap.data ?? []).whereType<Map>().where((c) => c['type'] == 'scratch')) _SellerScratchCard(coupon: raw),
+                        ],
+                        if ((snap.data ?? []).whereType<Map>().any((c) => c['type'] != 'scratch')) ...[
+                          const SizedBox(height:12),
+                          const Text('Fixed coupons', style: TextStyle(fontSize:18,fontWeight:FontWeight.w900,color:navy)),
+                          const SizedBox(height:8),
+                          for (final raw in (snap.data ?? []).whereType<Map>().where((c) => c['type'] != 'scratch')) Card(child: ListTile(leading: const Icon(Icons.local_offer_outlined,color:blue),title: Text('${raw['name'] ?? 'Coupon'}'),subtitle: Text('${raw['code']}\n${_money(raw['discountPaise'])} off • minimum ${_money(raw['minOrderPaise'])}'),isThreeLine:true)),
+                        ]
                       ]))));
+}
+
+class _SellerScratchCard extends StatefulWidget {
+  const _SellerScratchCard({required this.coupon});
+  final Map coupon;
+  @override State<_SellerScratchCard> createState() => _SellerScratchCardState();
+}
+class _SellerScratchCardState extends State<_SellerScratchCard> {
+  int scratches = 0;
+  @override Widget build(BuildContext context) {
+    final revealed = scratches >= 6;
+    return Card(color: const Color(0xFFFFF3C4), child: GestureDetector(
+      onPanUpdate: (_) { if (!revealed) setState(() => scratches++); },
+      onTap: () { if (!revealed) setState(() => scratches = 6); },
+      child: Container(width:double.infinity,padding:const EdgeInsets.all(18),decoration:BoxDecoration(borderRadius:BorderRadius.circular(14),border:Border.all(color:const Color(0xFFE6B93D),width:2)),child:Column(children:[const Icon(Icons.redeem_rounded,color:Color(0xFF9A6500),size:30),const SizedBox(height:5),Text(revealed?'Scratch reward unlocked':'Scratch to reveal your reward',style:const TextStyle(fontWeight:FontWeight.w900,color:navy)),const SizedBox(height:5),Text(revealed?'${_money(widget.coupon['discountPaise'])} OFF • ${widget.coupon['code']}':'Scratch this golden card with your finger',textAlign:TextAlign.center,style:const TextStyle(color:Color(0xFF755000),fontWeight:FontWeight.w700)),const SizedBox(height:4),Text('Next order • min ${_money(widget.coupon['minOrderPaise'])}',style:const TextStyle(fontSize:12,color:Colors.black54))]))));
+  }
 }
 
 class CouponPage extends StatefulWidget {

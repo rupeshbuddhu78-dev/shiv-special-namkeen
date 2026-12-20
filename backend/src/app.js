@@ -15,7 +15,7 @@ import { config } from './config.js';
 import { cashfreeBaseUrl as cashfreeUrlForEnvironment, cashfreeCredentialsPresent } from './cashfree-config.js';
 import { notifyAdminsOfNewOrder, notifyAdminsOfOrderUpdate, notifyDeliveryAgent, notifyRetailerOfOrderUpdate, registerDevice, unregisterDevice } from './notifications.js';
 import { createOrderNumber } from './order-number.js';
-import { qualifyingScratchReward } from './scratch-offers.js';
+import { qualifyingScratchReward, scratchOfferForPayment } from './scratch-offers.js';
 import { createOtpSendHandler } from './otp-send-handler.js';
 import { parsePagination, pageFromRows, withCursorFilter } from './pagination.js';
 
@@ -629,15 +629,17 @@ const destroyCloudinaryUrls = async (urls) => {
   }));
 };
 
+const scratchOfferInput = z.object({ enabled: z.boolean().default(false), minQuantity: z.number().int().nonnegative().default(0), minSpendPaise: z.number().int().nonnegative().default(0), rewardPaise: z.number().int().nonnegative().default(0) }).superRefine((offer, ctx) => {
+  if (offer.enabled && offer.rewardPaise <= 0) ctx.addIssue({ code: 'custom', message: 'Scratch coupon reward must be greater than zero.', path: ['rewardPaise'] });
+  if (offer.enabled && offer.minQuantity <= 0 && offer.minSpendPaise <= 0) ctx.addIssue({ code: 'custom', message: 'Set a minimum pack quantity or minimum product spend.', path: ['minQuantity'] });
+});
 const packageSchema = z.object({
   name: z.string().trim().min(1),
   units: z.number().int().positive(),
   pricePaise: z.number().int().positive(),
   enabled: z.boolean().optional(),
-});
-const scratchOfferInput = z.object({ enabled: z.boolean().default(false), minQuantity: z.number().int().nonnegative().default(0), minSpendPaise: z.number().int().nonnegative().default(0), rewardPaise: z.number().int().nonnegative().default(0) }).superRefine((offer, ctx) => {
-  if (offer.enabled && offer.rewardPaise <= 0) ctx.addIssue({ code: 'custom', message: 'Scratch coupon reward must be greater than zero.', path: ['rewardPaise'] });
-  if (offer.enabled && offer.minQuantity <= 0 && offer.minSpendPaise <= 0) ctx.addIssue({ code: 'custom', message: 'Set a minimum pack quantity or minimum product spend.', path: ['minQuantity'] });
+  onlineScratchOffer: scratchOfferInput.default({ enabled: false, minQuantity: 0, minSpendPaise: 0, rewardPaise: 0 }),
+  codScratchOffer: scratchOfferInput.default({ enabled: false, minQuantity: 0, minSpendPaise: 0, rewardPaise: 0 }),
 });
 const productSchema = z.object({
   name: z.string().trim().min(1),
@@ -848,8 +850,11 @@ app.post('/api/orders', auth, allow('retailer', 'customer'), async (req, res) =>
       const units = pack.units * requestItem.quantity;
       stockDemand.set(product._id.toString(), (stockDemand.get(product._id.toString()) || 0) + units);
       totalPaise += pack.pricePaise * requestItem.quantity;
-      const offer = product.scratchOffer?.toObject?.() || product.scratchOffer || {};
-      snapshots.push({ product: product._id, name: product.name, imageUrl: product.imageUrl || product.imageUrls?.[0] || '', imageUrls: product.imageUrls?.length ? product.imageUrls : (product.imageUrl ? [product.imageUrl] : []), packaging: pack.name, quantity: requestItem.quantity, unitPricePaise: pack.pricePaise, conversionUnits: pack.units, scratchOffer: { enabled: offer.enabled === true, minQuantity: Number(offer.minQuantity || 0), minSpendPaise: Number(offer.minSpendPaise || 0), rewardPaise: Number(offer.rewardPaise || 0) } });
+      const chosen = scratchOfferForPayment(pack, body.paymentMethod);
+      const packOffer = chosen?.toObject?.() || chosen || {};
+      const legacyOffer = product.scratchOffer?.toObject?.() || product.scratchOffer || {};
+      const selectedOffer = packOffer.enabled === true ? packOffer : (legacyOffer.enabled === true ? legacyOffer : packOffer);
+      snapshots.push({ product: product._id, name: product.name, imageUrl: product.imageUrl || product.imageUrls?.[0] || '', imageUrls: product.imageUrls?.length ? product.imageUrls : (product.imageUrl ? [product.imageUrl] : []), packaging: pack.name, quantity: requestItem.quantity, unitPricePaise: pack.pricePaise, conversionUnits: pack.units, scratchOffer: { enabled: selectedOffer.enabled === true, minQuantity: Number(selectedOffer.minQuantity || 0), minSpendPaise: Number(selectedOffer.minSpendPaise || 0), rewardPaise: Number(selectedOffer.rewardPaise || 0) } });
     }
 
     for (const [productId, units] of stockDemand) {
@@ -868,7 +873,7 @@ app.post('/api/orders', auth, allow('retailer', 'customer'), async (req, res) =>
       if (!coupon && !appliedScratchCoupon) throw Object.assign(new Error('Coupon is invalid, expired, or already used'), { statusCode: 400 });
       const min = coupon?.minOrderPaise ?? appliedScratchCoupon.minOrderPaise;
       if (totalPaise < min) throw Object.assign(new Error(`Minimum order for this coupon is ₹${min / 100}`), { statusCode: 400 });
-      discountPaise = Math.min(coupon?.discountPaise ?? scratchCoupon.discountPaise, totalPaise); couponCode = code; totalPaise -= discountPaise;
+      discountPaise = Math.min(coupon?.discountPaise ?? appliedScratchCoupon.discountPaise, totalPaise); couponCode = code; totalPaise -= discountPaise;
     }
     const orderNo = createOrderNumber();
     const initialStatus = body.paymentMethod === 'upi' ? 'payment_pending' : 'confirmed';

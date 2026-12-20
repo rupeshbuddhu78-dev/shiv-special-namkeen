@@ -15,3 +15,7 @@ export function qualifyingScratchReward(items = []) {
     return qualifies ? Math.max(best, rewardPaise) : best;
   }, 0);
 }
+
+export function scratchOfferForPayment(packaging, paymentMethod) {
+  return packaging?.[paymentMethod === 'cod' ? 'codScratchOffer' : 'onlineScratchOffer'] || { enabled: false };
+}

@@ -12,6 +12,8 @@ test('products have separate seller/customer audiences and saved per-product scr
   assert.ok(Product.schema.path('scratchOffer.minQuantity'));
   assert.ok(Product.schema.path('scratchOffer.minSpendPaise'));
   assert.ok(Product.schema.path('scratchOffer.rewardPaise'));
+  assert.ok(Product.schema.path('packaging.onlineScratchOffer.rewardPaise'));
+  assert.ok(Product.schema.path('packaging.codScratchOffer.rewardPaise'));
 });
 
 test('orders retain offer rules as a purchase-time item snapshot', () => {
