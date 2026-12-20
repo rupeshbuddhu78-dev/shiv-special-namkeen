@@ -4258,6 +4258,27 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
                                 padding:
                                     const EdgeInsets.symmetric(vertical: 7),
                                 child: Row(children: [
+                                  SizedBox(
+                                      width: 54,
+                                      height: 54,
+                                      child: ClipRRect(
+                                          borderRadius:
+                                              BorderRadius.circular(10),
+                                          child: ProductPhoto(
+                                              product: {
+                                                'imageUrl': item['imageUrl'] ??
+                                                    (item['product'] is Map
+                                                        ? item['product']['imageUrl']
+                                                        : null),
+                                                'imageUrls': item['imageUrls'] ??
+                                                    (item['product'] is Map
+                                                        ? item['product']['imageUrls']
+                                                        : null),
+                                                'name': item['name']
+                                              },
+                                              fit: BoxFit.contain,
+                                              showArrows: false))),
+                                  const SizedBox(width: 10),
                                   Expanded(
                                       child: Text(
                                           '${item['name'] ?? 'Product'}\n${item['packaging'] ?? ''} • Qty ${item['quantity'] ?? 1}',
