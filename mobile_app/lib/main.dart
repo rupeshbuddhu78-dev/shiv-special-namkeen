@@ -3711,6 +3711,49 @@ class _OrdersPageState extends State<OrdersPage> {
           (first['product'] is Map ? first['product']['imageUrls'] : null),
       'name': first['name']
     };
+    final outerImage = items.length == 1
+        ? SizedBox(
+            width: 104,
+            height: 104,
+            child: ClipRRect(
+                borderRadius: BorderRadius.circular(14),
+                child: ProductPhoto(
+                    product: product, fit: BoxFit.contain, showArrows: false)))
+        : SizedBox(
+            width: 78,
+            height: 82,
+            child: items.isEmpty
+                ? ProductPhoto(
+                    product: product, fit: BoxFit.contain, showArrows: false)
+                : ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: items.length > 4 ? 4 : items.length,
+                    separatorBuilder: (_, __) => const SizedBox(width: 4),
+                    itemBuilder: (_, imageIndex) {
+                      final raw = items[imageIndex] is Map
+                          ? items[imageIndex] as Map
+                          : const {};
+                      final thumb = {
+                        'imageUrl': raw['imageUrl'] ??
+                            (raw['product'] is Map
+                                ? raw['product']['imageUrl']
+                                : null),
+                        'imageUrls': raw['imageUrls'] ??
+                            (raw['product'] is Map
+                                ? raw['product']['imageUrls']
+                                : null),
+                        'name': raw['name']
+                      };
+                      return SizedBox(
+                          width: 36,
+                          height: 72,
+                          child: ClipRRect(
+                              borderRadius: BorderRadius.circular(9),
+                              child: ProductPhoto(
+                                  product: thumb,
+                                  fit: BoxFit.contain,
+                                  showArrows: false)));
+                    }));
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
       clipBehavior: Clip.antiAlias,
@@ -3728,16 +3771,7 @@ class _OrdersPageState extends State<OrdersPage> {
         child: Padding(
           padding: const EdgeInsets.all(12),
           child: Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
-            SizedBox(width: 78, height: 82, child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: items.isEmpty ? 1 : (items.length > 4 ? 4 : items.length),
-              separatorBuilder: (_, __) => const SizedBox(width: 4),
-              itemBuilder: (_, imageIndex) {
-                final raw = items[imageIndex] is Map ? items[imageIndex] as Map : const {};
-                final thumb = {'imageUrl': raw['imageUrl'] ?? (raw['product'] is Map ? raw['product']['imageUrl'] : null), 'imageUrls': raw['imageUrls'] ?? (raw['product'] is Map ? raw['product']['imageUrls'] : null), 'name': raw['name']};
-                return SizedBox(width: 36, height: 72, child: ClipRRect(borderRadius: BorderRadius.circular(9), child: ProductPhoto(product: thumb, fit: BoxFit.contain, showArrows: false)));
-              },
-            )),
+            outerImage,
             const SizedBox(width: 12),
             Expanded(
                 child: Column(
