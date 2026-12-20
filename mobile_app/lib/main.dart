@@ -1827,6 +1827,7 @@ class _DashboardPageState extends State<DashboardPage> {
   late Map<String, dynamic> user = Map<String, dynamic>.from(widget.user);
   int tab = 0;
   int dashboardVersion = 0;
+  int orderHistoryVersion = 0;
   bool busy = false;
   int newCouponCount = 0;
   String get role => (user['role'] ?? '').toString().toLowerCase();
@@ -1845,6 +1846,13 @@ class _DashboardPageState extends State<DashboardPage> {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('new_coupon_count');
     if (mounted) setState(() => newCouponCount = 0);
+  }
+
+  void _showOrderHistory() {
+    setState(() {
+      tab = 2;
+      orderHistoryVersion++;
+    });
   }
 
   Future<void> logout() async {
@@ -1910,8 +1918,11 @@ class _DashboardPageState extends State<DashboardPage> {
             else
               ProductListPage(
                   readOnly: true,
-                  onOrderCompleted: () => setState(() => tab = 2)),
-            if (!delivery) OrdersPage(adminMode: false),
+                  onOrderCompleted: _showOrderHistory),
+            if (!delivery)
+              OrdersPage(
+                  key: ValueKey('retailer-order-history-$orderHistoryVersion'),
+                  adminMode: false),
             if (!delivery) const SellerCouponsPage(),
             ProfilePage(user: user, onSaved: (v) => setState(() => user = v))
           ];
@@ -1937,8 +1948,8 @@ class _DashboardPageState extends State<DashboardPage> {
                                       context,
                                       MaterialPageRoute(
                                           builder: (_) => CartPage(
-                                                onOrderCompleted: () =>
-                                                    setState(() => tab = 2),
+                                                onOrderCompleted:
+                                                    _showOrderHistory,
                                               )),
                                     ),
                             icon: const Icon(Icons.shopping_cart_outlined),
@@ -1981,7 +1992,8 @@ class _DashboardPageState extends State<DashboardPage> {
             onDestinationSelected: (v) => setState(() {
                   tab = v;
                   if (v == 3 && !admin) unawaited(_openCoupons());
-                  if (v == 0) dashboardVersion++;
+                          if (v == 0) dashboardVersion++;
+                          if (v == 2 && !admin && !delivery) orderHistoryVersion++;
                 }),
             destinations: admin
                 ? const [
@@ -3644,7 +3656,7 @@ class _OrdersPageState extends State<OrdersPage> {
     final code = prefs.getString('pending_scratch_code');
     if (!mounted || code == null || code.isEmpty) return;
     final reward = prefs.getInt('pending_scratch_reward') ?? 0;
-    await showDialog<void>(context: context, builder: (c) => ScratchRewardDialog(code: code, rewardPaise: reward));
+    await showDialog<void>(context: context, barrierDismissible: false, builder: (c) => ScratchRewardDialog(code: code, rewardPaise: reward));
     await prefs.remove('pending_scratch_code');
     await prefs.remove('pending_scratch_reward');
   }
@@ -5520,17 +5532,6 @@ class _CartPageState extends State<CartPage> {
     await showDialog<void>(
         context: context,
         builder: (c) => OrderSuccessDialog(title: title, message: message));
-    if (mounted && scratchCouponCode != null && scratchCouponCode.trim().isNotEmpty) {
-      await showDialog<void>(
-          context: context,
-          barrierDismissible: false,
-          builder: (c) => ScratchRewardDialog(
-              code: scratchCouponCode,
-              rewardPaise: scratchRewardPaise ?? 0));
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.remove('pending_scratch_code');
-      await prefs.remove('pending_scratch_reward');
-    }
     if (mounted) {
       widget.onOrderCompleted?.call();
       Navigator.pop(context);
