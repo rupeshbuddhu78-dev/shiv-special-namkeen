@@ -71,9 +71,7 @@ app.get('/', (_, res) => res.sendFile(path.join(webRoot, 'index.html')));
 const cashfreeConfigured = () => cashfreeCredentialsPresent(config.cashfree.environment, config.cashfree.appId, config.cashfree.secretKey);
 const cashfreeBaseUrl = cashfreeUrlForEnvironment(config.cashfree.environment);
 app.get('/health', (_, res) => res.json({ ok: true, name: 'Shiv Special API', version: '1.2.0', imageStorage: cloudinaryConfigured() ? 'cloudinary' : 'not-configured', cashfree: cashfreeConfigured() ? `${config.cashfree.environment}-configured` : 'not-configured', otp: twoFactorConfigured() ? '2factor-configured' : 'not-configured' }));
-app.get('/api/payments/config', auth, allow('retailer', 'customer'), async (_, res) => { const setting = await AppSetting.findOne({ key: 'payment_options' }).lean(); res.json({ enabled: cashfreeConfigured(), environment: config.cashfree.environment, cashOnDeliveryEnabled: setting?.enabled !== false }); });
-app.get('/api/admin/payment-options', auth, allow('admin'), async (_, res) => { const setting = await AppSetting.findOne({ key: 'payment_options' }).lean(); res.json({ cashOnDeliveryEnabled: setting?.enabled !== false }); });
-app.put('/api/admin/payment-options', auth, allow('admin'), async (req, res) => { try { const body = z.object({ cashOnDeliveryEnabled: z.boolean() }).parse(req.body); const saved = await AppSetting.findOneAndUpdate({ key: 'payment_options' }, { $set: { enabled: body.cashOnDeliveryEnabled } }, { upsert: true, returnDocument: 'after' }); res.json({ cashOnDeliveryEnabled: saved.enabled, persisted: true }); } catch (e) { res.status(400).json({ error: e.message }); } });
+app.get('/api/payments/config', auth, allow('retailer', 'customer'), (_, res) => res.json({ enabled: cashfreeConfigured(), environment: config.cashfree.environment }));
 
 const profile = (user) => ({
   id: user._id.toString(),
@@ -837,7 +835,6 @@ app.post('/api/orders', auth, allow('retailer', 'customer'), async (req, res) =>
   const decremented = [];
   try {
     const body = orderRequestSchema.parse(req.body);
-    if (body.paymentMethod === 'cod') { const paymentOptions = await AppSetting.findOne({ key: 'payment_options' }).lean(); if (paymentOptions?.enabled === false) return res.status(403).json({ error: 'Cash on Delivery is currently unavailable. Please pay online.' }); }
     const ids = [...new Set(body.items.map((item) => item.productId))];
     const products = await Product.find({ _id: { $in: ids }, active: true, audience: req.user.role });
     const snapshots = [];
@@ -871,7 +868,7 @@ app.post('/api/orders', auth, allow('retailer', 'customer'), async (req, res) =>
       if (!coupon && !appliedScratchCoupon) throw Object.assign(new Error('Coupon is invalid, expired, or already used'), { statusCode: 400 });
       const min = coupon?.minOrderPaise ?? appliedScratchCoupon.minOrderPaise;
       if (totalPaise < min) throw Object.assign(new Error(`Minimum order for this coupon is ₹${min / 100}`), { statusCode: 400 });
-      discountPaise = Math.min(coupon?.discountPaise ?? appliedScratchCoupon.discountPaise, totalPaise); couponCode = code; totalPaise -= discountPaise;
+      discountPaise = Math.min(coupon?.discountPaise ?? scratchCoupon.discountPaise, totalPaise); couponCode = code; totalPaise -= discountPaise;
     }
     const orderNo = createOrderNumber();
     const initialStatus = body.paymentMethod === 'upi' ? 'payment_pending' : 'confirmed';

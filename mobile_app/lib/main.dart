@@ -606,16 +606,6 @@ class Api {
               headers: headers, body: jsonEncode(body)))));
   static Future<void> deleteCoupon(String id) async => _decode(await http
       .delete(Uri.parse('$apiRoot/admin/coupons/$id'), headers: headers));
-  static Future<Map<String, dynamic>> paymentConfig() async =>
-      Map<String, dynamic>.from(_decode(await http.get(
-          Uri.parse('$apiRoot/payments/config'), headers: headers)));
-  static Future<Map<String, dynamic>> adminPaymentOptions() async =>
-      Map<String, dynamic>.from(_decode(await http.get(
-          Uri.parse('$apiRoot/admin/payment-options'), headers: headers)));
-  static Future<Map<String, dynamic>> saveAdminPaymentOptions(bool cashEnabled) async =>
-      Map<String, dynamic>.from(_decode(await http.put(
-          Uri.parse('$apiRoot/admin/payment-options'), headers: headers,
-          body: jsonEncode({'cashOnDeliveryEnabled': cashEnabled}))));
   static Future<Map<String, dynamic>> scratchRule() async =>
       Map<String, dynamic>.from(_decode(await http.get(
           Uri.parse('$apiRoot/admin/scratch-coupon-rule'),
@@ -5280,7 +5270,6 @@ class _CartPageState extends State<CartPage> {
   bool _paymentLaunching = false;
   String? _activePaymentOrderId;
   String paymentMethod = 'cod';
-  bool cashOnDeliveryEnabled = true;
   List<dynamic> coupons = [];
   Map<String, dynamic>? selectedCoupon;
   bool couponDismissed = false;
@@ -5301,7 +5290,6 @@ class _CartPageState extends State<CartPage> {
     super.initState();
     _cashfree.setCallback(_onCashfreeSuccess, _onCashfreeError);
     _loadCoupons();
-    Api.paymentConfig().then((config) { if (!mounted) return; setState(() { cashOnDeliveryEnabled = config['cashOnDeliveryEnabled'] != false; if (!cashOnDeliveryEnabled) paymentMethod = 'upi'; }); }).catchError((_) {});
     _couponRefreshTimer =
         Timer.periodic(const Duration(seconds: 15), (_) => _loadCoupons());
   }
@@ -5684,7 +5672,7 @@ class _CartPageState extends State<CartPage> {
                               fontSize: 18,
                               fontWeight: FontWeight.w900)),
                       const SizedBox(height: 9),
-                      if (cashOnDeliveryEnabled) _paymentTile('cod', Icons.payments_outlined,
+                      _paymentTile('cod', Icons.payments_outlined,
                           'Cash on Delivery', 'Pay when your order arrives'),
                       const SizedBox(height: 9),
                       _paymentTile('upi', Icons.account_balance_wallet_outlined,
@@ -6098,7 +6086,6 @@ class SettingsPage extends StatelessWidget {
                   leading: Icon(Icons.branding_watermark, color: blue),
                   title: Text('Shiv Special branding'),
                   subtitle: Text('The app is branded as Shiv Special.'))),
-          Card(child: _AdminPaymentOptionsTile()),
           Card(
               child: ListTile(
                   leading: const Icon(Icons.local_offer_outlined, color: blue),
@@ -6109,23 +6096,6 @@ class SettingsPage extends StatelessWidget {
                       MaterialPageRoute(builder: (_) => const CouponPage())))),
         ],
       );
-}
-
-class _AdminPaymentOptionsTile extends StatefulWidget {
-  @override
-  State<_AdminPaymentOptionsTile> createState() => _AdminPaymentOptionsTileState();
-}
-class _AdminPaymentOptionsTileState extends State<_AdminPaymentOptionsTile> {
-  bool? enabled;
-  bool saving = false;
-  @override void initState() { super.initState(); Api.adminPaymentOptions().then((v) { if (mounted) setState(() => enabled = v['cashOnDeliveryEnabled'] != false); }).catchError((_) {}); }
-  @override Widget build(BuildContext context) => SwitchListTile(
-    secondary: const Icon(Icons.payments_outlined, color: blue),
-    title: const Text('Cash on Delivery'),
-    subtitle: Text(enabled == null ? 'Loading payment setting…' : enabled! ? 'Cash and online payment are available at checkout.' : 'Cash is off; customers must pay online.'),
-    value: enabled ?? false, onChanged: enabled == null || saving ? null : (value) async {
-      setState(() => saving = true); try { final saved = await Api.saveAdminPaymentOptions(value); if (mounted) setState(() => enabled = saved['cashOnDeliveryEnabled'] == true); } catch (e) { if (mounted) _snack(context, 'Payment option save failed: $e'); } finally { if (mounted) setState(() => saving = false); }
-    });
 }
 
 class SellerCouponsPage extends StatefulWidget {
