@@ -1560,12 +1560,9 @@ class _RegistrationPageState extends State<RegistrationPage> {
       error = null;
     });
     try {
-      if (locationOptions.isEmpty ||
-          stateName.isEmpty ||
-          districtName.isEmpty ||
-          area.isEmpty)
-        throw ApiException(
-            locationError ?? 'Select an enabled state, district and block.');
+      if (role != 'customer' &&
+          (locationOptions.isEmpty || stateName.isEmpty || districtName.isEmpty || area.isEmpty))
+        throw ApiException(locationError ?? 'Select an enabled state, district and block.');
       if (!otpSent) {
         final sent = await Api.sendPhoneOtp(phone.text.trim());
         requestId = '${sent['requestId'] ?? sent['id'] ?? ''}';
@@ -1586,12 +1583,12 @@ class _RegistrationPageState extends State<RegistrationPage> {
           'phoneVerificationToken': registrationToken,
         'password': password.text,
         'role': role,
-        'area': area,
-        'state': stateName,
-        'district': districtName,
-        'block': area,
+        if (area.isNotEmpty) 'area': area,
+        if (stateName.isNotEmpty) 'state': stateName,
+        if (districtName.isNotEmpty) 'district': districtName,
+        if (area.isNotEmpty) 'block': area,
         if (latitude != null && longitude != null) 'latitude': latitude,
-        'longitude': longitude,
+        if (longitude != null) 'longitude': longitude,
       });
       final user = Map<String, dynamic>.from(result['user'] ?? {});
       final token = result['token']?.toString();
@@ -1697,13 +1694,15 @@ class _RegistrationPageState extends State<RegistrationPage> {
                       prefixIcon: Icon(Icons.badge_outlined)),
                   items: const [
                     DropdownMenuItem(
-                        value: 'retailer', child: Text('Seller account')),
+                        value: 'customer', child: Text('Customer account')),
+                    DropdownMenuItem(
+                        value: 'retailer', child: Text('Seller / Retailer')),
                     DropdownMenuItem(
                         value: 'delivery', child: Text('Delivery partner'))
                   ],
                   onChanged: busy
                       ? null
-                      : (v) => setState(() => role = v ?? 'retailer')),
+                      : (v) => setState(() => role = v ?? 'customer')),
               const SizedBox(height: 12),
               DropdownButtonFormField<String>(
                   value: locationOptions.any((e) => e['state'] == stateName)
@@ -4797,6 +4796,24 @@ class _ProductListPageState extends State<ProductListPage> {
                   ])),
             ]),
           ),
+          if (p['scratchOffer'] is Map && p['scratchOffer']['enabled'] == true)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                    color: const Color(0xFFFFF6D9),
+                    borderRadius: BorderRadius.circular(12)),
+                child: Text(
+                  _scratchOfferText(Map<String, dynamic>.from(p['scratchOffer'])),
+                  style: const TextStyle(
+                      color: Color(0xFF755000),
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700),
+                ),
+              ),
+            ),
           const Divider(height: 1),
           Padding(
             padding: const EdgeInsets.all(12),
@@ -4814,6 +4831,16 @@ class _ProductListPageState extends State<ProductListPage> {
           )
         ]),
       );
+
+  String _scratchOfferText(Map<String, dynamic> offer) {
+    final quantity = int.tryParse('${offer['minQuantity'] ?? 0}') ?? 0;
+    final spend = int.tryParse('${offer['minSpendPaise'] ?? 0}') ?? 0;
+    final terms = <String>[];
+    if (quantity > 0) terms.add('$quantity pack${quantity == 1 ? '' : 's'}');
+    if (spend > 0) terms.add('${_money(spend)} spend on this product');
+    if (terms.isEmpty) return 'Online scratch offer';
+    return 'Pay online to get a ${_money(offer['rewardPaise'])} scratch coupon after ${terms.join(' OR ')}.';
+  }
 
   void _addRetailerPackage(Map product, Map pack) {
     final id = '${product['id'] ?? product['_id'] ?? ''}';
@@ -5579,321 +5606,129 @@ class ProductEditorPage extends StatefulWidget {
   State<ProductEditorPage> createState() => _ProductEditorPageState();
 }
 
+class _PackInput {
+  _PackInput({String name = '', String units = '', String price = ''})
+      : name = TextEditingController(text: name),
+        units = TextEditingController(text: units),
+        price = TextEditingController(text: price);
+  final TextEditingController name, units, price;
+  void dispose() { name.dispose(); units.dispose(); price.dispose(); }
+}
+
 class _ProductEditorPageState extends State<ProductEditorPage> {
   final form = GlobalKey<FormState>();
-  late final name =
-          TextEditingController(text: '${widget.product?['name'] ?? ''}'),
-      category =
-          TextEditingController(text: '${widget.product?['category'] ?? ''}'),
-      description = TextEditingController(
-          text: '${widget.product?['description'] ?? ''}'),
-      mrp = TextEditingController(text: _rupees(widget.product?['mrpPaise'])),
-      wholesale = TextEditingController(
-          text: _rupees(widget.product?['wholesalePricePaise'])),
-      stock =
-          TextEditingController(text: '${widget.product?['stockUnits'] ?? ''}'),
-      packName = TextEditingController(text: _packValue(0, 'name', '1 bag')),
-      packUnits = TextEditingController(text: _packValue(0, 'units', '30')),
-      packPrice = TextEditingController(text: _packRupees(0, '22000')),
-      packName2 =
-          TextEditingController(text: _packValue(1, 'name', '1 packet')),
-      packUnits2 = TextEditingController(text: _packValue(1, 'units', '12')),
-      packPrice2 = TextEditingController(text: _packRupees(1, '733'));
-  late String? imageUrl = widget.product?['imageUrl']?.toString();
-  late List<String> imageUrls = _initialImageUrls();
+  late final TextEditingController name, category, description, mrp, wholesale, stock;
+  late List<_PackInput> packs;
+  late String audience;
+  late List<String> imageUrls;
+  final minQuantity = TextEditingController(), minSpend = TextEditingController(), reward = TextEditingController();
+  bool offerEnabled = false;
   Uint8List? previewBytes;
+  bool busy = false;
+  double uploadProgress = 0;
+  String? error;
+
+  String _rupees(dynamic paise) {
+    if (paise == null) return '';
+    final n = (num.tryParse('$paise') ?? 0) / 100;
+    return n == n.roundToDouble() ? n.toStringAsFixed(0) : n.toStringAsFixed(2);
+  }
   List<String> _initialImageUrls() {
     final many = widget.product?['imageUrls'];
-    final urls = many is List
-        ? many.map((e) => '$e').where((e) => e.startsWith('http')).toList()
-        : <String>[];
+    final urls = many is List ? many.map((e) => '$e').where((e) => e.startsWith('http')).toList() : <String>[];
     final one = widget.product?['imageUrl']?.toString() ?? '';
     if (urls.isEmpty && one.startsWith('http')) urls.add(one);
     while (urls.length < 3) urls.add('');
     return urls.take(3).toList();
   }
-
-  void removeImage(int slot) {
-    setState(() {
-      while (imageUrls.length < 3) imageUrls.add('');
-      imageUrls[slot] = '';
-      previewBytes = null;
-    });
+  @override
+  void initState() {
+    super.initState();
+    final p = widget.product ?? <String, dynamic>{};
+    name = TextEditingController(text: '${p['name'] ?? ''}');
+    category = TextEditingController(text: '${p['category'] ?? ''}');
+    description = TextEditingController(text: '${p['description'] ?? ''}');
+    mrp = TextEditingController(text: _rupees(p['mrpPaise']));
+    wholesale = TextEditingController(text: _rupees(p['wholesalePricePaise']));
+    stock = TextEditingController(text: '${p['stockUnits'] ?? ''}');
+    audience = '${p['audience'] ?? 'retailer'}';
+    imageUrls = _initialImageUrls();
+    final offer = p['scratchOffer'] is Map ? Map<String, dynamic>.from(p['scratchOffer']) : <String, dynamic>{};
+    offerEnabled = offer['enabled'] == true;
+    minQuantity.text = '${offer['minQuantity'] ?? ''}';
+    minSpend.text = _rupees(offer['minSpendPaise']);
+    reward.text = _rupees(offer['rewardPaise']);
+    final saved = p['packaging'];
+    packs = saved is List && saved.isNotEmpty
+        ? saved.whereType<Map>().map((x) => _PackInput(name: '${x['name'] ?? ''}', units: '${x['units'] ?? ''}', price: _rupees(x['pricePaise']))).toList()
+        : [_PackInput(name: '1 bag', units: '30', price: '220')];
   }
-
-  bool busy = false;
-  double uploadProgress = 0;
-  String? error;
-  String _packValue(int index, String key, String fallback) {
-    final packs = widget.product?['packaging'];
-    if (packs is List && packs.length > index && packs[index] is Map) {
-      final value = packs[index][key];
-      if (value != null && '$value'.isNotEmpty) return '$value';
-    }
-    return fallback;
-  }
-
-  String _packRupees(int index, String fallback) {
-    final packs = widget.product?['packaging'];
-    if (packs is List && packs.length > index && packs[index] is Map) {
-      return _rupees(packs[index]['pricePaise']);
-    }
-    return fallback;
-  }
-
-  String _rupees(dynamic paise) => paise == null
-      ? ''
-      : (num.tryParse('$paise') ?? 0) / 100 ==
-              ((num.tryParse('$paise') ?? 0) / 100).roundToDouble()
-          ? ((num.tryParse('$paise') ?? 0) / 100).toStringAsFixed(0)
-          : ((num.tryParse('$paise') ?? 0) / 100).toStringAsFixed(2);
   @override
   void dispose() {
-    for (final c in [
-      name,
-      category,
-      description,
-      mrp,
-      wholesale,
-      stock,
-      packName,
-      packUnits,
-      packPrice,
-      packName2,
-      packUnits2,
-      packPrice2
-    ]) {
-      c.dispose();
-    }
+    for (final c in [name, category, description, mrp, wholesale, stock, minQuantity, minSpend, reward]) { c.dispose(); }
+    for (final pack in packs) { pack.dispose(); }
     super.dispose();
   }
-
-  Future<void> pickImage([int slot = 0]) async {
+  void removeImage(int slot) => setState(() { imageUrls[slot] = ''; previewBytes = null; });
+  Future<void> pickImage(int slot) async {
     try {
-      final file = await ImagePicker()
-          .pickImage(source: ImageSource.gallery, imageQuality: 82);
+      final file = await ImagePicker().pickImage(source: ImageSource.gallery, imageQuality: 82);
       if (file == null) return;
       final bytes = await file.readAsBytes();
       if (!mounted) return;
-      setState(() {
-        previewBytes = bytes;
-        busy = true;
-        uploadProgress = 0;
-        error = null;
-      });
-      final uploadedUrl =
-          await Api.upload(file, folder: 'products', onProgress: (value) {
-        if (mounted) setState(() => uploadProgress = value);
-      });
-      if (mounted)
-        setState(() {
-          imageUrl = imageUrl ?? uploadedUrl;
-          while (imageUrls.length <= slot) imageUrls.add('');
-          imageUrls[slot] = uploadedUrl;
-        });
-    } catch (e) {
-      if (mounted) setState(() => error = 'Image upload failed: $e');
-    } finally {
-      if (mounted) setState(() => busy = false);
-    }
+      setState(() { previewBytes = bytes; busy = true; uploadProgress = 0; error = null; });
+      final url = await Api.upload(file, folder: 'products', onProgress: (v) { if (mounted) setState(() => uploadProgress = v); });
+      if (mounted) setState(() { imageUrls[slot] = url; previewBytes = null; });
+    } catch (e) { if (mounted) setState(() => error = 'Image upload failed: $e'); }
+    finally { if (mounted) setState(() => busy = false); }
   }
-
   Future<void> save() async {
-    if (!form.currentState!.validate()) return;
-    setState(() {
-      busy = true;
-      error = null;
-    });
+    if (!(form.currentState?.validate() ?? false)) return;
+    setState(() { busy = true; error = null; });
     try {
-      if (previewBytes != null && (imageUrl == null || imageUrl!.isEmpty)) {
-        setState(() => error =
-            'Please wait for the image upload to finish, then save again.');
-        return;
+      final packageRows = <Map<String, dynamic>>[];
+      for (final pack in packs) {
+        final units = int.tryParse(pack.units.text.trim()) ?? 0;
+        final price = ((num.tryParse(pack.price.text.trim()) ?? 0) * 100).round();
+        if (pack.name.text.trim().isEmpty || units <= 0 || price <= 0) throw ApiException('Each package needs a name, positive units and a price.');
+        packageRows.add({'name': pack.name.text.trim(), 'units': units, 'pricePaise': price});
       }
+      final minQty = int.tryParse(minQuantity.text.trim()) ?? 0;
+      final minSpendPaise = ((num.tryParse(minSpend.text.trim()) ?? 0) * 100).round();
+      final rewardPaise = ((num.tryParse(reward.text.trim()) ?? 0) * 100).round();
+      if (offerEnabled && (minQty <= 0 && minSpendPaise <= 0 || rewardPaise <= 0)) throw ApiException('Scratch offer ke liye quantity ya spend threshold aur reward amount zaroori hai.');
+      final selectedUrls = imageUrls.where((u) => u.isNotEmpty).take(3).toList();
       final body = <String, dynamic>{
-        'name': name.text.trim(),
-        'category': category.text.trim(),
-        'description': description.text.trim(),
-        'mrpPaise': ((num.tryParse(mrp.text.trim()) ?? 0) * 100).round(),
-        'wholesalePricePaise':
-            ((num.tryParse(wholesale.text.trim()) ?? 0) * 100).round(),
-        'stockUnits': int.tryParse(stock.text.trim()) ?? 0
+        'name': name.text.trim(), 'category': category.text.trim(), 'description': description.text.trim(),
+        'audience': audience, 'mrpPaise': ((num.tryParse(mrp.text.trim()) ?? 0) * 100).round(),
+        'wholesalePricePaise': ((num.tryParse(wholesale.text.trim()) ?? 0) * 100).round(),
+        'stockUnits': int.tryParse(stock.text.trim()) ?? 0,
+        'packaging': packageRows, 'imageUrls': selectedUrls,
+        'scratchOffer': {'enabled': offerEnabled, 'minQuantity': offerEnabled ? minQty : 0, 'minSpendPaise': offerEnabled ? minSpendPaise : 0, 'rewardPaise': offerEnabled ? rewardPaise : 0},
       };
-      final selectedUrls =
-          imageUrls.where((u) => u.isNotEmpty).take(3).toList();
       if (selectedUrls.isNotEmpty) body['imageUrl'] = selectedUrls.first;
-      body['imageUrls'] = selectedUrls;
-      final packs = [
-        {
-          'name': packName.text.trim(),
-          'units': int.tryParse(packUnits.text) ?? 0,
-          'pricePaise': ((num.tryParse(packPrice.text) ?? 0) * 100).round()
-        },
-        {
-          'name': packName2.text.trim(),
-          'units': int.tryParse(packUnits2.text) ?? 0,
-          'pricePaise': ((num.tryParse(packPrice2.text) ?? 0) * 100).round()
-        }
-      ];
-      if (packs.any((p) =>
-          p['name'] == '' ||
-          (p['units'] as int) <= 0 ||
-          (p['pricePaise'] as int) <= 0)) {
-        setState(() => error =
-            'Enter a name, pieces and a price for both package options.');
-        return;
-      }
-      body['packaging'] = packs;
-      await Api.saveProduct(
-          body,
-          widget.product?['id']?.toString() ??
-              widget.product?['_id']?.toString());
+      await Api.saveProduct(body, widget.product?['id']?.toString() ?? widget.product?['_id']?.toString());
       if (mounted) Navigator.pop(context, true);
-    } catch (e) {
-      if (mounted) setState(() => error = e.toString());
-    } finally {
-      if (mounted) setState(() => busy = false);
-    }
+    } catch (e) { if (mounted) setState(() => error = e.toString()); }
+    finally { if (mounted) setState(() => busy = false); }
   }
-
   @override
   Widget build(BuildContext context) => Scaffold(
-      appBar: AppBar(
-          title: Text(widget.product == null ? 'Add product' : 'Edit product')),
-      body: Form(
-          key: form,
-          child: ListView(padding: const EdgeInsets.all(18), children: [
-            Row(children: [
-              for (var slot = 0; slot < 3; slot++)
-                Expanded(
-                    child: Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: GestureDetector(
-                            onTap: busy ? null : () => pickImage(slot),
-                            child: Container(
-                                height: 130,
-                                decoration: BoxDecoration(
-                                    color: Colors.white,
-                                    borderRadius: BorderRadius.circular(14),
-                                    border: Border.all(
-                                        color: const Color(0xFFDCE4EE))),
-                                child: Stack(children: [
-                                  Positioned.fill(
-                                      child: (slot < imageUrls.length &&
-                                              imageUrls[slot].isNotEmpty)
-                                          ? Image.network(imageUrls[slot],
-                                              fit: BoxFit.contain,
-                                              errorBuilder: (_, __, ___) =>
-                                                  const Icon(
-                                                      Icons
-                                                          .broken_image_outlined,
-                                                      color: Colors.redAccent))
-                                          : const Icon(
-                                              Icons.add_a_photo_outlined,
-                                              color: blue)),
-                                  if (slot < imageUrls.length &&
-                                      imageUrls[slot].isNotEmpty)
-                                    Positioned(
-                                        top: 3,
-                                        right: 3,
-                                        child: IconButton(
-                                            icon: const Icon(Icons.close,
-                                                color: Colors.red),
-                                            onPressed: busy
-                                                ? null
-                                                : () => removeImage(slot)))
-                                ])))))
-            ]),
-            const SizedBox(height: 6),
-            const Text(
-                '3 photos: packet, large bundle, bag — tap each box to upload',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: Colors.black54)),
-            if (busy && previewBytes != null) ...[
-              const SizedBox(height: 8),
-              LinearProgressIndicator(
-                  value: uploadProgress == 0 ? null : uploadProgress,
-                  color: blue),
-              const SizedBox(height: 4),
-              Text('Uploading image ${(uploadProgress * 100).round()}%',
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                      color: blue, fontWeight: FontWeight.w700)),
-            ],
-            const SizedBox(height: 14),
-            _input(name, 'Product name', required: true),
-            const SizedBox(height: 10),
-            _input(category, 'Category', required: true),
-            const SizedBox(height: 10),
-            _input(description, 'Description', lines: 3),
-            const SizedBox(height: 10),
-            Row(children: [
-              Expanded(
-                  child: _input(mrp, 'MRP (₹)', numeric: true, required: true)),
-              const SizedBox(width: 10),
-              Expanded(
-                  child: _input(wholesale, 'Wholesale (₹)',
-                      numeric: true, required: true))
-            ]),
-            const SizedBox(height: 10),
-            _input(stock, 'Stock units', numeric: true, required: true),
-            const SizedBox(height: 18),
-            const Text('Package options',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-            const SizedBox(height: 10),
-            _input(packName, 'First option (e.g. 1 bag)', required: true),
-            const SizedBox(height: 10),
-            Row(children: [
-              Expanded(
-                  child: _input(packUnits, 'Pieces in bag',
-                      numeric: true, required: true)),
-              const SizedBox(width: 10),
-              Expanded(
-                  child: _input(packPrice, 'Bag price (₹)',
-                      numeric: true, required: true))
-            ]),
-            const SizedBox(height: 12),
-            _input(packName2, 'Second option (e.g. 1 packet)', required: true),
-            const SizedBox(height: 10),
-            Row(children: [
-              Expanded(
-                  child: _input(packUnits2, 'Pieces in packet',
-                      numeric: true, required: true)),
-              const SizedBox(width: 10),
-              Expanded(
-                  child: _input(packPrice2, 'Packet price (₹)',
-                      numeric: true, required: true))
-            ]),
-            if (error != null)
-              Padding(
-                  padding: const EdgeInsets.only(top: 12),
-                  child:
-                      Text(error!, style: const TextStyle(color: Colors.red))),
-            const SizedBox(height: 20),
-            FilledButton(
-                onPressed: busy ? null : save,
-                child: busy
-                    ? const SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: CircularProgressIndicator(strokeWidth: 2))
-                    : Text(widget.product == null
-                        ? 'Create product'
-                        : 'Save changes'))
-          ])));
-  Widget _input(TextEditingController c, String label,
-          {bool numeric = false, bool required = false, int lines = 1}) =>
-      TextFormField(
-          controller: c,
-          keyboardType: numeric
-              ? const TextInputType.numberWithOptions(decimal: true)
-              : TextInputType.text,
-          maxLines: lines,
-          validator: required
-              ? (v) =>
-                  v == null || v.trim().isEmpty ? '$label is required' : null
-              : null,
-          decoration: InputDecoration(labelText: label));
+    appBar: AppBar(title: Text(widget.product == null ? 'Add product' : 'Edit product')),
+    body: Form(key: form, child: ListView(padding: const EdgeInsets.all(18), children: [
+      Row(children: [for (var slot=0; slot<3; slot++) Expanded(child: Padding(padding: const EdgeInsets.only(right:6), child: GestureDetector(onTap: busy ? null : () => pickImage(slot), child: Container(height:125, decoration: BoxDecoration(color:Colors.white,borderRadius:BorderRadius.circular(14),border:Border.all(color:const Color(0xFFDCE4EE))), child: Stack(children:[Positioned.fill(child:imageUrls[slot].isNotEmpty?Image.network(imageUrls[slot],fit:BoxFit.contain,errorBuilder:(_,__,___)=>const Icon(Icons.broken_image_outlined,color:Colors.redAccent)):const Icon(Icons.add_a_photo_outlined,color:blue)),if(imageUrls[slot].isNotEmpty)Positioned(top:0,right:0,child:IconButton(icon:const Icon(Icons.close,color:Colors.red),onPressed:busy?null:()=>removeImage(slot)))])))))]),
+      const SizedBox(height:6), const Text('Cloudinary photos: up to 3 per product',textAlign:TextAlign.center,style:TextStyle(color:Colors.black54)),
+      if (busy && previewBytes != null) ...[const SizedBox(height:8),LinearProgressIndicator(value:uploadProgress==0?null:uploadProgress),Text('Uploading ${(uploadProgress*100).round()}%',textAlign:TextAlign.center)],
+      const SizedBox(height:14), _input(name,'Product name',required:true), const SizedBox(height:10), _input(category,'Category',required:true), const SizedBox(height:10), _input(description,'Description',lines:3), const SizedBox(height:10),
+      DropdownButtonFormField<String>(value:audience,decoration:const InputDecoration(labelText:'Catalogue audience'),items:const [DropdownMenuItem(value:'retailer',child:Text('Seller / Retailer catalogue')),DropdownMenuItem(value:'customer',child:Text('Customer catalogue'))],onChanged:busy?null:(v)=>setState(()=>audience=v??'retailer')),
+      const SizedBox(height:10), Row(children:[Expanded(child:_input(mrp,'MRP (₹)',numeric:true,required:true)),const SizedBox(width:10),Expanded(child:_input(wholesale,'Wholesale price (₹)',numeric:true,required:true))]),const SizedBox(height:10),_input(stock,'Stock units',numeric:true,required:true),
+      const SizedBox(height:18), Row(children:[const Expanded(child:Text('Package options / prices',style:TextStyle(fontWeight:FontWeight.bold,fontSize:16))),TextButton.icon(onPressed:busy?null:()=>setState(()=>packs.add(_PackInput(name:'',units:'',price:''))),icon:const Icon(Icons.add),label:const Text('Add option'))]),
+      for(var i=0;i<packs.length;i++) ...[Row(children:[Expanded(child:_input(packs[i].name,'Package type (e.g. 1 kg bag)',required:true)),IconButton(tooltip:'Remove package',onPressed:packs.length<=1?null:()=>setState(()=>packs.removeAt(i).dispose()),icon:const Icon(Icons.delete_outline,color:Colors.redAccent))]),Row(children:[Expanded(child:_input(packs[i].units,'Stock units',numeric:true,required:true)),const SizedBox(width:10),Expanded(child:_input(packs[i].price,'Price (₹)',numeric:true,required:true))]),const SizedBox(height:10)],
+      const Divider(height:28), SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('Online payment scratch coupon'),subtitle:const Text('Coupon is created after successful Cashfree payment.'),value:offerEnabled,onChanged:busy?null:(v)=>setState(()=>offerEnabled=v)),
+      if(offerEnabled) ...[const SizedBox(height:6),_input(minQuantity,'Minimum package quantity (0 to skip)',numeric:true),const SizedBox(height:8),_input(minSpend,'Minimum spend on this product (₹, 0 to skip)',numeric:true),const SizedBox(height:8),_input(reward,'Scratch coupon reward (₹)',numeric:true,required:true)],
+      if(error!=null) Padding(padding:const EdgeInsets.only(top:12),child:Text(error!,style:const TextStyle(color:Colors.red))),const SizedBox(height:20),FilledButton(onPressed:busy?null:save,child:busy?const SizedBox(width:20,height:20,child:CircularProgressIndicator(strokeWidth:2)):Text(widget.product==null?'Create product':'Save changes'))
+    ])));
+  Widget _input(TextEditingController c,String label,{bool numeric=false,bool required=false,int lines=1})=>TextFormField(controller:c,keyboardType:numeric?const TextInputType.numberWithOptions(decimal:true):TextInputType.text,maxLines:lines,validator:required?(v)=>v==null||v.trim().isEmpty?'$label is required':null:null,decoration:InputDecoration(labelText:label));
 }
 
 Widget _state(String title, String message,
