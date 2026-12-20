@@ -783,6 +783,10 @@ app.get('/api/orders', auth, approvedDelivery, async (req, res) => {
   const query = ['retailer', 'customer'].includes(req.user.role)
     ? { retailer: req.user.sub }
     : req.user.role === 'delivery' ? { $or: [{ deliveryAgent: req.user.sub, status: { $in: ['confirmed', 'packed', 'assigned', 'dispatched', 'delivered'] } }, { 'returnRequest.pickupAgent': req.user.sub, 'returnRequest.status': { $in: ['accepted','picked_up'] } }] } : { status: { $ne: 'payment_pending' } };
+  const search = `${req.query.search || ''}`.trim();
+  if (search && req.user.role === 'admin') {
+    query.$or = [{ orderNo: { $regex: search, $options: 'i' } }, { 'items.name': { $regex: search, $options: 'i' } }];
+  }
   const filter = pagination ? withCursorFilter(query, pagination) : query;
   const ordersQuery = Order.find(filter)
     .populate('retailer', 'name phone address area')
@@ -871,13 +875,14 @@ app.post('/api/orders', auth, allow('retailer', 'customer'), async (req, res) =>
     const order = await Order.create({ orderNo, retailer: req.user.sub, items: snapshots, totalPaise, discountPaise, couponCode, paymentMethod: body.paymentMethod, status: initialStatus, statusHistory: [{ status: initialStatus, note: initialStatus === 'confirmed' ? 'Order placed and auto-confirmed' : 'Payment started', changedBy: req.user.sub }] });
     if (scratchCoupon) await ScratchCoupon.updateOne({ _id: scratchCoupon._id, usedAt: null, reservedOrder: null }, body.paymentMethod === 'upi' ? { $set: { reservedOrder: order._id } } : { $set: { usedAt: new Date() } });
     // COD orders qualify immediately; online orders qualify after Cashfree verification.
+    let scratchCouponCode = null;
     if (body.paymentMethod === 'cod') {
-      await createScratchCouponForOrder(order);
+      scratchCouponCode = await createScratchCouponForOrder(order);
       await notifyAdminsOfNewOrder(order, req.account.name).then((result) => {
       if (!result.sent && result.reason) console.warn(`Order push not sent: ${result.reason}`);
       }).catch((error) => console.error('Order push failed:', error.message));
     }
-    res.status(201).json(order);
+    res.status(201).json({ ...order.toObject(), scratchCouponCode });
   } catch (error) {
     await Promise.all(decremented.map(({ productId, units }) => Product.updateOne({ _id: productId }, { $inc: { stockUnits: units } })));
     if (error?.statusCode) return res.status(error.statusCode).json({ error: error.message });
@@ -970,12 +975,12 @@ app.post('/api/payments/cashfree/verify', auth, allow('retailer', 'customer'), a
       { returnDocument: 'after' },
     );
     if (!paidOrder) return res.status(409).json({ error: 'Payment was already processed.' });
-    await createScratchCouponForOrder(paidOrder);
+    const scratchCouponCode = await createScratchCouponForOrder(paidOrder);
     if (paidOrder.couponCode?.startsWith('SCRATCH-')) await ScratchCoupon.updateOne({ code: paidOrder.couponCode, reservedOrder: paidOrder._id, usedAt: null }, { $set: { usedAt: new Date(), reservedOrder: null } });
     await notifyAdminsOfNewOrder(paidOrder, req.account.name).then((result) => {
       if (!result.sent && result.reason) console.warn(`Order push not sent: ${result.reason}`);
     }).catch((error) => console.error('Order push failed:', error.message));
-    res.json({ paid: true, order: paidOrder, orderNo: paidOrder.orderNo });
+    res.json({ paid: true, order: paidOrder, orderNo: paidOrder.orderNo, scratchCouponCode });
   } catch (error) {
     res.status(400).json({ error: error.message || 'Unable to verify payment' });
   }

@@ -30,6 +30,7 @@ Future<void> main() async {
     FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
   }
   await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+  await CartStore.restore();
   SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
     statusBarColor: Colors.transparent,
     statusBarIconBrightness: Brightness.light,
@@ -452,8 +453,10 @@ class Api {
         if (minPricePaise != null) 'minPricePaise': '$minPricePaise',
         if (maxPricePaise != null) 'maxPricePaise': '$maxPricePaise',
       });
-  static Future<PagedResponse> ordersPage(String? cursor) =>
-      _fetchPage('$apiRoot/orders', cursor);
+  static Future<PagedResponse> ordersPage(String? cursor, {String? search}) =>
+      _fetchPage('$apiRoot/orders', cursor, query: {
+        if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
+      });
   static Future<PagedResponse> pendingAccountsPage(String? cursor) =>
       _fetchPage('$apiRoot/admin/accounts/pending', cursor);
   static Future<PagedResponse> deliveryAccountsPage(String? cursor) =>
@@ -3606,6 +3609,9 @@ class InvoiceService {
 }
 
 class _OrdersPageState extends State<OrdersPage> {
+  String orderSearch = '';
+  late final TextEditingController _orderSearchController;
+  Timer? _orderSearchTimer;
   late final PagedFeed _feed = PagedFeed(_loadOrdersPage);
   Timer? _refreshTimer;
   bool _refreshing = false;
@@ -3614,6 +3620,7 @@ class _OrdersPageState extends State<OrdersPage> {
   @override
   void initState() {
     super.initState();
+    _orderSearchController = TextEditingController();
     _refreshTimer = Timer.periodic(const Duration(seconds: 12), (_) {
       if (mounted && _feed.items.length <= 10) unawaited(refresh());
     });
@@ -3623,6 +3630,8 @@ class _OrdersPageState extends State<OrdersPage> {
   @override
   void dispose() {
     _refreshTimer?.cancel();
+    _orderSearchTimer?.cancel();
+    _orderSearchController.dispose();
     _feed.dispose();
     super.dispose();
   }
@@ -3639,8 +3648,13 @@ class _OrdersPageState extends State<OrdersPage> {
     }
   }
 
+  void _orderSearchChanged(String value) {
+    _orderSearchTimer?.cancel();
+    _orderSearchTimer = Timer(const Duration(milliseconds: 350), () { if (!mounted) return; orderSearch = value.trim(); unawaited(refresh()); });
+  }
+
   Future<PagedResponse> _loadOrdersPage(String? cursor) async {
-    var latest = await Api.ordersPage(cursor);
+    var latest = await Api.ordersPage(cursor, search: widget.adminMode ? orderSearch : null);
     if (cursor == null && !widget.adminMode && !widget.deliveryMode) {
       final pending = latest.items
           .where((o) => o is Map && '${o['status']}' == 'payment_pending')
@@ -3660,10 +3674,10 @@ class _OrdersPageState extends State<OrdersPage> {
   }
 
   @override
-  Widget build(BuildContext context) => PagedListView(
-      feed: _feed,
-      emptyMessage: 'When orders are available, they will appear here.',
-      itemBuilder: (context, index) => _orderCard(_feed.items[index]));
+  Widget build(BuildContext context) => Column(children: [
+    if (widget.adminMode) Padding(padding: const EdgeInsets.fromLTRB(16, 10, 16, 6), child: TextField(controller: _orderSearchController, onChanged: _orderSearchChanged, decoration: const InputDecoration(labelText: 'Search orders', hintText: 'Order number or product name', prefixIcon: Icon(Icons.search)))),
+    Expanded(child: PagedListView(feed: _feed, emptyMessage: 'When orders are available, they will appear here.', itemBuilder: (context, index) => _orderCard(_feed.items[index])))
+  ]);
   Widget _orderCard(dynamic data) {
     final o =
         data is Map ? Map<String, dynamic>.from(data) : <String, dynamic>{};
@@ -3703,15 +3717,16 @@ class _OrdersPageState extends State<OrdersPage> {
         child: Padding(
           padding: const EdgeInsets.all(12),
           child: Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
-            SizedBox(
-                width: 76,
-                height: 82,
-                child: ClipRRect(
-                    borderRadius: BorderRadius.circular(14),
-                    child: ProductPhoto(
-                        product: product,
-                        fit: BoxFit.contain,
-                        showArrows: false))),
+            SizedBox(width: 78, height: 82, child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: items.isEmpty ? 1 : (items.length > 4 ? 4 : items.length),
+              separatorBuilder: (_, __) => const SizedBox(width: 4),
+              itemBuilder: (_, imageIndex) {
+                final raw = items[imageIndex] is Map ? items[imageIndex] as Map : const {};
+                final thumb = {'imageUrl': raw['imageUrl'] ?? (raw['product'] is Map ? raw['product']['imageUrl'] : null), 'imageUrls': raw['imageUrls'] ?? (raw['product'] is Map ? raw['product']['imageUrls'] : null), 'name': raw['name']};
+                return SizedBox(width: 36, height: 72, child: ClipRRect(borderRadius: BorderRadius.circular(9), child: ProductPhoto(product: thumb, fit: BoxFit.contain, showArrows: false)));
+              },
+            )),
             const SizedBox(width: 12),
             Expanded(
                 child: Column(
@@ -4572,6 +4587,8 @@ class _ProductListPageState extends State<ProductListPage> {
   String audience = '';
   String search = '';
   int? minPricePaise, maxPricePaise;
+  late final TextEditingController _searchController;
+  Timer? _searchTimer;
   late final PagedFeed _feed = PagedFeed((cursor) => Api.productsPage(cursor, audience: audience, search: search, minPricePaise: minPricePaise, maxPricePaise: maxPricePaise));
   final Set<String> changingStock = {};
   Future<void> refresh() async {
@@ -4581,13 +4598,25 @@ class _ProductListPageState extends State<ProductListPage> {
   @override
   void initState() {
     super.initState();
+    _searchController = TextEditingController();
     unawaited(_feed.refresh());
   }
 
   @override
   void dispose() {
+    _searchTimer?.cancel();
+    _searchController.dispose();
     _feed.dispose();
     super.dispose();
+  }
+
+  void _searchChanged(String value) {
+    _searchTimer?.cancel();
+    _searchTimer = Timer(const Duration(milliseconds: 350), () {
+      if (!mounted) return;
+      search = value.trim();
+      unawaited(refresh());
+    });
   }
 
   Future<void> deleteProduct(dynamic item) async {
@@ -4644,7 +4673,7 @@ class _ProductListPageState extends State<ProductListPage> {
         if (!widget.readOnly) DropdownButtonFormField<String>(value: nextAudience, decoration: const InputDecoration(labelText: 'Catalogue'), items: const [DropdownMenuItem(value: '', child: Text('All products')), DropdownMenuItem(value: 'customer', child: Text('Customer products')), DropdownMenuItem(value: 'retailer', child: Text('Seller products'))], onChanged: (v) => setSheet(() => nextAudience = v ?? '')),
         const SizedBox(height: 10), TextField(controller: searchController, decoration: const InputDecoration(labelText: 'Search product or category', prefixIcon: Icon(Icons.search))),
         const SizedBox(height: 10), Row(children: [Expanded(child: TextField(controller: minController, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Min price ₹'))), const SizedBox(width: 10), Expanded(child: TextField(controller: maxController, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Max price ₹')))]),
-        const SizedBox(height: 14), SizedBox(width: double.infinity, child: FilledButton.icon(onPressed: () { audience = nextAudience; search = searchController.text; minPricePaise = _pricePaise(minController.text); maxPricePaise = _pricePaise(maxController.text); Navigator.pop(sheet, true); }, icon: const Icon(Icons.check), label: const Text('Apply filters')))
+        const SizedBox(height: 14), SizedBox(width: double.infinity, child: FilledButton.icon(onPressed: () { audience = nextAudience; search = searchController.text.trim(); _searchController.text = search; minPricePaise = _pricePaise(minController.text); maxPricePaise = _pricePaise(maxController.text); Navigator.pop(sheet, true); }, icon: const Icon(Icons.check), label: const Text('Apply filters')))
       ]))));
     if (applied == true) await refresh();
   }
@@ -4692,17 +4721,21 @@ class _ProductListPageState extends State<ProductListPage> {
                     ),
             )
           : null,
-      body: PagedListView(
+      body: Column(children: [
+        Padding(padding: const EdgeInsets.fromLTRB(16, 10, 16, 6), child: Row(children: [
+          Expanded(child: TextField(controller: _searchController, onChanged: _searchChanged, textInputAction: TextInputAction.search, decoration: InputDecoration(labelText: widget.readOnly ? 'Search shop products' : 'Search products', hintText: 'Name or category', prefixIcon: const Icon(Icons.search), suffixIcon: search.isEmpty ? null : IconButton(onPressed: () { _searchController.clear(); _searchChanged(''); }, icon: const Icon(Icons.clear))))),
+          const SizedBox(width: 8), OutlinedButton.icon(onPressed: _filters, icon: const Icon(Icons.tune), label: const Text('Filter'))
+        ])),
+        Expanded(child: PagedListView(
           feed: _feed,
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 90),
+          padding: const EdgeInsets.fromLTRB(16, 6, 16, 90),
           headerBuilder: (context, feed) => [
-            Row(children: [Expanded(child: Text(widget.readOnly ? 'Shop products' : 'Product catalogue', style: const TextStyle(fontSize: 23, fontWeight: FontWeight.w900, color: navy))), OutlinedButton.icon(onPressed: _filters, icon: const Icon(Icons.tune), label: const Text('Filter'))]),
-            const SizedBox(height: 8),
             if (!widget.readOnly && feed.metadata['customerCount'] != null) Padding(padding: const EdgeInsets.only(bottom: 8), child: Text('Customer products: ${feed.metadata['customerCount']}  •  Seller products: ${feed.metadata['retailerCount'] ?? 0}', style: const TextStyle(color: navy, fontWeight: FontWeight.w800))),
-            if (search.isNotEmpty || audience.isNotEmpty || minPricePaise != null || maxPricePaise != null) Padding(padding: const EdgeInsets.only(bottom: 8), child: Text('Active: ${audience.isEmpty ? 'all catalogues' : audience == 'customer' ? 'customer' : 'seller'}${search.isEmpty ? '' : ' • $search'}', style: const TextStyle(color: blue, fontWeight: FontWeight.w700))),
+            if (search.isNotEmpty || audience.isNotEmpty || minPricePaise != null || maxPricePaise != null) Padding(padding: const EdgeInsets.only(bottom: 8), child: Text('Active filter: ${audience.isEmpty ? 'all catalogues' : audience == 'customer' ? 'customer' : 'seller'}${search.isEmpty ? '' : ' • $search'}', style: const TextStyle(color: blue, fontWeight: FontWeight.w700))),
           ],
           emptyMessage: widget.readOnly ? 'No products match your filters.' : 'Create a product to populate the catalogue.',
-          itemBuilder: (context, index) => _productCard(_feed.items[index])));
+          itemBuilder: (context, index) => _productCard(_feed.items[index])))
+      ]));
   Future<void> _editProduct(Map<String, dynamic> product) async {
     final saved = await Navigator.push<bool>(context,
         MaterialPageRoute(builder: (_) => ProductEditorPage(product: product)));
@@ -4977,6 +5010,27 @@ class CartLine {
 
 class CartStore {
   static final ValueNotifier<List<CartLine>> lines = ValueNotifier([]);
+  static bool _restored = false;
+  static Future<void> restore() async {
+    if (_restored) return;
+    _restored = true;
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString('saved_cart');
+    if (raw == null || raw.isEmpty) return;
+    try {
+      final rows = jsonDecode(raw);
+      if (rows is List) {
+        lines.value = rows.whereType<Map>().map((row) => CartLine(
+          productId: '${row['productId'] ?? ''}', name: '${row['name'] ?? 'Namkeen'}', packaging: '${row['packaging'] ?? ''}',
+          piecesPerPack: int.tryParse('${row['piecesPerPack'] ?? 1}') ?? 1, quantity: int.tryParse('${row['quantity'] ?? 1}') ?? 1,
+          unitPricePaise: int.tryParse('${row['unitPricePaise'] ?? 0}') ?? 0, imageUrl: '${row['imageUrl'] ?? ''}')).where((line) => line.productId.isNotEmpty && line.quantity > 0).toList();
+      }
+    } catch (_) {}
+  }
+  static void _save() {
+    final rows = lines.value.map((line) => {'productId': line.productId, 'name': line.name, 'packaging': line.packaging, 'piecesPerPack': line.piecesPerPack, 'quantity': line.quantity, 'unitPricePaise': line.unitPricePaise, 'imageUrl': line.imageUrl}).toList();
+    SharedPreferences.getInstance().then((prefs) => prefs.setString('saved_cart', jsonEncode(rows)));
+  }
   static int get count =>
       lines.value.fold(0, (sum, line) => sum + line.quantity);
   static int get totalPaise => lines.value
@@ -4990,6 +5044,7 @@ class CartStore {
     else
       next.add(item);
     lines.value = next;
+    _save();
   }
 
   static void setQuantity(int index, int quantity) {
@@ -4999,9 +5054,13 @@ class CartStore {
     else
       next[index] = next[index].copyWith(quantity: quantity);
     lines.value = next;
+    _save();
   }
 
-  static void clear() => lines.value = [];
+  static void clear() {
+    lines.value = [];
+    _save();
+  }
 }
 
 class ProductPhoto extends StatefulWidget {
@@ -5113,6 +5172,7 @@ class _CartPageState extends State<CartPage> {
   String paymentMethod = 'cod';
   List<dynamic> coupons = [];
   Map<String, dynamic>? selectedCoupon;
+  bool couponDismissed = false;
   Timer? _couponRefreshTimer;
   int get couponDiscountPaise {
     final discount =
@@ -5140,6 +5200,10 @@ class _CartPageState extends State<CartPage> {
       if (!mounted) return;
       setState(() {
         coupons = latest;
+        if (couponDismissed) {
+          selectedCoupon = null;
+          return;
+        }
         final currentCode = selectedCoupon?['code']?.toString();
         final current = latest
             .whereType<Map>()
@@ -5187,7 +5251,8 @@ class _CartPageState extends State<CartPage> {
       }
       if (mounted && !_orderFinished) {
         await _finishOrder('Payment successful',
-            'Your online payment was verified and the order was sent to Shiv Special.');
+            'Your online payment was verified and the order was sent to Shiv Special.',
+            scratchCouponCode: result['scratchCouponCode']?.toString());
       }
     } catch (_) {
       unawaited(_reconcilePayment(orderId));
@@ -5209,6 +5274,17 @@ class _CartPageState extends State<CartPage> {
 
   Future<void> placeOrder() async {
     setState(() => busy = true);
+    try {
+      final profile = await Api.me();
+      final user = profile['user'] is Map ? profile['user'] as Map : profile;
+      if ('${user['address'] ?? ''}'.trim().isEmpty) {
+        if (mounted) await showDialog<void>(context: context, builder: (c) => AlertDialog(title: const Text('Address required'), content: const Text('Order place karne se pehle Account/Profile section me delivery address save karein.'), actions: [FilledButton(onPressed: () => Navigator.pop(c), child: const Text('OK'))]));
+        return;
+      }
+    } catch (e) {
+      if (mounted) _snack(context, 'Address verify nahi ho paaya. Please try again.');
+      return;
+    }
     Map<String, dynamic>? createdOrder;
     try {
       createdOrder = await Api.createOrder(CartStore.lines.value,
@@ -5218,7 +5294,8 @@ class _CartPageState extends State<CartPage> {
         await _startCashfree(createdOrder);
       } else {
         await _finishOrder('Order placed',
-            'Your COD order has been sent to Shiv Special. Track confirmation in My Orders.');
+            'Your COD order has been sent to Shiv Special. Track confirmation in My Orders.',
+            scratchCouponCode: createdOrder['scratchCouponCode']?.toString());
       }
     } catch (e) {
       final orderId = createdOrder?['_id']?.toString();
@@ -5288,7 +5365,8 @@ class _CartPageState extends State<CartPage> {
         }
         if (mounted && !_orderFinished) {
           await _finishOrder('Payment successful',
-              'Your online payment was verified and the order was sent to Shiv Special.');
+              'Your online payment was verified and the order was sent to Shiv Special.',
+              scratchCouponCode: result['scratchCouponCode']?.toString());
         }
         return;
       } on ApiException catch (error) {
@@ -5317,23 +5395,37 @@ class _CartPageState extends State<CartPage> {
     return false;
   }
 
-  Future<void> _finishOrder(String title, String message) async {
+  Future<void> _finishOrder(String title, String message, {String? scratchCouponCode}) async {
     if (_orderFinished) return;
     _orderFinished = true;
     CartStore.clear();
     if (!mounted) return;
     await showDialog<void>(
         context: context,
-        builder: (c) => AlertDialog(
-              icon:
-                  const Icon(Icons.check_circle, color: Colors.green, size: 44),
-              title: Text(title),
-              content: Text(message),
-              actions: [
-                FilledButton(
-                    onPressed: () => Navigator.pop(c),
-                    child: const Text('Done'))
-              ],
+        builder: (c) => Dialog(
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(24, 26, 24, 20),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  Container(width: 72, height: 72, decoration: BoxDecoration(color: const Color(0xFFE8F8F0), borderRadius: BorderRadius.circular(24)), child: const Icon(Icons.check_rounded, color: Colors.green, size: 44)),
+                  const SizedBox(height: 14),
+                  Text(title, textAlign: TextAlign.center, style: const TextStyle(color: navy, fontSize: 23, fontWeight: FontWeight.w900)),
+                  const SizedBox(height: 8),
+                  Text(message, textAlign: TextAlign.center, style: const TextStyle(color: Colors.black54, height: 1.35)),
+                  if (scratchCouponCode != null && scratchCouponCode.trim().isNotEmpty) ...[
+                    const SizedBox(height: 16),
+                    Container(width: double.infinity, padding: const EdgeInsets.all(14), decoration: BoxDecoration(color: const Color(0xFFFFF3C4), borderRadius: BorderRadius.circular(18), border: Border.all(color: const Color(0xFFE6B93D))), child: Column(children: [
+                      const Text('Scratch coupon unlocked!', style: TextStyle(color: Color(0xFF795400), fontWeight: FontWeight.w900)),
+                      const SizedBox(height: 5),
+                      Text(scratchCouponCode, style: const TextStyle(color: navy, fontSize: 16, fontWeight: FontWeight.w900, letterSpacing: 1.1)),
+                      const SizedBox(height: 3),
+                      const Text('Ye coupon aapke Coupons section me save ho gaya hai.', textAlign: TextAlign.center, style: TextStyle(color: Color(0xFF795400), fontSize: 12))
+                    ])),
+                  ],
+                  const SizedBox(height: 20),
+                  SizedBox(width: double.infinity, child: FilledButton(onPressed: () => Navigator.pop(c), child: const Text('View my orders')))
+                ]),
+              ),
             ));
     if (mounted) {
       widget.onOrderCompleted?.call();
@@ -5445,8 +5537,7 @@ class _CartPageState extends State<CartPage> {
                                               Icons.refresh_rounded)),
                                       if (selectedCoupon != null)
                                         TextButton(
-                                            onPressed: () => setState(
-                                                () => selectedCoupon = null),
+                                            onPressed: () => setState(() { selectedCoupon = null; couponDismissed = true; }),
                                             child: const Text('Remove'))
                                     ]),
                                     if (coupons.isEmpty)
