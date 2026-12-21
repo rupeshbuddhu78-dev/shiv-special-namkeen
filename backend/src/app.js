@@ -279,6 +279,65 @@ app.post('/api/users/deletion-request', auth, allow('retailer', 'customer', 'del
   await req.account.save();
   res.status(201).json({ deletionRequest: profile(req.account).deletionRequest });
 });
+
+// --- Account deletion request administration (admin) ---
+app.get('/api/admin/deletion-requests', auth, allow('admin'), async (_, res) => {
+  const rows = await User.find({ role: { $in: ['retailer', 'customer', 'delivery'] }, 'deletionRequest.status': { $in: ['pending', 'processing'] }, accountStatus: { $ne: 'deleted' } })
+    .select(deliveryProjection).sort({ 'deletionRequest.requestedAt': 1 }).lean();
+  res.json({ requests: rows.map((row) => profile(row)) });
+});
+app.patch('/api/admin/deletion-requests/:id/reject', auth, allow('admin'), async (req, res) => {
+  if (!/^[a-f\d]{24}$/i.test(req.params.id)) return res.status(400).json({ error: 'Invalid account ID' });
+  const account = await User.findOneAndUpdate(
+    { _id: req.params.id, role: { $in: ['retailer', 'customer', 'delivery'] }, 'deletionRequest.status': { $in: ['pending', 'processing'] } },
+    { $set: { deletionRequest: null } },
+    { returnDocument: 'after' },
+  );
+  if (!account) return res.status(404).json({ error: 'Pending deletion request not found' });
+  res.json(profile(account));
+});
+app.patch('/api/admin/deletion-requests/:id/accept', auth, allow('admin'), async (req, res) => {
+  if (!/^[a-f\d]{24}$/i.test(req.params.id)) return res.status(400).json({ error: 'Invalid account ID' });
+  const account = await User.findOne({ _id: req.params.id, role: { $in: ['retailer', 'customer', 'delivery'] }, 'deletionRequest.status': { $in: ['pending', 'processing'] } });
+  if (!account) return res.status(404).json({ error: 'Pending deletion request not found' });
+  const userId = account._id;
+  const phone = account.phone;
+  const avatarUrl = account.avatarUrl;
+  // Keep anonymised business records, but erase every personal link.
+  await Order.updateMany({ retailer: userId }, { $set: { retailer: null, 'returnRequest.upiId': '' }, $unset: { 'returnRequest.reason': 1 } });
+  await Order.updateMany({ deliveryAgent: userId, status: { $nin: ['delivered', 'cancelled'] } }, { $set: { deliveryAgent: null } });
+  await Order.updateMany({ 'statusHistory.changedBy': userId }, { $set: { 'statusHistory.$[event].changedBy': null } }, { arrayFilters: [{ 'event.changedBy': userId }] });
+  await ScratchCoupon.deleteMany({ retailer: userId });
+  if (phone) await OtpChallenge.deleteMany({ destination: phone });
+  const deletion = await User.deleteOne({ _id: userId });
+  if (!deletion.deletedCount) return res.status(404).json({ error: 'Account not found' });
+  if (avatarUrl) await destroyCloudinaryUrls([avatarUrl]);
+  res.json({ ok: true, message: 'Account and personal data permanently deleted; anonymised order history is retained.' });
+});
+
+// --- Customer support contact (public read, admin write) ---
+const DEFAULT_SUPPORT_PHONE = '9835638346';
+const DEFAULT_SUPPORT_EMAIL = '';
+app.get('/api/support-contact', async (_, res) => {
+  const setting = await AppSetting.findOne({ key: 'support_contact' }).lean();
+  res.json({ phone: setting?.supportPhone || DEFAULT_SUPPORT_PHONE, email: setting?.supportEmail || DEFAULT_SUPPORT_EMAIL });
+});
+app.put('/api/admin/support-contact', auth, allow('admin'), async (req, res) => {
+  try {
+    const body = z.object({
+      phone: z.string().trim().regex(/^\+?[0-9]{10,15}$/, 'Enter a valid support phone number'),
+      email: z.union([z.literal(''), z.string().trim().email('Enter a valid support email')]).default(''),
+    }).parse(req.body);
+    const saved = await AppSetting.findOneAndUpdate(
+      { key: 'support_contact' },
+      { $set: { supportPhone: body.phone, supportEmail: body.email } },
+      { upsert: true, setDefaultsOnInsert: true, returnDocument: 'after', runValidators: true },
+    ).lean();
+    res.json({ phone: saved?.supportPhone || DEFAULT_SUPPORT_PHONE, email: saved?.supportEmail || DEFAULT_SUPPORT_EMAIL });
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
 app.patch('/api/users/me', auth, async (req, res) => {
   try {
     const body = profileUpdateSchema.parse(req.body);
@@ -637,6 +696,7 @@ const productSchema = z.object({
   imageUrl: cloudinaryUrl.optional(),
   imageUrls: z.array(cloudinaryUrl).max(3).optional(),
   audience: z.enum(['retailer', 'customer']).default('retailer'),
+  nonRefundable: z.boolean().default(false),
   scratchOffer: scratchOfferInput.default({ enabled: false, minQuantity: 0, minSpendPaise: 0, rewardPaise: 0 }),
   mrpPaise: z.number().int().nonnegative(),
   wholesalePricePaise: z.number().int().nonnegative().optional(),
@@ -843,7 +903,7 @@ app.post('/api/orders', auth, allow('retailer', 'customer'), async (req, res) =>
       const packOffer = chosen?.toObject?.() || chosen || {};
       const legacyOffer = product.scratchOffer?.toObject?.() || product.scratchOffer || {};
       const selectedOffer = packOffer.enabled === true ? packOffer : (legacyOffer.enabled === true ? legacyOffer : packOffer);
-      snapshots.push({ product: product._id, name: product.name, imageUrl: product.imageUrl || product.imageUrls?.[0] || '', imageUrls: product.imageUrls?.length ? product.imageUrls : (product.imageUrl ? [product.imageUrl] : []), packaging: pack.name, quantity: requestItem.quantity, unitPricePaise: pack.pricePaise, conversionUnits: pack.units, scratchOffer: { enabled: selectedOffer.enabled === true, minQuantity: Number(selectedOffer.minQuantity || 0), minSpendPaise: Number(selectedOffer.minSpendPaise || 0), rewardPaise: Number(selectedOffer.rewardPaise || 0) } });
+      snapshots.push({ product: product._id, name: product.name, imageUrl: product.imageUrl || product.imageUrls?.[0] || '', imageUrls: product.imageUrls?.length ? product.imageUrls : (product.imageUrl ? [product.imageUrl] : []), packaging: pack.name, quantity: requestItem.quantity, unitPricePaise: pack.pricePaise, conversionUnits: pack.units, nonRefundable: product.nonRefundable === true, scratchOffer: { enabled: selectedOffer.enabled === true, minQuantity: Number(selectedOffer.minQuantity || 0), minSpendPaise: Number(selectedOffer.minSpendPaise || 0), rewardPaise: Number(selectedOffer.rewardPaise || 0) } });
     }
 
     for (const [productId, units] of stockDemand) {
@@ -1060,7 +1120,7 @@ app.patch('/api/orders/:id/status', auth, allow('admin', 'delivery'), approvedDe
 
 
 const returnReq = z.object({reason:z.string().trim().min(3).max(500),refundMethod:z.enum(['cash','upi']),upiId:z.string().trim().max(100).optional()}).superRefine((v,c)=>{if(v.refundMethod==='upi'&&!v.upiId)c.addIssue({code:'custom',message:'UPI ID is required for online refund',path:['upiId']});});
-app.post('/api/orders/:id/return', auth, allow('retailer', 'customer'), async(req,res)=>{ try { const b=returnReq.parse(req.body); const order=await Order.findOne({_id:req.params.id,retailer:req.user.sub,status:'delivered'}); if(!order)return res.status(404).json({error:'Delivered order not found'}); const delivered=order.deliveredAt||order.updatedAt; if(Date.now()-new Date(delivered).getTime()>7*24*60*60*1000)return res.status(410).json({error:'Return window has expired'}); if(order.returnRequest?.status&&order.returnRequest.status!=='none')return res.status(409).json({error:'Return request already exists'}); order.returnRequest={status:'requested',requestedAt:new Date(),reason:b.reason,refundMethod:b.refundMethod,upiId:b.refundMethod==='upi'?b.upiId:''}; await order.save(); res.status(201).json(order); }catch(e){res.status(400).json({error:e.message});} });
+app.post('/api/orders/:id/return', auth, allow('retailer', 'customer'), async(req,res)=>{ try { const b=returnReq.parse(req.body); const order=await Order.findOne({_id:req.params.id,retailer:req.user.sub,status:'delivered'}); if(!order)return res.status(404).json({error:'Delivered order not found'}); if((order.items||[]).some((item)=>item&&item.nonRefundable===true))return res.status(403).json({error:'This order contains non-refundable items and cannot be returned'}); const delivered=order.deliveredAt||order.updatedAt; if(Date.now()-new Date(delivered).getTime()>7*24*60*60*1000)return res.status(410).json({error:'Return window has expired'}); if(order.returnRequest?.status&&order.returnRequest.status!=='none')return res.status(409).json({error:'Return request already exists'}); order.returnRequest={status:'requested',requestedAt:new Date(),reason:b.reason,refundMethod:b.refundMethod,upiId:b.refundMethod==='upi'?b.upiId:''}; await order.save(); res.status(201).json(order); }catch(e){res.status(400).json({error:e.message});} });
 app.patch('/api/orders/:id/return/review', auth, allow('admin'), async(req,res)=>{ const decision=z.enum(['accepted','rejected']).safeParse(req.body?.status); if(!decision.success)return res.status(400).json({error:'status must be accepted or rejected'}); const o=await Order.findOneAndUpdate({_id:req.params.id,'returnRequest.status':'requested'},{$set:{'returnRequest.status':decision.data,'returnRequest.adminNote':String(req.body?.note||'').slice(0,300)}},{returnDocument:'after'}); if(!o)return res.status(404).json({error:'Pending return request not found'}); res.json(o); });
 app.patch('/api/orders/:id/return/assign', auth, allow('admin'), async(req,res)=>{ const id=z.string().regex(/^[a-f\d]{24}$/i).safeParse(req.body?.deliveryAgentId); if(!id.success)return res.status(400).json({error:'Invalid delivery partner ID'}); const agent=await User.findOne({_id:id.data,role:'delivery',approvalStatus:'approved',accountStatus:'active'}); if(!agent)return res.status(409).json({error:'Selected delivery partner is not approved or active'}); const o=await Order.findOneAndUpdate({_id:req.params.id,'returnRequest.status':'accepted'},{$set:{'returnRequest.pickupAgent':agent._id}},{returnDocument:'after'}); if(!o)return res.status(409).json({error:'Return must be accepted before pickup assignment'}); res.json(o); });
 app.patch('/api/orders/:id/return/status', auth, allow('admin','delivery'), async(req,res)=>{ const action=z.enum(['picked_up','received','paid']).safeParse(req.body?.status); if(!action.success)return res.status(400).json({error:'Invalid return status'}); const query={_id:req.params.id}; if(req.user.role==='delivery'){query['returnRequest.pickupAgent']=req.user.sub;if(action.data!=='picked_up'&&action.data!=='received')return res.status(403).json({error:'Delivery can only update pickup and received status'});} const o=await Order.findOne(query); if(!o)return res.status(404).json({error:'Return order not found'}); const allowed={picked_up:['accepted'],received:['picked_up'],paid:['received','refund_pending']}[action.data]; if(!allowed.includes(o.returnRequest?.status))return res.status(409).json({error:'Return steps must be completed in sequence'}); if(action.data==='paid'&&o.returnRequest.refundMethod!=='cash')return res.status(409).json({error:'Online refunds are issued by the payment gateway after item receipt'}); o.returnRequest.status=action.data; if(action.data==='picked_up')o.returnRequest.pickupAt=new Date();if(action.data==='received')o.returnRequest.receivedAt=new Date();if(action.data==='paid')o.returnRequest.refundedAt=new Date();await o.save();

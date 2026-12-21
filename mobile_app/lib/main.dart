@@ -22,6 +22,7 @@ import 'package:pdf/pdf.dart' as pdf;
 import 'package:pdf/widgets.dart' as pw;
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -44,6 +45,32 @@ const navy = Color(0xFF092F66);
 const blue = Color(0xFF1769AA);
 const gold = Color(0xFFFFC857);
 const apiRoot = 'https://api.shivspecialnamkeen.tech/api';
+const defaultSupportPhone = '9835638346';
+
+Future<void> _openExternal(BuildContext context, String url) async {
+  final uri = Uri.tryParse(url);
+  if (uri == null) return;
+  try {
+    final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    if (!launched && context.mounted) {
+      _snack(context, 'No app found to open this.');
+    }
+  } catch (e) {
+    if (context.mounted) _snack(context, 'Could not open: $e');
+  }
+}
+
+Future<void> _callPhone(BuildContext context, String rawPhone) async {
+  final phone = rawPhone.replaceAll(RegExp(r'[^0-9+]'), '');
+  if (phone.isEmpty) return;
+  await _openExternal(context, 'tel:$phone');
+}
+
+Future<void> _sendEmail(BuildContext context, String email) async {
+  final value = email.trim();
+  if (value.isEmpty) return;
+  await _openExternal(context, 'mailto:$value');
+}
 const serviceAreas = <String>[
   'Samastipur',
   'Kalyanpur',
@@ -351,6 +378,30 @@ class Api {
   static Future<Map<String, dynamic>> requestAccountDeletion() async =>
       Map<String, dynamic>.from(_decode(await http.post(
           Uri.parse('$apiRoot/users/deletion-request'), headers: headers)));
+
+  static Future<Map<String, dynamic>> supportContact() async =>
+      Map<String, dynamic>.from(_decode(await http
+          .get(Uri.parse('$apiRoot/support-contact'), headers: headers)));
+  static Future<Map<String, dynamic>> saveSupportContact(
+          Map<String, dynamic> body) async =>
+      Map<String, dynamic>.from(_decode(await http.put(
+          Uri.parse('$apiRoot/admin/support-contact'),
+          headers: headers,
+          body: jsonEncode(body))));
+  static Future<List<dynamic>> adminDeletionRequests() async {
+    final data = _decode(await http.get(
+        Uri.parse('$apiRoot/admin/deletion-requests'), headers: headers));
+    final v = data is Map ? data['requests'] : data;
+    return v is List ? v : <dynamic>[];
+  }
+
+  static Future<void> resolveDeletionRequest(String id,
+          {required bool accept}) async =>
+      _decode(await http.patch(
+          Uri.parse(
+              '$apiRoot/admin/deletion-requests/$id/${accept ? 'accept' : 'reject'}'),
+          headers: headers,
+          body: jsonEncode(const <String, dynamic>{})));
   static Future<List<dynamic>> pendingAccounts() async {
     final d = _decode(await http
         .get(Uri.parse('$apiRoot/admin/accounts/pending'), headers: headers));
@@ -3142,12 +3193,23 @@ class _ProfilePageState extends State<ProfilePage> {
   bool saving = false;
   bool requestingDeletion = false;
   Map<String, dynamic>? deletionRequest;
+  Map<String, dynamic> support = {'phone': defaultSupportPhone, 'email': ''};
   String? error;
   @override
   void initState() {
     super.initState();
     final existing = widget.user['deletionRequest'];
     if (existing is Map) deletionRequest = Map<String, dynamic>.from(existing);
+    _loadSupport();
+  }
+
+  Future<void> _loadSupport() async {
+    try {
+      final data = await Api.supportContact();
+      if (mounted) setState(() => support = data);
+    } catch (_) {
+      // Keep the built-in default support number when the server is unreachable.
+    }
   }
   @override
   void dispose() {
@@ -3198,7 +3260,11 @@ class _ProfilePageState extends State<ProfilePage> {
   }
 
   Future<void> requestAccountDeletion() async {
-    final role = widget.user['role'] == 'delivery' ? 'Delivery Partner' : 'Seller';
+    final role = switch ('${widget.user['role'] ?? ''}') {
+      'delivery' => 'Delivery Partner',
+      'customer' => 'Customer',
+      _ => 'Seller',
+    };
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -3276,7 +3342,61 @@ class _ProfilePageState extends State<ProfilePage> {
                     child: CircularProgressIndicator(strokeWidth: 2))
                 : const Icon(Icons.save_outlined),
             label: const Text('Save profile')),
-        if (['retailer', 'delivery'].contains(widget.user['role'])) ...[
+        const SizedBox(height: 28),
+        const Divider(),
+        const SizedBox(height: 12),
+        Text('Customer support',
+            style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                  color: navy,
+                  fontWeight: FontWeight.w700,
+                )),
+        const SizedBox(height: 6),
+        Card(
+            child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                  Row(children: [
+                    const CircleAvatar(
+                        backgroundColor: Color(0xFFEAF2FF),
+                        child: Icon(Icons.support_agent_outlined, color: blue)),
+                    const SizedBox(width: 12),
+                    Expanded(
+                        child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                          const Text('Need help with an order?',
+                              style: TextStyle(fontWeight: FontWeight.w800)),
+                          const SizedBox(height: 3),
+                          Text(
+                              'Call us directly or send an email. Support hours: 9 AM - 7 PM.',
+                              style: TextStyle(
+                                  color: Colors.black54, fontSize: 12)),
+                        ])),
+                  ]),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                          style: FilledButton.styleFrom(backgroundColor: navy),
+                          onPressed: () =>
+                              _callPhone(context, '${support['phone'] ?? defaultSupportPhone}'),
+                          icon: const Icon(Icons.call),
+                          label:
+                              Text('Call ${support['phone'] ?? defaultSupportPhone}'))),
+                  if ('${support['email'] ?? ''}'.trim().isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                            onPressed: () =>
+                                _sendEmail(context, '${support['email']}'),
+                            icon: const Icon(Icons.email_outlined),
+                            label: Text('${support['email']}'))),
+                  ],
+                ]))),
+        if (['retailer', 'customer', 'delivery'].contains(widget.user['role'])) ...[
           const SizedBox(height: 28),
           const Divider(),
           const SizedBox(height: 12),
@@ -3840,7 +3960,17 @@ class _OrdersPageState extends State<OrdersPage> {
               Text(total,
                   style: const TextStyle(
                       color: navy, fontWeight: FontWeight.w900, fontSize: 16)),
-              const SizedBox(height: 8),
+              if ((widget.adminMode || widget.deliveryMode) &&
+                  o['retailer'] is Map &&
+                  RegExp(r'^\+?[0-9]{6,15}$')
+                      .hasMatch('${o['retailer']['phone'] ?? ''}'.trim()))
+                IconButton(
+                    tooltip: 'Call ${o['retailer']['name'] ?? 'customer'}',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () =>
+                        _callPhone(context, '${o['retailer']['phone']}'),
+                    icon: Icon(Icons.call, color: Colors.green.shade700)),
+              const SizedBox(height: 4),
               const Icon(Icons.chevron_right_rounded, color: blue)
             ])
           ]),
@@ -3934,12 +4064,31 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
   Map<String, dynamic> get order => widget.order;
   String get orderId => '${order['id'] ?? order['_id'] ?? ''}';
   String get status => '${order['status'] ?? 'pending'}';
+  DateTime? get deliveredAt => DateTime.tryParse(
+      '${order['deliveredAt'] ?? order['updatedAt'] ?? ''}');
   bool get returnWindowOpen {
-    final deliveredAt = DateTime.tryParse(
-        '${order['deliveredAt'] ?? order['updatedAt'] ?? ''}');
-    if (deliveredAt == null) return false;
-    final age = DateTime.now().difference(deliveredAt);
+    final delivered = deliveredAt;
+    if (delivered == null) return false;
+    final age = DateTime.now().difference(delivered);
     return age >= Duration.zero && age <= const Duration(days: 7);
+  }
+
+  // The order stores a non-refundable snapshot of every item at purchase time,
+  // so toggling the product later cannot unlock or block old orders.
+  bool get hasNonRefundable =>
+      items.whereType<Map>().any((item) => item['nonRefundable'] == true);
+  int get returnDaysLeft {
+    final delivered = deliveredAt;
+    if (delivered == null) return 0;
+    final age = DateTime.now().difference(delivered);
+    if (age <= Duration.zero) return 7;
+    return 7 - age.inDays;
+  }
+  String get returnWindowEndsLabel {
+    final delivered = deliveredAt;
+    if (delivered == null) return '';
+    final ends = delivered.add(const Duration(days: 7));
+    return '${ends.day}/${ends.month}/${ends.year}';
   }
 
   List<dynamic> get items =>
@@ -4122,6 +4271,32 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
         ]),
       );
 
+  Widget _phoneRow(String value) {
+    final phone = value.trim();
+    final callable = RegExp(r'^\+?[0-9]{6,15}$').hasMatch(phone);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const Icon(Icons.phone_outlined, size: 19, color: blue),
+        const SizedBox(width: 8),
+        const SizedBox(
+            width: 62,
+            child: Text('Phone',
+                style: TextStyle(
+                    color: Colors.black54, fontWeight: FontWeight.w600))),
+        Expanded(
+            child: Text(phone.isEmpty ? 'Phone not available' : phone,
+                style: const TextStyle(fontWeight: FontWeight.w700))),
+        if (callable)
+          IconButton(
+              tooltip: 'Call $phone',
+              visualDensity: VisualDensity.compact,
+              onPressed: () => _callPhone(context, phone),
+              icon: Icon(Icons.call, color: Colors.green.shade700, size: 21)),
+      ]),
+    );
+  }
+
   Future<void> _dispatch() async {
     final accounts = await Api.adminDeliveryAccounts();
     final available = accounts
@@ -4258,8 +4433,7 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
                           const SizedBox(height: 10),
                           _contactRow(Icons.person_outline, 'Name',
                               '${retailer['name'] ?? 'Seller'}'),
-                          _contactRow(Icons.phone_outlined, 'Phone',
-                              '${retailer['phone'] ?? 'Phone not available'}'),
+                          _phoneRow('${retailer['phone'] ?? ''}'),
                           if ('${retailer['address'] ?? ''}'.trim().isNotEmpty)
                             _contactRow(Icons.home_outlined, 'Address',
                                 '${retailer['address']}'),
@@ -4278,8 +4452,7 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
                                 Icons.person_pin_circle_outlined,
                                 'Name',
                                 '${order['deliveryAgent']['name'] ?? 'Delivery partner'}'),
-                            _contactRow(Icons.phone_outlined, 'Phone',
-                                '${order['deliveryAgent']['phone'] ?? 'Phone not available'}'),
+                            _phoneRow('${order['deliveryAgent']['phone'] ?? ''}'),
                             if ('${order['deliveryAgent']['area'] ?? ''}'
                                 .trim()
                                 .isNotEmpty)
@@ -4338,7 +4511,7 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
                                   const SizedBox(width: 10),
                                   Expanded(
                                       child: Text(
-                                          '${item['name'] ?? 'Product'}\n${item['packaging'] ?? ''} • Qty ${item['quantity'] ?? 1}',
+                                          '${item['name'] ?? 'Product'}\n${item['packaging'] ?? ''} • Qty ${item['quantity'] ?? 1}${item['nonRefundable'] == true ? '\nNon-refundable' : ''}',
                                           style: const TextStyle(
                                               fontWeight: FontWeight.w600))),
                                   Text(
@@ -4385,18 +4558,41 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
             if (!widget.adminMode &&
                 !widget.deliveryMode &&
                 status == 'delivered' &&
+                (rr['status'] == null || rr['status'] == 'none') &&
+                hasNonRefundable)
+              const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 8),
+                  child: Text(
+                      'This order contains non-refundable items. Return and refund are not available for this order.',
+                      style: TextStyle(
+                          color: Colors.redAccent,
+                          fontWeight: FontWeight.w700))),
+            if (!widget.adminMode &&
+                !widget.deliveryMode &&
+                status == 'delivered' &&
                 returnWindowOpen &&
-                (rr['status'] == null || rr['status'] == 'none'))
+                !hasNonRefundable &&
+                (rr['status'] == null || rr['status'] == 'none')) ...[
+              Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                      'Return window: ${returnDaysLeft <= 0 ? 'last' : '$returnDaysLeft day${returnDaysLeft == 1 ? '' : 's'}'} left (until ${returnWindowEndsLabel.isEmpty ? '7 days after delivery' : returnWindowEndsLabel}).',
+                      style: const TextStyle(
+                          color: Colors.black54,
+                          fontWeight: FontWeight.w700))),
               _action('Return item', Icons.assignment_return_outlined,
                   _requestReturn),
+            ],
             if (!widget.adminMode &&
                 !widget.deliveryMode &&
                 status == 'delivered' &&
                 !returnWindowOpen &&
+                !hasNonRefundable &&
                 (rr['status'] == null || rr['status'] == 'none'))
               const Padding(
                   padding: EdgeInsets.symmetric(vertical: 8),
-                  child: Text('The seven-day return window has expired.',
+                  child: Text(
+                      'The seven-day return window has expired. Return and cancel options are no longer available for this order.',
                       style: TextStyle(color: Colors.black54))),
             if (rr['status'] != null && rr['status'] != 'none')
               Padding(
@@ -4860,6 +5056,20 @@ class _ProductListPageState extends State<ProductListPage> {
                       Text(
                           '₹${_productPrice(p)} • ${p['stockUnits'] ?? 0} pieces',
                           style: const TextStyle(fontSize: 12)),
+                      if (p['nonRefundable'] == true)
+                        Padding(
+                            padding: const EdgeInsets.only(top: 5),
+                            child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 8, vertical: 3),
+                                decoration: BoxDecoration(
+                                    color: const Color(0xFFFFEEEE),
+                                    borderRadius: BorderRadius.circular(20)),
+                                child: const Text('NON-REFUNDABLE',
+                                    style: TextStyle(
+                                        color: Colors.red,
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w800)))),
                     ]),
               ),
             ),
@@ -4928,6 +5138,27 @@ class _ProductListPageState extends State<ProductListPage> {
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
                               color: Colors.black87, height: 1.3))
+                    ],
+                    if (p['nonRefundable'] == true) ...[
+                      const SizedBox(height: 8),
+                      Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 9, vertical: 4),
+                          decoration: BoxDecoration(
+                              color: const Color(0xFFFFEEEE),
+                              borderRadius: BorderRadius.circular(20)),
+                          child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.block,
+                                    size: 13, color: Colors.redAccent),
+                                SizedBox(width: 4),
+                                Text('NON-REFUNDABLE',
+                                    style: TextStyle(
+                                        color: Colors.red,
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w800))
+                              ])),
                     ],
                   ])),
               Container(
@@ -5860,6 +6091,7 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
   late final TextEditingController name, category, description, mrp, wholesale, stock;
   late List<_PackInput> packs;
   late String audience;
+  late bool nonRefundable;
   late List<String> imageUrls;
   Uint8List? previewBytes;
   bool busy = false;
@@ -5890,6 +6122,7 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
     wholesale = TextEditingController(text: _rupees(p['wholesalePricePaise']));
     stock = TextEditingController(text: '${p['stockUnits'] ?? ''}');
     audience = '${p['audience'] ?? 'retailer'}';
+    nonRefundable = p['nonRefundable'] == true;
     imageUrls = _initialImageUrls();
     final offer = p['scratchOffer'] is Map ? Map<String, dynamic>.from(p['scratchOffer']) : <String, dynamic>{};
     final saved = p['packaging'];
@@ -5931,7 +6164,8 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
       final selectedUrls = imageUrls.where((u) => u.isNotEmpty).take(3).toList();
       final body = <String, dynamic>{
         'name': name.text.trim(), 'category': category.text.trim(), 'description': description.text.trim(),
-        'audience': audience, 'mrpPaise': ((num.tryParse(mrp.text.trim()) ?? 0) * 100).round(),
+        'audience': audience, 'nonRefundable': nonRefundable,
+        'mrpPaise': ((num.tryParse(mrp.text.trim()) ?? 0) * 100).round(),
         'wholesalePricePaise': ((num.tryParse(wholesale.text.trim()) ?? 0) * 100).round(),
         'stockUnits': int.tryParse(stock.text.trim()) ?? 0,
         'packaging': packageRows, 'imageUrls': selectedUrls,
@@ -5952,6 +6186,8 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
       if (busy && previewBytes != null) ...[const SizedBox(height:8),LinearProgressIndicator(value:uploadProgress==0?null:uploadProgress),Text('Uploading ${(uploadProgress*100).round()}%',textAlign:TextAlign.center)],
       const SizedBox(height:14), _input(name,'Product name',required:true), const SizedBox(height:10), _input(category,'Category',required:true), const SizedBox(height:10), _input(description,'Description',lines:3), const SizedBox(height:10),
       DropdownButtonFormField<String>(value:audience,decoration:const InputDecoration(labelText:'Catalogue audience'),items:const [DropdownMenuItem(value:'retailer',child:Text('Seller / Retailer catalogue')),DropdownMenuItem(value:'customer',child:Text('Customer catalogue'))],onChanged:busy?null:(v)=>setState(()=>audience=v??'retailer')),
+      const SizedBox(height:10), SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('Non-refundable product'),subtitle:const Text('On karo to is product ka order return ya refund available nahi hoga. Ye order lagne ke waqt order mein save hota hai.'),value:nonRefundable,onChanged:busy?null:(v)=>setState(()=>nonRefundable=v)),
+      if (nonRefundable) Padding(padding:const EdgeInsets.only(left:4,bottom:6,top:0),child:Row(children:const [Icon(Icons.block,color:Colors.redAccent,size:17),SizedBox(width:6),Expanded(child:Text('Non-refundable badge product card par dikhega',style:TextStyle(color:Colors.redAccent,fontSize:12,fontWeight:FontWeight.w700)))])),
       const SizedBox(height:10), Row(children:[Expanded(child:_input(mrp,'MRP (₹)',numeric:true,required:true)),const SizedBox(width:10),Expanded(child:_input(wholesale,'Wholesale price (₹)',numeric:true,required:true))]),const SizedBox(height:10),_input(stock,'Stock units',numeric:true,required:true),
       const SizedBox(height:18), Row(children:[const Expanded(child:Text('Package options / prices',style:TextStyle(fontWeight:FontWeight.bold,fontSize:16))),TextButton.icon(onPressed:busy?null:()=>setState(()=>packs.add(_PackInput(name:'',units:'',price:''))),icon:const Icon(Icons.add),label:const Text('Add option'))]),
       for(var i=0;i<packs.length;i++) ...[
@@ -6116,8 +6352,343 @@ class SettingsPage extends StatelessWidget {
                       const Text('Create, edit or delete discount coupons'),
                   onTap: () => Navigator.push(context,
                       MaterialPageRoute(builder: (_) => const CouponPage())))),
+          const SizedBox(height: 12),
+          Card(
+              child: ListTile(
+                  leading: const Icon(Icons.person_remove_outlined,
+                      color: Colors.redAccent),
+                  title: const Text('Account deletion requests'),
+                  subtitle: const Text(
+                      'Retailer and customer requests to delete their account and data'),
+                  onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                          builder: (_) => const AdminDeletionRequestsPage())))),
+          const SizedBox(height: 12),
+          Card(
+              child: ListTile(
+                  leading: const Icon(Icons.support_agent_outlined, color: blue),
+                  title: const Text('Customer support contact'),
+                  subtitle:
+                      const Text('Support phone number and email shown in the app'),
+                  onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                          builder: (_) => const AdminSupportContactPage())))),
         ],
       );
+}
+
+class AdminDeletionRequestsPage extends StatefulWidget {
+  const AdminDeletionRequestsPage({super.key});
+  @override
+  State<AdminDeletionRequestsPage> createState() =>
+      _AdminDeletionRequestsPageState();
+}
+
+class _AdminDeletionRequestsPageState extends State<AdminDeletionRequestsPage> {
+  List<dynamic> requests = [];
+  bool loading = true;
+  bool busy = false;
+  String? error;
+
+  @override
+  void initState() {
+    super.initState();
+    load();
+  }
+
+  Future<void> load() async {
+    try {
+      requests = await Api.adminDeletionRequests();
+      error = null;
+    } catch (e) {
+      error = '$e';
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  Future<void> _resolve(Map request, bool accept) async {
+    final id = '${request['id'] ?? request['_id'] ?? ''}';
+    final name = '${request['name'] ?? 'account'}';
+    final role = _roleLabel('${request['role'] ?? ''}');
+    final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+                title: Text(accept
+                    ? 'Delete $role account?'
+                    : 'Reject deletion request?'),
+                content: Text(accept
+                    ? '"$name" ka account aur personal data permanently delete ho jayega. Order history anonymised rahegi. Ye aage undo nahi ho sakta.'
+                    : '"$name" ki deletion request reject ho jayegi aur user dobara request kar sakta hai.'),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(c, false),
+                      child: const Text('Cancel')),
+                  FilledButton(
+                      style: FilledButton.styleFrom(
+                          backgroundColor:
+                              accept ? Colors.red.shade700 : navy),
+                      onPressed: () => Navigator.pop(c, true),
+                      child: Text(accept ? 'Delete account' : 'Reject request'))
+                ]));
+    if (confirmed != true || id.isEmpty) return;
+    setState(() => busy = true);
+    try {
+      await Api.resolveDeletionRequest(id, accept: accept);
+      await load();
+      if (mounted) {
+        _snack(context, accept
+            ? 'Account deleted and data removed'
+            : 'Deletion request rejected');
+      }
+    } catch (e) {
+      if (mounted) _snack(context, '$e');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  String _roleLabel(String role) => switch (role) {
+        'retailer' => 'Retailer',
+        'customer' => 'Customer',
+        'delivery' => 'Delivery partner',
+        _ => 'User',
+      };
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+      backgroundColor: const Color(0xFFF7F9FC),
+      appBar: AppBar(
+          title: const Text('Deletion requests'),
+          backgroundColor: navy,
+          foregroundColor: Colors.white),
+      body: RefreshIndicator(
+          onRefresh: load,
+          child: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 18, 16, 30),
+              children: [
+                const Text('Account deletion requests',
+                    style: TextStyle(
+                        fontSize: 22, fontWeight: FontWeight.w900, color: navy)),
+                const SizedBox(height: 6),
+                const Text(
+                    'Retailers, customers and delivery partners who asked to delete their account. Accept to permanently delete the account and personal data.'),
+                const SizedBox(height: 16),
+                if (loading) const Center(child: CircularProgressIndicator()),
+                if (error != null)
+                  Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Text(error!,
+                          style: const TextStyle(color: Colors.red))),
+                if (!loading && error == null && requests.isEmpty)
+                  const Card(
+                      child: Padding(
+                          padding: EdgeInsets.all(20),
+                          child: Text(
+                              'No pending account deletion requests right now.'))),
+                for (final raw in requests.whereType<Map>())
+                  Builder(builder: (_) {
+                    final request = Map<String, dynamic>.from(raw);
+                    final deletion = request['deletionRequest'] is Map
+                        ? Map<String, dynamic>.from(request['deletionRequest'])
+                        : <String, dynamic>{};
+                    final phone = '${request['phone'] ?? ''}';
+                    final requestedAt =
+                        DateTime.tryParse('${deletion['requestedAt'] ?? ''}');
+                    return Card(
+                        margin: const EdgeInsets.only(bottom: 12),
+                        child: Padding(
+                            padding: const EdgeInsets.all(14),
+                            child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(children: [
+                                    CircleAvatar(
+                                        backgroundColor: const Color(0xFFFFEEEE),
+                                        child: const Icon(
+                                            Icons.person_remove_outlined,
+                                            color: Colors.redAccent)),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                        child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                          Text(
+                                              '${request['name'] ?? 'Account'} • ${_roleLabel('${request['role'] ?? ''}')}',
+                                              style: const TextStyle(
+                                                  fontWeight: FontWeight.w800,
+                                                  fontSize: 15,
+                                                  color: navy)),
+                                          const SizedBox(height: 3),
+                                          Text(
+                                              requestedAt == null
+                                                  ? 'Request date unknown'
+                                                  : 'Requested ${_dateTimeLabel(deletion['requestedAt'])}',
+                                              style: const TextStyle(
+                                                  color: Colors.black54,
+                                                  fontSize: 12)),
+                                        ])),
+                                    if (phone.trim().isNotEmpty)
+                                      IconButton(
+                                          tooltip: 'Call ${request['name'] ?? ''}',
+                                          onPressed: busy
+                                              ? null
+                                              : () =>
+                                                  _callPhone(context, phone),
+                                          icon: const Icon(Icons.call,
+                                              color: Colors.green)),
+                                  ]),
+                                  if (phone.trim().isNotEmpty)
+                                    Padding(
+                                        padding:
+                                            const EdgeInsets.only(top: 4),
+                                        child: Text(phone,
+                                            style: const TextStyle(
+                                                fontWeight: FontWeight.w700))),
+                                  const SizedBox(height: 12),
+                                  Row(children: [
+                                    Expanded(
+                                        child: FilledButton.icon(
+                                            style: FilledButton.styleFrom(
+                                                backgroundColor: navy),
+                                            onPressed: busy
+                                                ? null
+                                                : () => _resolve(
+                                                    request, false),
+                                            icon: const Icon(
+                                                Icons.close),
+                                            label:
+                                                const Text('Reject'))),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                        child: FilledButton.icon(
+                                            style: FilledButton.styleFrom(
+                                                backgroundColor: Colors
+                                                    .red.shade700),
+                                            onPressed: busy
+                                                ? null
+                                                : () =>
+                                                    _resolve(request, true),
+                                            icon: const Icon(
+                                                Icons.delete_forever),
+                                            label: const Text(
+                                                'Accept & delete'))),
+                                  ]),
+                                ])));
+                  }),
+              ])));
+}
+
+class AdminSupportContactPage extends StatefulWidget {
+  const AdminSupportContactPage({super.key});
+  @override
+  State<AdminSupportContactPage> createState() =>
+      _AdminSupportContactPageState();
+}
+
+class _AdminSupportContactPageState extends State<AdminSupportContactPage> {
+  final phone = TextEditingController();
+  final email = TextEditingController();
+  bool loading = true;
+  bool busy = false;
+  String? error;
+
+  @override
+  void initState() {
+    super.initState();
+    load();
+  }
+
+  @override
+  void dispose() {
+    phone.dispose();
+    email.dispose();
+    super.dispose();
+  }
+
+  Future<void> load() async {
+    try {
+      final data = await Api.supportContact();
+      phone.text = '${data['phone'] ?? defaultSupportPhone}';
+      email.text = '${data['email'] ?? ''}';
+      error = null;
+    } catch (e) {
+      error = '$e';
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  Future<void> save() async {
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      await Api.saveSupportContact(
+          {'phone': phone.text.trim(), 'email': email.text.trim()});
+      if (mounted) _snack(context, 'Support contact saved');
+    } catch (e) {
+      if (mounted) setState(() => error = '$e');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+      backgroundColor: const Color(0xFFF7F9FC),
+      appBar: AppBar(
+          title: const Text('Support contact'),
+          backgroundColor: navy,
+          foregroundColor: Colors.white),
+      body: loading
+          ? const Center(child: CircularProgressIndicator())
+          : ListView(padding: const EdgeInsets.all(18), children: [
+              const Text('Customer support contact',
+                  style: TextStyle(
+                      fontSize: 22, fontWeight: FontWeight.w900, color: navy)),
+              const SizedBox(height: 6),
+              const Text(
+                  'Ye phone number aur email retailer aur customer app mein "Customer support" section mein dikhega. Call button direct phone dialer khol dega.'),
+              const SizedBox(height: 18),
+              TextField(
+                  controller: phone,
+                  keyboardType: TextInputType.phone,
+                  decoration: const InputDecoration(
+                      labelText: 'Support phone number',
+                      prefixIcon: Icon(Icons.phone_outlined),
+                      hintText: 'e.g. $defaultSupportPhone')),
+              const SizedBox(height: 12),
+              TextField(
+                  controller: email,
+                  keyboardType: TextInputType.emailAddress,
+                  decoration: const InputDecoration(
+                      labelText: 'Support email (optional)',
+                      prefixIcon: Icon(Icons.email_outlined),
+                      hintText: 'support@example.com')),
+              if (error != null)
+                Padding(
+                    padding: const EdgeInsets.only(top: 12),
+                    child: Text(error!,
+                        style: const TextStyle(color: Colors.red))),
+              const SizedBox(height: 20),
+              FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                      backgroundColor: navy,
+                      padding: const EdgeInsets.symmetric(vertical: 14)),
+                  onPressed: busy ? null : save,
+                  icon: busy
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.save_outlined),
+                  label: const Text('Save support contact')),
+            ]));
 }
 
 class SellerCouponsPage extends StatefulWidget {
