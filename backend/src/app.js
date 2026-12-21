@@ -709,7 +709,10 @@ const productSchema = z.object({
 });
 
 app.get('/api/products/public', async (_, res) => {
-  const products = await Product.find({ active: true, audience: 'customer' }).select('-stockUnits -wholesalePricePaise').sort({ name: 1 }).lean();
+  // Legacy products created before the audience field existed have no audience
+  // value; treat them as shared catalogue items so the guest storefront is not
+  // empty. Products explicitly marked for the seller catalogue stay hidden.
+  const products = await Product.find({ active: true, $or: [{ audience: 'customer' }, { audience: null }] }).select('-stockUnits -wholesalePricePaise').sort({ name: 1 }).lean();
   res.json(products);
 });
 
@@ -722,7 +725,7 @@ app.get('/api/products', auth, allow('admin', 'retailer', 'customer'), async (re
   const minPrice = Number.parseInt(`${req.query.minPricePaise || ''}`, 10);
   const maxPrice = Number.parseInt(`${req.query.maxPricePaise || ''}`, 10);
   if (req.user.role === 'retailer') filter.$or = [{ audience: 'retailer' }, { audience: { $exists: false } }];
-  else if (req.user.role === 'customer') filter.audience = 'customer';
+  else if (req.user.role === 'customer') filter.$or = [{ audience: 'customer' }, { audience: null }];
   else if (['customer', 'retailer'].includes(audience)) filter.audience = audience;
   if (search) filter.$and = [{ $or: [{ name: { $regex: search, $options: 'i' } }, { category: { $regex: search, $options: 'i' } }] }];
   if (Number.isInteger(minPrice) || Number.isInteger(maxPrice)) {
@@ -796,7 +799,7 @@ app.patch('/api/admin/coupons/:id', auth, allow('admin'), async (req, res) => { 
 app.delete('/api/admin/coupons/:id', auth, allow('admin'), async (req, res) => { const coupon = await Coupon.findByIdAndDelete(req.params.id); if (!coupon) return res.status(404).json({ error: 'Coupon not found' }); res.json({ ok: true }); });
 
 app.get('/api/dashboard-summary', auth, allow('retailer', 'customer'), async (req, res) => {
-  const audienceFilter = req.user.role === 'customer' ? { active: true, audience: 'customer' } : { active: true, $or: [{ audience: 'retailer' }, { audience: { $exists: false } }] };
+  const audienceFilter = req.user.role === 'customer' ? { active: true, $or: [{ audience: 'customer' }, { audience: null }] } : { active: true, $or: [{ audience: 'retailer' }, { audience: { $exists: false } }] };
   const [productCount, stock, orderCount] = await Promise.all([
     Product.countDocuments(audienceFilter),
     Product.aggregate([{ $match: audienceFilter }, { $group: { _id: null, stockUnits: { $sum: { $ifNull: ['$stockUnits', 0] } } } }]),
