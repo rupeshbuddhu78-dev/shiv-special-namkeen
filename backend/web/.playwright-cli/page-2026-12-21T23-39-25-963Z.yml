@@ -1,0 +1,126 @@
+- generic [active] [ref=e1]:
+  - generic [ref=e3]: Failed to fetch
+  - banner [ref=e4]:
+    - generic [ref=e5]:
+      - link "Shiv Special Namkeen home" [ref=e6] [cursor=pointer]:
+        - /url: "#catalog"
+        - img "Shiv Special logo" [ref=e7]
+        - generic [ref=e8]:
+          - strong [ref=e9]: Shiv Special
+          - generic [ref=e10]: Namkeen & Snacks
+      - navigation [ref=e11]:
+        - link "Shop" [ref=e12] [cursor=pointer]:
+          - /url: "#catalog"
+        - link "My orders" [ref=e13] [cursor=pointer]:
+          - /url: /orders.html
+        - link "Account" [ref=e14] [cursor=pointer]:
+          - /url: /account.html
+        - link "Coupons" [ref=e15] [cursor=pointer]:
+          - /url: /coupons.html
+        - link "Our story" [ref=e16] [cursor=pointer]:
+          - /url: "#about"
+      - generic [ref=e17]:
+        - button "Search" [ref=e18] [cursor=pointer]: ⌕
+        - button "Cart 0" [ref=e19] [cursor=pointer]
+        - button "Sign in" [ref=e20] [cursor=pointer]
+  - main [ref=e21]:
+    - generic [ref=e22]:
+      - generic [ref=e23]:
+        - text: The taste of home, packed with pride
+        - heading "Crunchy joy. Every single bite." [level=1] [ref=e24]:
+          - text: Crunchy joy.
+          - emphasis [ref=e25]: Every single bite.
+        - paragraph [ref=e26]: Authentic Indian namkeen made for homes, retailers and celebrations across Samastipur.
+        - generic [ref=e27]:
+          - link "Explore the collection →" [ref=e28] [cursor=pointer]:
+            - /url: "#catalog"
+            - text: Explore the collection
+            - generic [ref=e29]: →
+          - generic [ref=e30]:
+            - text: ★ ★ ★ ★ ★
+            - generic [ref=e31]: Loved by local families
+      - generic [ref=e32]:
+        - img "Shiv Special namkeen and crunchy mixture assortment" [ref=e33]
+        - generic [ref=e34]:
+          - text: 100%
+          - generic [ref=e35]: fresh batches
+        - generic [ref=e36]:
+          - text: Made with
+          - text: care
+    - generic [ref=e38]:
+      - generic [ref=e39]:
+        - generic [ref=e40]: "01"
+        - generic [ref=e41]:
+          - text: Freshly packed
+          - text: every week
+      - generic [ref=e42]:
+        - generic [ref=e43]: "02"
+        - generic [ref=e44]:
+          - text: Made in
+          - text: Samastipur, Bihar
+      - generic [ref=e45]:
+        - generic [ref=e46]: "03"
+        - generic [ref=e47]:
+          - text: Reliable delivery
+          - text: to your doorstep
+      - generic [ref=e48]:
+        - generic [ref=e49]: "04"
+        - generic [ref=e50]:
+          - text: Wholesale friendly
+          - text: better value
+    - generic [ref=e51]:
+      - generic [ref=e52]:
+        - generic [ref=e53]:
+          - text: Our favourites
+          - heading "Pick your perfect crunch" [level=2] [ref=e54]
+        - generic [ref=e55]:
+          - generic [ref=e56]:
+            - generic [ref=e57]: ⌕
+            - textbox "Search namkeen..." [ref=e58]
+          - combobox [ref=e59]:
+            - option "All categories" [selected]
+      - generic [ref=e61]: Catalog is taking a short break. Please refresh in a moment.
+    - generic [ref=e62]:
+      - generic [ref=e63]: “
+      - generic [ref=e64]:
+        - paragraph [ref=e65]: “The flavour is nostalgic, the quality is dependable, and every packet feels like it was made for our family.”
+        - text: — A Shiv Special customer
+      - generic [ref=e66]: ✦
+    - generic [ref=e67]:
+      - generic [ref=e68]:
+        - text: From our kitchen to your counter
+        - heading "Good food brings people together." [level=2] [ref=e69]:
+          - text: Good food brings
+          - emphasis [ref=e70]: people together.
+      - paragraph [ref=e71]: "Whether you are stocking your shop or filling your evening chai table, we keep things simple: honest ingredients, careful packing and a taste you can come back to."
+  - contentinfo [ref=e72]:
+    - generic [ref=e73]:
+      - img "Shiv Special logo" [ref=e74]
+      - generic [ref=e75]:
+        - strong [ref=e76]: Shiv Special
+        - generic [ref=e77]: Namkeen & Snacks
+    - paragraph [ref=e78]: Fresh taste. Trusted supply.
+    - generic [ref=e79]:
+      - generic [ref=e80]: "Customer support:"
+      - link "📞 9835638346" [ref=e81] [cursor=pointer]:
+        - /url: tel:9835638346
+    - link "Privacy Policy" [ref=e82] [cursor=pointer]:
+      - /url: /privacy.html
+    - link "Delete Account" [ref=e83] [cursor=pointer]:
+      - /url: /delete-account
+    - generic [ref=e84]: © 2026 Shiv Special Namkeen
+  - complementary [ref=e85]:
+    - generic [ref=e86]:
+      - generic [ref=e87]:
+        - text: Your basket
+        - heading "Ready to crunch?" [level=3] [ref=e88]
+      - button "×" [ref=e89] [cursor=pointer]
+    - generic [ref=e91]: Your basket is waiting for something delicious.
+    - generic [ref=e92]:
+      - generic [ref=e93]:
+        - generic [ref=e94]: Subtotal
+        - strong [ref=e95]: ₹0
+      - button "Continue to checkout →" [ref=e96] [cursor=pointer]:
+        - text: Continue to checkout
+        - generic [ref=e97]: →
+      - generic [ref=e98]: Secure checkout • Cash on delivery & Cashfree UPI

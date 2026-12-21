@@ -40,3 +40,6 @@ main{display:block;width:100%;max-width:100%;overflow:hidden}.bottom-story{width
 .web-support-form label{font-size:12px;color:var(--muted)}
 .web-support-form input{display:block;width:100%;border:1px solid var(--line);border-radius:10px;padding:11px;margin-top:6px;outline:0}
 .web-offer-toggle{display:flex;gap:9px;align-items:center;font-size:12px;color:var(--muted);margin:12px 0}
+.toast{animation:toast-in .28s cubic-bezier(.2,.8,.3,1)}
+.toast.leaving{opacity:0;transform:translateY(10px);transition:.4s ease}
+@keyframes toast-in{from{opacity:0;transform:translateY(16px) scale(.96)}to{opacity:1;transform:none}}

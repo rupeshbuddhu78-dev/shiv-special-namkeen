@@ -33,7 +33,10 @@ app.use(helmet({
     directives: {
       defaultSrc: ["'self'"],
       baseUri: ["'self'"],
-      connectSrc: ["'self'", 'https://*.cashfree.com'],
+      // The storefront is also served from www.shivspecialnamkeen.tech while the
+      // API lives on api.shivspecialnamkeen.tech, so the API origin must be
+      // allowed here or every fetch from the website is blocked by the browser.
+      connectSrc: ["'self'", 'https://*.cashfree.com', 'https://api.shivspecialnamkeen.tech'],
       fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
       formAction: ["'self'", 'https://*.cashfree.com'],
       frameAncestors: ["'self'"],
