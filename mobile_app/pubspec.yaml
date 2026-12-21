@@ -1,7 +1,7 @@
 name: shiv_special_namkeen
 description: Single Flutter app for admin, retailer and delivery roles.
 publish_to: none
-version: 0.0.0+1
+version: 0.0.0+2
 environment: {sdk: '>=3.3.0 <4.0.0'}
 dependencies:
   flutter: {sdk: flutter}
@@ -25,3 +25,4 @@ flutter:
   assets:
     - assets/images/shiv-special-namkeen-logo-small.webp
     - assets/images/shiv-special-namkeen-logo-app.webp
+    - assets/images/shiv-special-namkeen-appicon.webp
