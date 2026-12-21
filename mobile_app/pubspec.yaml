@@ -24,3 +24,4 @@ flutter:
   uses-material-design: true
   assets:
     - assets/images/shiv-special-namkeen-logo-small.webp
+    - assets/images/shiv-special-namkeen-logo-app.webp

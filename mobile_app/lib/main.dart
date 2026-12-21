@@ -1066,7 +1066,7 @@ class _LoginPageState extends State<LoginPage> {
                             child: ClipRRect(
                                 borderRadius: BorderRadius.circular(19),
                                 child: Image.asset(
-                                    'assets/images/shiv-special-namkeen-logo-small.webp',
+                                    'assets/images/shiv-special-namkeen-logo-app.webp',
                                     width: 112,
                                     height: 112,
                                     fit: BoxFit.cover)))),
@@ -2175,7 +2175,7 @@ class _DashboardHomeState extends State<DashboardHome> {
                 child: ClipRRect(
                     borderRadius: BorderRadius.circular(14),
                     child: Image.asset(
-                        'assets/images/shiv-special-namkeen-logo-small.webp',
+                        'assets/images/shiv-special-namkeen-logo-app.webp',
                         fit: BoxFit.cover))),
             const SizedBox(width: 12),
             const Expanded(
@@ -2709,7 +2709,7 @@ class _DashboardHomeState extends State<DashboardHome> {
                       child: ClipRRect(
                           borderRadius: BorderRadius.circular(14),
                           child: Image.asset(
-                              'assets/images/shiv-special-namkeen-logo-small.webp',
+                              'assets/images/shiv-special-namkeen-logo-app.webp',
                               fit: BoxFit.cover))),
                   const SizedBox(width: 12),
                   Expanded(
