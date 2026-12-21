@@ -61,7 +61,7 @@
   async function uploadAdminImage(file) {
     const body = new FormData(); body.append('folder','products'); body.append('image',file);
     const headers = state.token ? {Authorization:`Bearer ${state.token}`} : {};
-    const response = await fetch('/api/uploads/image',{method:'POST',headers,body});
+    const response = await fetch('https://api.shivspecialnamkeen.tech/api/uploads/image',{method:'POST',headers,body});
     let data={}; try { data=await response.json(); } catch {}
     if (!response.ok || !data.url) throw Error(data.error || 'Photo upload failed');
     return data.url;

@@ -1,4 +1,4 @@
-const API='/api';
+const API='https://api.shivspecialnamkeen.tech/api';
 const token=localStorage.getItem('shiv_token');
 let user=JSON.parse(localStorage.getItem('shiv_user')||'null');
 const $=s=>document.querySelector(s);

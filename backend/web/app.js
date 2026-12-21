@@ -1,4 +1,4 @@
-const API='/api';const state={token:localStorage.getItem('shiv_token'),user:JSON.parse(localStorage.getItem('shiv_user')||'null'),products:[],cart:JSON.parse(localStorage.getItem('shiv_cart')||'[]'),locations:[],coupons:[],otpRequest:null,phoneVerified:false,cashfreePrepared:null};
+const API='https://api.shivspecialnamkeen.tech/api';const state={token:localStorage.getItem('shiv_token'),user:JSON.parse(localStorage.getItem('shiv_user')||'null'),products:[],cart:JSON.parse(localStorage.getItem('shiv_cart')||'[]'),locations:[],coupons:[],otpRequest:null,phoneVerified:false,cashfreePrepared:null};
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const money=p=>`₹${(Number(p||0)/100).toLocaleString('en-IN',{maximumFractionDigits:2})}`;
 const idOf=x=>x?.id||x?._id;
