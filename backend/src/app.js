@@ -17,6 +17,7 @@ import { notifyAdminsOfNewOrder, notifyAdminsOfOrderUpdate, notifyDeliveryAgent,
 import { createOrderNumber } from './order-number.js';
 import { qualifyingScratchReward, scratchOfferForPayment } from './scratch-offers.js';
 import { createOtpSendHandler } from './otp-send-handler.js';
+import { createTwoFactorSmsSender } from './twofactor-sms.js';
 import { parsePagination, pageFromRows, withCursorFilter } from './pagination.js';
 
 export const app = express();
@@ -165,21 +166,9 @@ const hashOtp = (requestId, otp) => createHash('sha256').update(`${requestId}:${
 const twoFactorConfigured = () => Boolean(config.twoFactor.apiKey);
 const providerPhone = (phone) => phone.startsWith('+91') ? phone.slice(3) : phone.replace(/^91(?=\d{10}$)/, '');
 
-async function sendTwoFactorOtp(destination, otp) {
-  const phone = providerPhone(destination);
-  const templatePart = config.twoFactor.otpTemplate ? `/${encodeURIComponent(config.twoFactor.otpTemplate)}` : '';
-  const url = `https://2factor.in/API/V1/${encodeURIComponent(config.twoFactor.apiKey)}/SMS/${encodeURIComponent(phone)}/${encodeURIComponent(otp)}${templatePart}`;
-  const response = await fetch(url);
-  const text = await response.text();
-  let payload;
-  try { payload = JSON.parse(text); } catch (_) { payload = {}; }
-  const status = String(payload.Status || payload.status || '').toLowerCase();
-  if (!response.ok || (status && status !== 'success')) {
-    const error = new Error(payload.Details || payload.details || '2Factor rejected the OTP request');
-    error.status = response.status || 502;
-    throw error;
-  }
-}
+const sendTwoFactorOtp = config.twoFactor.apiKey
+  ? createTwoFactorSmsSender({ apiKey: config.twoFactor.apiKey, template: config.twoFactor.otpTemplate })
+  : async () => { throw new Error('2Factor API key is required'); };
 
 const otpSendLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 5, standardHeaders: 'draft-7', legacyHeaders: false, message: { error: 'Too many OTP requests. Try again in 15 minutes.' } });
 const otpVerifyLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: 'draft-7', legacyHeaders: false, message: { error: 'Too many OTP attempts. Try again in 15 minutes.' } });

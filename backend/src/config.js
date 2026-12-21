@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { resolveCloudinaryCredentials } from './cloudinary-config.js';
 import { normalizeCashfreeEnvironment } from './cashfree-config.js';
+import { APPROVED_OTP_TEMPLATE } from './twofactor-sms.js';
 const cashfreeEnvironment = normalizeCashfreeEnvironment(process.env.CASHFREE_ENVIRONMENT);
 if (process.env.NODE_ENV === 'production' && (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32 || process.env.JWT_SECRET === 'dev-only-change-me')) {
   throw new Error('JWT_SECRET must be configured with at least 32 characters in production');
@@ -19,6 +20,6 @@ export const config = {
   firebaseServiceAccountJson: process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '',
   twoFactor: {
     apiKey: (process.env.TWO_FACTOR_API_KEY || '').trim(),
-    otpTemplate: (process.env.TWO_FACTOR_OTP_TEMPLATE || '').trim(),
+    otpTemplate: (process.env.TWO_FACTOR_OTP_TEMPLATE || APPROVED_OTP_TEMPLATE).trim() || APPROVED_OTP_TEMPLATE,
   },
 };
