@@ -6,7 +6,7 @@ import cors from 'cors';
 import rateLimit from 'express-rate-limit';
 import multer from 'multer';
 import { v2 as cloudinary } from 'cloudinary';
-import { createHash, randomBytes, randomInt } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import DEFAULT_LOCATIONS from '../data/default-locations.json' with { type: 'json' };
 import { z } from 'zod';
 import { User, Product, Order, OtpChallenge, Coupon, AppSetting, ScratchCoupon } from './models.js';
@@ -165,13 +165,14 @@ app.post('/api/auth/login', async (req, res) => {
 
 const OTP_TTL_MS = 5 * 60 * 1000;
 const OTP_MAX_ATTEMPTS = 5;
-const hashOtp = (requestId, otp) => createHash('sha256').update(`${requestId}:${otp}:${config.jwtSecret}`).digest('hex');
 const twoFactorConfigured = () => Boolean(config.twoFactor.apiKey);
-const providerPhone = (phone) => phone.startsWith('+91') ? phone.slice(3) : phone.replace(/^91(?=\d{10}$)/, '');
 
 const sendTwoFactorOtp = config.twoFactor.apiKey
   ? createTwoFactorSmsSender({ apiKey: config.twoFactor.apiKey, template: config.twoFactor.otpTemplate })
-  : async () => { throw new Error('2Factor API key is required'); };
+  : {
+      async sendOtp() { throw new Error('2Factor API key is required'); },
+      async verifyOtp() { throw new Error('2Factor API key is required'); },
+    };
 
 const otpSendLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 5, standardHeaders: 'draft-7', legacyHeaders: false, message: { error: 'Too many OTP requests. Try again in 15 minutes.' } });
 const otpVerifyLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: 'draft-7', legacyHeaders: false, message: { error: 'Too many OTP attempts. Try again in 15 minutes.' } });
@@ -183,10 +184,9 @@ async function sendOtp(req, res, purpose = 'registration') {
   if (purpose === 'registration' && await User.exists({ phone: destination })) return res.status(409).json({ error: 'Phone number is already in use' });
   if (purpose === 'password-reset' && !await User.exists({ phone: destination, accountStatus: { $ne: 'deleted' } })) return res.status(404).json({ error: 'No account was found for this phone number' });
   const requestId = randomBytes(18).toString('hex');
-  const otp = String(randomInt(100000, 1000000));
   try {
-    await sendTwoFactorOtp(destination, otp);
-    await OtpChallenge.create({ requestId, destination, purpose, codeHash: hashOtp(requestId, otp), expiresAt: new Date(Date.now() + OTP_TTL_MS) });
+    const { sessionId } = await sendTwoFactorOtp.sendOtp(destination);
+    await OtpChallenge.create({ requestId, destination, purpose, providerSessionId: sessionId, expiresAt: new Date(Date.now() + OTP_TTL_MS) });
     return res.json({ ok: true, requestId, expiresInSeconds: OTP_TTL_MS / 1000, channel: 'sms' });
   } catch (error) {
     console.error('OTP send flow failed:', error.message);
@@ -203,7 +203,13 @@ async function consumeOtp(req, purpose) {
   if (!challenge || challenge.expiresAt.getTime() <= Date.now()) throw new Error('otp_expired_or_not_found');
   challenge.attempts += 1;
   if (challenge.attempts > OTP_MAX_ATTEMPTS) { challenge.consumedAt = new Date(); await challenge.save(); throw new Error('too_many_attempts'); }
-  if (hashOtp(requestId, otp) !== challenge.codeHash) { await challenge.save(); throw new Error(`invalid_otp:${OTP_MAX_ATTEMPTS - challenge.attempts}`); }
+  try {
+    await sendTwoFactorOtp.verifyOtp(challenge.providerSessionId, otp);
+  } catch (error) {
+    await challenge.save();
+    if (error.status && error.status >= 500) throw new Error('otp_verification_unavailable');
+    throw new Error(`invalid_otp:${OTP_MAX_ATTEMPTS - challenge.attempts}`);
+  }
   challenge.consumedAt = new Date();
   const phoneVerificationToken = purpose === 'registration' ? randomBytes(32).toString('hex') : null;
   if (phoneVerificationToken) {
