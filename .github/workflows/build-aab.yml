@@ -1,0 +1,51 @@
+name: Build Android AAB
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile_app
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Prepare release signing config
+        working-directory: mobile_app/android
+        run: |
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > app/shiv-upload-key.jks
+          cat > key.properties <<EOF
+          storeFile=shiv-upload-key.jks
+          storeType=pkcs12
+          storePassword=${{ secrets.KEYSTORE_PASSWORD }}
+          keyAlias=${{ secrets.KEY_ALIAS }}
+          keyPassword=${{ secrets.KEYSTORE_PASSWORD }}
+          EOF
+
+      - name: Build release bundle
+        run: |
+          flutter pub get
+          flutter build appbundle --release
+
+      - name: Rename AAB
+        run: |
+          mv build/app/outputs/bundle/release/app-release.aab \
+             build/app/outputs/bundle/release/shiv-special-namkeen-1.0.0+4.aab
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shiv-special-namkeen-aab
+          path: mobile_app/build/app/outputs/bundle/release/shiv-special-namkeen-1.0.0+4.aab
+          retention-days: 7
