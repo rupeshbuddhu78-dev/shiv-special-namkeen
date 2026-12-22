@@ -6,8 +6,8 @@ test('customer is an allowed user role alongside seller and delivery', () => {
   assert.deepEqual(User.schema.path('role').enumValues, ['admin', 'retailer', 'customer', 'delivery']);
 });
 
-test('products have separate seller/customer audiences and saved per-product scratch rules', () => {
-  assert.deepEqual(Product.schema.path('audience').enumValues, ['retailer', 'customer']);
+test('products have seller/customer/both audiences and saved per-product scratch rules', () => {
+  assert.deepEqual(Product.schema.path('audience').enumValues, ['retailer', 'customer', 'both']);
   assert.ok(Product.schema.path('scratchOffer.enabled'));
   assert.ok(Product.schema.path('scratchOffer.minQuantity'));
   assert.ok(Product.schema.path('scratchOffer.minSpendPaise'));

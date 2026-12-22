@@ -504,9 +504,11 @@ class Api {
         if (minPricePaise != null) 'minPricePaise': '$minPricePaise',
         if (maxPricePaise != null) 'maxPricePaise': '$maxPricePaise',
       });
-  static Future<PagedResponse> ordersPage(String? cursor, {String? search}) =>
+  static Future<PagedResponse> ordersPage(String? cursor, {String? search, String? scope, String? date}) =>
       _fetchPage('$apiRoot/orders', cursor, query: {
         if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
+        if (scope != null && scope.trim().isNotEmpty) 'scope': scope.trim(),
+        if (date != null && date.trim().isNotEmpty) 'date': date.trim(),
       });
   static Future<PagedResponse> pendingAccountsPage(String? cursor) =>
       _fetchPage('$apiRoot/admin/accounts/pending', cursor);
@@ -528,9 +530,12 @@ class Api {
   static Future<Map<String, dynamic>> adminFinanceSummary() async =>
       Map<String, dynamic>.from(_decode(await http
           .get(Uri.parse('$apiRoot/admin/finance-summary'), headers: headers)));
-  static Future<Map<String, dynamic>> ordersSummary() async =>
-      Map<String, dynamic>.from(_decode(await http
-          .get(Uri.parse('$apiRoot/orders/summary'), headers: headers)));
+  static Future<Map<String, dynamic>> ordersSummary({String? date}) async =>
+      Map<String, dynamic>.from(_decode(await http.get(
+          Uri.parse('$apiRoot/orders/summary').replace(queryParameters: {
+            if (date != null && date.trim().isNotEmpty) 'date': date.trim(),
+          }),
+          headers: headers)));
 
   static Future<Map<String, dynamic>> createOrder(List<CartLine> lines,
           {String paymentMethod = 'cod', String? couponCode}) async =>
@@ -3755,10 +3760,13 @@ class _OrdersPageState extends State<OrdersPage> {
   String orderSearch = '';
   late final TextEditingController _orderSearchController;
   Timer? _orderSearchTimer;
-  late final PagedFeed _feed = PagedFeed(_loadOrdersPage);
+  late PagedFeed _feed = PagedFeed(_loadOrdersPage);
   Timer? _refreshTimer;
   bool _refreshing = false;
   final Set<String> _expandedOrders = <String>{};
+  int _tab = 0; // 0 = orders / deliveries, 1 = returns
+  String? _dateFilter; // admin day view (yyyy-MM-dd); null = active work list
+  Map<String, dynamic>? _daySummary;
 
   @override
   void initState() {
@@ -3768,6 +3776,7 @@ class _OrdersPageState extends State<OrdersPage> {
       if (mounted && _feed.items.length <= 10) unawaited(refresh());
     });
     unawaited(_feed.refresh());
+    unawaited(_refreshDaySummary());
     if (!widget.adminMode && !widget.deliveryMode) WidgetsBinding.instance.addPostFrameCallback((_) => _showPendingScratch());
   }
 
@@ -3807,8 +3816,69 @@ class _OrdersPageState extends State<OrdersPage> {
     _orderSearchTimer = Timer(const Duration(milliseconds: 350), () { if (!mounted) return; orderSearch = value.trim(); unawaited(refresh()); });
   }
 
+  String _dateOnly(DateTime d) =>
+      '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+  void _applyFilters() {
+    _feed.dispose();
+    _feed = PagedFeed(_loadOrdersPage);
+    setState(() {});
+    unawaited(refresh());
+    unawaited(_refreshDaySummary());
+  }
+
+  Future<void> _refreshDaySummary() async {
+    if (!widget.adminMode) return;
+    try {
+      final summary = await Api.ordersSummary(date: _dateFilter);
+      if (mounted) setState(() => _daySummary = summary);
+    } catch (_) {
+      // Summary is informational; ignore transient failures.
+    }
+  }
+
+  void _selectTab(int index) {
+    if (_tab == index) return;
+    _tab = index;
+    _applyFilters();
+  }
+
+  void _setToday() {
+    final today = _dateOnly(DateTime.now());
+    if (_dateFilter == today) return;
+    _dateFilter = today;
+    _applyFilters();
+  }
+
+  void _clearDate() {
+    if (_dateFilter == null) return;
+    _dateFilter = null;
+    _applyFilters();
+  }
+
+  Future<void> _pickDate() async {
+    final now = DateTime.now();
+    final picked = await showDatePicker(
+        context: context,
+        initialDate: now,
+        firstDate: DateTime(now.year - 3),
+        lastDate: now);
+    if (picked == null) return;
+    final value = _dateOnly(picked);
+    if (_dateFilter == value) return;
+    _dateFilter = value;
+    _applyFilters();
+  }
+
   Future<PagedResponse> _loadOrdersPage(String? cursor) async {
-    var latest = await Api.ordersPage(cursor, search: widget.adminMode ? orderSearch : null);
+    final scope = _tab == 1
+        ? 'returns'
+        : (widget.adminMode && _dateFilter != null ? 'all' : null);
+    final date = widget.adminMode ? _dateFilter : null;
+    var latest = await Api.ordersPage(cursor,
+        search: widget.adminMode && _tab == 0 ? orderSearch : null,
+        scope: scope,
+        date: date);
     if (cursor == null && !widget.adminMode && !widget.deliveryMode) {
       final pending = latest.items
           .where((o) => o is Map && '${o['status']}' == 'payment_pending')
@@ -3829,9 +3899,57 @@ class _OrdersPageState extends State<OrdersPage> {
 
   @override
   Widget build(BuildContext context) => Column(children: [
-    if (widget.adminMode) Padding(padding: const EdgeInsets.fromLTRB(16, 10, 16, 6), child: TextField(controller: _orderSearchController, onChanged: _orderSearchChanged, decoration: const InputDecoration(labelText: 'Search orders', hintText: 'Order number or product name', prefixIcon: Icon(Icons.search)))),
-    Expanded(child: PagedListView(feed: _feed, emptyMessage: 'When orders are available, they will appear here.', itemBuilder: (context, index) => _orderCard(_feed.items[index])))
+    if (widget.adminMode || widget.deliveryMode)
+      Padding(padding: const EdgeInsets.fromLTRB(16, 8, 16, 4), child: Row(children: [
+        Expanded(child: ChoiceChip(label: Text(widget.deliveryMode ? 'Deliveries' : 'Orders'), selected: _tab == 0, onSelected: (_) => _selectTab(0))),
+        const SizedBox(width: 8),
+        Expanded(child: ChoiceChip(label: const Text('Returns'), selected: _tab == 1, onSelected: (_) => _selectTab(1))),
+      ])),
+    if (widget.adminMode && _tab == 0) ...[
+      _adminDateRow(),
+      if (_daySummary != null) _daySummaryRow(),
+      Padding(padding: const EdgeInsets.fromLTRB(16, 4, 16, 6), child: TextField(controller: _orderSearchController, onChanged: _orderSearchChanged, decoration: const InputDecoration(labelText: 'Search orders', hintText: 'Order number or product name', prefixIcon: Icon(Icons.search)))),
+    ],
+    Expanded(child: PagedListView(feed: _feed, emptyMessage: _tab == 1 ? 'Return pickup orders will appear here when assigned.' : 'When orders are available, they will appear here.', itemBuilder: (context, index) => _orderCard(_feed.items[index])))
   ]);
+
+  Widget _adminDateRow() => Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+      child: Wrap(spacing: 8, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
+        FilterChip(label: const Text('Aaj'), selected: _dateFilter == _dateOnly(DateTime.now()), onSelected: (_) => _setToday()),
+        ActionChip(avatar: const Icon(Icons.calendar_month_outlined, size: 18, color: blue), label: const Text('Date chunein'), onPressed: _pickDate),
+        if (_dateFilter != null && _dateFilter != _dateOnly(DateTime.now()))
+          InputChip(label: Text(_dateFilter!), onDeleted: _clearDate),
+        if (_dateFilter == null)
+          const Text('Active orders — dispatched/delivered aaj ya date view mein',
+              style: TextStyle(color: Colors.black45, fontSize: 11)),
+      ]));
+
+  Widget _daySummaryRow() {
+    final s = _daySummary ?? const <String, dynamic>{};
+    Widget statChip(String label, dynamic value, Color color) => Chip(
+        backgroundColor: color,
+        label: Text('$label: ${value ?? 0}'),
+        labelStyle: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w800),
+        visualDensity: VisualDensity.compact);
+    return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 2, 16, 4),
+        child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(children: [
+              statChip('Total', s['totalCount'], navy),
+              const SizedBox(width: 6),
+              statChip('Active', s['activeCount'], Colors.orange.shade800),
+              const SizedBox(width: 6),
+              statChip('Dispatched', s['dispatchedCount'], Colors.indigo),
+              const SizedBox(width: 6),
+              statChip('Delivered', s['deliveredCount'], Colors.green.shade700),
+              const SizedBox(width: 6),
+              statChip('Cancelled', s['cancelledCount'], Colors.redAccent),
+              const SizedBox(width: 6),
+              statChip('Returns', s['returnsCount'], Colors.deepPurple),
+            ])));
+  }
   Widget _orderCard(dynamic data) {
     final o =
         data is Map ? Map<String, dynamic>.from(data) : <String, dynamic>{};
@@ -3847,6 +3965,10 @@ class _OrdersPageState extends State<OrdersPage> {
         items.isNotEmpty && items.first is Map ? items.first as Map : const {};
     final itemCount = items.fold<int>(0,
         (sum, item) => sum + (int.tryParse('${item['quantity'] ?? 1}') ?? 1));
+    final returnRequest = o['returnRequest'] is Map
+        ? Map<String, dynamic>.from(o['returnRequest'])
+        : const <String, dynamic>{};
+    final returnStatus = '${returnRequest['status'] ?? 'none'}';
     final product = <String, dynamic>{
       'imageUrl': first['imageUrl'] ??
           (first['product'] is Map ? first['product']['imageUrl'] : null),
@@ -3950,6 +4072,15 @@ class _OrdersPageState extends State<OrdersPage> {
                             fontSize: 10,
                             fontWeight: FontWeight.w800),
                         visualDensity: VisualDensity.compact),
+                    if (returnStatus != 'none')
+                      Chip(
+                          label: Text('RETURN: ${returnStatus.replaceAll('_', ' ').toUpperCase()}'),
+                          backgroundColor: Colors.deepPurple,
+                          labelStyle: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w800),
+                          visualDensity: VisualDensity.compact),
                     Text(_dateTimeLabel(o['createdAt']),
                         style: const TextStyle(
                             color: Colors.black54, fontSize: 11))
@@ -4619,9 +4750,16 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
             if (widget.deliveryMode && rr['status'] == 'accepted')
               _action('Mark return picked up', Icons.local_shipping_outlined,
                   () => _returnAction('picked_up')),
-            if (widget.deliveryMode && rr['status'] == 'picked_up')
+            if (widget.adminMode && rr['status'] == 'picked_up')
               _action('Mark return received', Icons.inventory_2_outlined,
                   () => _returnAction('received')),
+            if (widget.deliveryMode && rr['status'] == 'picked_up')
+              const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 8),
+                  child: Text(
+                      'Return picked up. Admin will mark it received and process the refund.',
+                      style: TextStyle(
+                          color: Colors.black54, fontWeight: FontWeight.w700))),
             if (widget.adminMode) ...[
               const SizedBox(height: 10),
               if (status == 'confirmed')
@@ -6090,7 +6228,7 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
   final form = GlobalKey<FormState>();
   late final TextEditingController name, category, description, mrp, wholesale, stock;
   late List<_PackInput> packs;
-  late String audience;
+  final Set<String> audienceSelection = <String>{};
   late bool nonRefundable;
   late List<String> imageUrls;
   Uint8List? previewBytes;
@@ -6121,7 +6259,12 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
     mrp = TextEditingController(text: _rupees(p['mrpPaise']));
     wholesale = TextEditingController(text: _rupees(p['wholesalePricePaise']));
     stock = TextEditingController(text: '${p['stockUnits'] ?? ''}');
-    audience = '${p['audience'] ?? 'retailer'}';
+    final savedAudience = '${p['audience'] ?? 'retailer'}';
+    if (savedAudience == 'both') {
+      audienceSelection.addAll(const ['retailer', 'customer']);
+    } else {
+      audienceSelection.add(savedAudience == 'customer' ? 'customer' : 'retailer');
+    }
     nonRefundable = p['nonRefundable'] == true;
     imageUrls = _initialImageUrls();
     final offer = p['scratchOffer'] is Map ? Map<String, dynamic>.from(p['scratchOffer']) : <String, dynamic>{};
@@ -6137,6 +6280,16 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
     super.dispose();
   }
   void removeImage(int slot) => setState(() { imageUrls[slot] = ''; previewBytes = null; });
+  void _toggleAudience(String value, bool selected) {
+    setState(() {
+      if (selected) {
+        audienceSelection.add(value);
+      } else if (audienceSelection.length > 1) {
+        // At least one audience must stay selected.
+        audienceSelection.remove(value);
+      }
+    });
+  }
   Future<void> pickImage(int slot) async {
     try {
       final file = await ImagePicker().pickImage(source: ImageSource.gallery, imageQuality: 82);
@@ -6164,7 +6317,7 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
       final selectedUrls = imageUrls.where((u) => u.isNotEmpty).take(3).toList();
       final body = <String, dynamic>{
         'name': name.text.trim(), 'category': category.text.trim(), 'description': description.text.trim(),
-        'audience': audience, 'nonRefundable': nonRefundable,
+        'audience': audienceSelection.length > 1 ? 'both' : audienceSelection.first, 'nonRefundable': nonRefundable,
         'mrpPaise': ((num.tryParse(mrp.text.trim()) ?? 0) * 100).round(),
         'wholesalePricePaise': ((num.tryParse(wholesale.text.trim()) ?? 0) * 100).round(),
         'stockUnits': int.tryParse(stock.text.trim()) ?? 0,
@@ -6185,7 +6338,10 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
       const SizedBox(height:6), const Text('Cloudinary photos: up to 3 per product',textAlign:TextAlign.center,style:TextStyle(color:Colors.black54)),
       if (busy && previewBytes != null) ...[const SizedBox(height:8),LinearProgressIndicator(value:uploadProgress==0?null:uploadProgress),Text('Uploading ${(uploadProgress*100).round()}%',textAlign:TextAlign.center)],
       const SizedBox(height:14), _input(name,'Product name',required:true), const SizedBox(height:10), _input(category,'Category',required:true), const SizedBox(height:10), _input(description,'Description',lines:3), const SizedBox(height:10),
-      DropdownButtonFormField<String>(value:audience,decoration:const InputDecoration(labelText:'Catalogue audience'),items:const [DropdownMenuItem(value:'retailer',child:Text('Seller / Retailer catalogue')),DropdownMenuItem(value:'customer',child:Text('Customer catalogue'))],onChanged:busy?null:(v)=>setState(()=>audience=v??'retailer')),
+      InputDecorator(decoration:const InputDecoration(labelText:'Catalogue audience (dono select kar sakte hain)'), child:Padding(padding:const EdgeInsets.only(top:10,bottom:2), child:Wrap(spacing:10, children:[
+        FilterChip(label:const Text('Seller / Retailer'), selected:audienceSelection.contains('retailer'), onSelected:busy?null:(v)=>setState(()=>_toggleAudience('retailer',v))),
+        FilterChip(label:const Text('Customer'), selected:audienceSelection.contains('customer'), onSelected:busy?null:(v)=>setState(()=>_toggleAudience('customer',v))),
+      ]))),
       const SizedBox(height:10), SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('Non-refundable product'),subtitle:const Text('On karo to is product ka order return ya refund available nahi hoga. Ye order lagne ke waqt order mein save hota hai.'),value:nonRefundable,onChanged:busy?null:(v)=>setState(()=>nonRefundable=v)),
       if (nonRefundable) Padding(padding:const EdgeInsets.only(left:4,bottom:6,top:0),child:Row(children:const [Icon(Icons.block,color:Colors.redAccent,size:17),SizedBox(width:6),Expanded(child:Text('Non-refundable badge product card par dikhega',style:TextStyle(color:Colors.redAccent,fontSize:12,fontWeight:FontWeight.w700)))])),
       const SizedBox(height:10), Row(children:[Expanded(child:_input(mrp,'MRP (₹)',numeric:true,required:true)),const SizedBox(width:10),Expanded(child:_input(wholesale,'Wholesale price (₹)',numeric:true,required:true))]),const SizedBox(height:10),_input(stock,'Stock units',numeric:true,required:true),

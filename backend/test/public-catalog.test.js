@@ -18,7 +18,7 @@ test('guest storefront shows only the customer catalogue; seller products need a
     const rows = await response.json();
     assert.equal(rows.length, 1);
     assert.equal(rows[0].name, 'Mixture');
-    assert.deepEqual(captured, { active: true, audience: 'customer' });
+    assert.deepEqual(captured, { active: true, audience: { $in: ['customer', 'both'] } });
   } finally {
     server.close();
     Product.find = originalFind;

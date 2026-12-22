@@ -13,7 +13,7 @@ import { User, Product, Order, OtpChallenge, Coupon, AppSetting, ScratchCoupon }
 import { auth, allow, hash, compare, token } from './auth.js';
 import { config } from './config.js';
 import { cashfreeBaseUrl as cashfreeUrlForEnvironment, cashfreeCredentialsPresent } from './cashfree-config.js';
-import { notifyAdminsOfNewOrder, notifyAdminsOfOrderUpdate, notifyDeliveryAgent, notifyRetailerOfOrderUpdate, registerDevice, unregisterDevice } from './notifications.js';
+import { notifyAdminsOfNewOrder, notifyAdminsOfOrderUpdate, notifyAdminsOfReturnUpdate, notifyDeliveryAgent, notifyPickupAgentOfReturn, notifyRetailerOfOrderUpdate, registerDevice, unregisterDevice } from './notifications.js';
 import { createOrderNumber } from './order-number.js';
 import { qualifyingScratchReward, scratchOfferForPayment } from './scratch-offers.js';
 import { createOtpSendHandler } from './otp-send-handler.js';
@@ -704,7 +704,7 @@ const productSchema = z.object({
   description: z.string().optional(),
   imageUrl: cloudinaryUrl.optional(),
   imageUrls: z.array(cloudinaryUrl).max(3).optional(),
-  audience: z.enum(['retailer', 'customer']).default('retailer'),
+  audience: z.enum(['retailer', 'customer', 'both']).default('retailer'),
   nonRefundable: z.boolean().default(false),
   scratchOffer: scratchOfferInput.default({ enabled: false, minQuantity: 0, minSpendPaise: 0, rewardPaise: 0 }),
   mrpPaise: z.number().int().nonnegative(),
@@ -717,7 +717,7 @@ const productSchema = z.object({
 app.get('/api/products/public', async (_, res) => {
   // Guests and the public storefront only see the customer catalogue.
   // Seller / retailer catalogue products appear after a retailer signs in.
-  const products = await Product.find({ active: true, audience: 'customer' }).select('-stockUnits -wholesalePricePaise').sort({ name: 1 }).lean();
+  const products = await Product.find({ active: true, audience: { $in: ['customer', 'both'] } }).select('-stockUnits -wholesalePricePaise').sort({ name: 1 }).lean();
   res.json(products);
 });
 
@@ -729,9 +729,9 @@ app.get('/api/products', auth, allow('admin', 'retailer', 'customer'), async (re
   const search = `${req.query.search || ''}`.trim();
   const minPrice = Number.parseInt(`${req.query.minPricePaise || ''}`, 10);
   const maxPrice = Number.parseInt(`${req.query.maxPricePaise || ''}`, 10);
-  if (req.user.role === 'retailer') filter.$or = [{ audience: 'retailer' }, { audience: { $exists: false } }];
-  else if (req.user.role === 'customer') filter.audience = 'customer';
-  else if (['customer', 'retailer'].includes(audience)) filter.audience = audience;
+  if (req.user.role === 'retailer') filter.$or = [{ audience: 'retailer' }, { audience: 'both' }, { audience: { $exists: false } }];
+  else if (req.user.role === 'customer') filter.audience = { $in: ['customer', 'both'] };
+  else if (['customer', 'retailer'].includes(audience)) filter.audience = { $in: [audience, 'both'] };
   if (search) filter.$and = [{ $or: [{ name: { $regex: search, $options: 'i' } }, { category: { $regex: search, $options: 'i' } }] }];
   if (Number.isInteger(minPrice) || Number.isInteger(maxPrice)) {
     filter.mrpPaise = {};
@@ -745,8 +745,8 @@ app.get('/api/products', auth, allow('admin', 'retailer', 'customer'), async (re
   const page = pageFromRows(rows, pagination);
   if (req.user.role === 'admin' && !pagination.cursor) {
     const [customerCount, retailerCount] = await Promise.all([
-      Product.countDocuments({ ...filter, audience: 'customer' }),
-      Product.countDocuments({ ...filter, audience: 'retailer' }),
+      Product.countDocuments({ ...filter, audience: { $in: ['customer', 'both'] } }),
+      Product.countDocuments({ ...filter, audience: { $in: ['retailer', 'both'] } }),
     ]);
     page.customerCount = customerCount;
     page.retailerCount = retailerCount;
@@ -804,7 +804,7 @@ app.patch('/api/admin/coupons/:id', auth, allow('admin'), async (req, res) => { 
 app.delete('/api/admin/coupons/:id', auth, allow('admin'), async (req, res) => { const coupon = await Coupon.findByIdAndDelete(req.params.id); if (!coupon) return res.status(404).json({ error: 'Coupon not found' }); res.json({ ok: true }); });
 
 app.get('/api/dashboard-summary', auth, allow('retailer', 'customer'), async (req, res) => {
-  const audienceFilter = req.user.role === 'customer' ? { active: true, audience: 'customer' } : { active: true, $or: [{ audience: 'retailer' }, { audience: { $exists: false } }] };
+  const audienceFilter = req.user.role === 'customer' ? { active: true, audience: { $in: ['customer', 'both'] } } : { active: true, $or: [{ audience: 'retailer' }, { audience: 'both' }, { audience: { $exists: false } }] };
   const [productCount, stock, orderCount] = await Promise.all([
     Product.countDocuments(audienceFilter),
     Product.aggregate([{ $match: audienceFilter }, { $group: { _id: null, stockUnits: { $sum: { $ifNull: ['$stockUnits', 0] } } } }]),
@@ -842,9 +842,28 @@ app.get('/api/admin/finance-summary', auth, allow('admin'), async (_, res) => {
 app.get('/api/orders', auth, approvedDelivery, async (req, res) => {
   const pagination = parsePagination(req);
   if (pagination?.error) return res.status(400).json({ error: pagination.error });
-  const query = ['retailer', 'customer'].includes(req.user.role)
-    ? { retailer: req.user.sub }
-    : req.user.role === 'delivery' ? { $or: [{ deliveryAgent: req.user.sub, status: { $in: ['confirmed', 'packed', 'assigned', 'dispatched', 'delivered'] } }, { 'returnRequest.pickupAgent': req.user.sub, 'returnRequest.status': { $in: ['accepted','picked_up'] } }] } : { status: { $ne: 'payment_pending' } };
+  const scope = `${req.query.scope || ''}`.trim().toLowerCase();
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(`${req.query.date || ''}`.trim()) ? `${req.query.date}`.trim() : '';
+  let query;
+  if (['retailer', 'customer'].includes(req.user.role)) {
+    query = { retailer: req.user.sub };
+  } else if (req.user.role === 'delivery') {
+    query = scope === 'returns'
+      ? { 'returnRequest.pickupAgent': req.user.sub, 'returnRequest.status': { $in: ['accepted', 'picked_up'] } }
+      : { $or: [{ deliveryAgent: req.user.sub, status: { $in: ['confirmed', 'packed', 'assigned', 'dispatched', 'delivered'] } }, { 'returnRequest.pickupAgent': req.user.sub, 'returnRequest.status': { $in: ['accepted', 'picked_up'] } }] };
+  } else if (scope === 'returns') {
+    // Admin returns section: every order with an active return request (these are delivered orders).
+    query = { 'returnRequest.status': { $ne: 'none' }, status: { $ne: 'payment_pending' } };
+  } else if (scope === 'all' || date) {
+    // Admin history view: all statuses, optionally bounded to one day (Asia/Kolkata).
+    query = { status: { $ne: 'payment_pending' } };
+  } else {
+    // Admin default: work-in-progress orders only; dispatched/delivered orders move to the date view.
+    query = { status: { $nin: ['payment_pending', 'dispatched', 'delivered'] } };
+  }
+  if (date && req.user.role === 'admin') {
+    query.createdAt = { $gte: new Date(`${date}T00:00:00+05:30`), $lte: new Date(`${date}T23:59:59.999+05:30`) };
+  }
   const search = `${req.query.search || ''}`.trim();
   if (search && req.user.role === 'admin') {
     query.$or = [{ orderNo: { $regex: search, $options: 'i' } }, { 'items.name': { $regex: search, $options: 'i' } }];
@@ -860,14 +879,20 @@ app.get('/api/orders', auth, approvedDelivery, async (req, res) => {
 });
 
 app.get('/api/orders/summary', auth, approvedDelivery, async (req, res) => {
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(`${req.query.date || ''}`.trim()) ? `${req.query.date}`.trim() : '';
+  const dateFilter = date && req.user.role === 'admin'
+    ? { createdAt: { $gte: new Date(`${date}T00:00:00+05:30`), $lte: new Date(`${date}T23:59:59.999+05:30`) } }
+    : {};
   const filter = ['retailer', 'customer'].includes(req.user.role)
-    ? { retailer: req.user.sub }
-    : { $or: [{ deliveryAgent: req.user.sub, status: { $in: ['confirmed', 'packed', 'assigned', 'dispatched', 'delivered'] } }, { 'returnRequest.pickupAgent': req.user.sub, 'returnRequest.status': { $in: ['accepted', 'picked_up'] } }] };
+    ? { retailer: req.user.sub, ...dateFilter }
+    : req.user.role === 'delivery'
+      ? { $or: [{ deliveryAgent: req.user.sub, status: { $in: ['confirmed', 'packed', 'assigned', 'dispatched', 'delivered'] } }, { 'returnRequest.pickupAgent': req.user.sub, 'returnRequest.status': { $in: ['accepted', 'picked_up'] } }], ...dateFilter }
+      : { status: { $ne: 'payment_pending' }, ...dateFilter };
   const rows = await Order.aggregate([
     { $match: filter },
-    { $group: { _id: null, totalCount: { $sum: 1 }, activeCount: { $sum: { $cond: [{ $in: ['$status', ['confirmed', 'packed', 'assigned', 'dispatched']] }, 1, 0] } }, deliveredCount: { $sum: { $cond: [{ $eq: ['$status', 'delivered'] }, 1, 0] } } } },
+    { $group: { _id: null, totalCount: { $sum: 1 }, activeCount: { $sum: { $cond: [{ $in: ['$status', ['pending', 'confirmed', 'packed', 'assigned']] }, 1, 0] } }, dispatchedCount: { $sum: { $cond: [{ $eq: ['$status', 'dispatched'] }, 1, 0] } }, deliveredCount: { $sum: { $cond: [{ $eq: ['$status', 'delivered'] }, 1, 0] } }, cancelledCount: { $sum: { $cond: [{ $eq: ['$status', 'cancelled'] }, 1, 0] } }, returnsCount: { $sum: { $cond: [{ $ne: [{ $ifNull: ['$returnRequest.status', 'none'] }, 'none'] }, 1, 0] } } } },
   ]);
-  res.json(rows[0] || { totalCount: 0, activeCount: 0, deliveredCount: 0 });
+  res.json(rows[0] || { totalCount: 0, activeCount: 0, dispatchedCount: 0, deliveredCount: 0, cancelledCount: 0, returnsCount: 0 });
 });
 
 const orderRequestSchema = z.object({
@@ -898,7 +923,7 @@ app.post('/api/orders', auth, allow('retailer', 'customer'), async (req, res) =>
   try {
     const body = orderRequestSchema.parse(req.body);
     const ids = [...new Set(body.items.map((item) => item.productId))];
-    const products = await Product.find({ _id: { $in: ids }, active: true, audience: req.user.role });
+    const products = await Product.find({ _id: { $in: ids }, active: true, audience: { $in: [req.user.role, 'both'] } });
     const snapshots = [];
     const stockDemand = new Map();
     let totalPaise = 0;
@@ -1131,10 +1156,11 @@ app.patch('/api/orders/:id/status', auth, allow('admin', 'delivery'), approvedDe
 
 
 const returnReq = z.object({reason:z.string().trim().min(3).max(500),refundMethod:z.enum(['cash','upi']),upiId:z.string().trim().max(100).optional()}).superRefine((v,c)=>{if(v.refundMethod==='upi'&&!v.upiId)c.addIssue({code:'custom',message:'UPI ID is required for online refund',path:['upiId']});});
-app.post('/api/orders/:id/return', auth, allow('retailer', 'customer'), async(req,res)=>{ try { const b=returnReq.parse(req.body); const order=await Order.findOne({_id:req.params.id,retailer:req.user.sub,status:'delivered'}); if(!order)return res.status(404).json({error:'Delivered order not found'}); if((order.items||[]).some((item)=>item&&item.nonRefundable===true))return res.status(403).json({error:'This order contains non-refundable items and cannot be returned'}); const delivered=order.deliveredAt||order.updatedAt; if(Date.now()-new Date(delivered).getTime()>7*24*60*60*1000)return res.status(410).json({error:'Return window has expired'}); if(order.returnRequest?.status&&order.returnRequest.status!=='none')return res.status(409).json({error:'Return request already exists'}); order.returnRequest={status:'requested',requestedAt:new Date(),reason:b.reason,refundMethod:b.refundMethod,upiId:b.refundMethod==='upi'?b.upiId:''}; await order.save(); res.status(201).json(order); }catch(e){res.status(400).json({error:e.message});} });
+app.post('/api/orders/:id/return', auth, allow('retailer', 'customer'), async(req,res)=>{ try { const b=returnReq.parse(req.body); const order=await Order.findOne({_id:req.params.id,retailer:req.user.sub,status:'delivered'}); if(!order)return res.status(404).json({error:'Delivered order not found'}); if((order.items||[]).some((item)=>item&&item.nonRefundable===true))return res.status(403).json({error:'This order contains non-refundable items and cannot be returned'}); const delivered=order.deliveredAt||order.updatedAt; if(Date.now()-new Date(delivered).getTime()>7*24*60*60*1000)return res.status(410).json({error:'Return window has expired'}); if(order.returnRequest?.status&&order.returnRequest.status!=='none')return res.status(409).json({error:'Return request already exists'}); order.returnRequest={status:'requested',requestedAt:new Date(),reason:b.reason,refundMethod:b.refundMethod,upiId:b.refundMethod==='upi'?b.upiId:''}; await order.save(); notifyAdminsOfReturnUpdate(order,'New return request needs review').catch((e)=>console.error('Return request notification failed:',e.message)); res.status(201).json(order); }catch(e){res.status(400).json({error:e.message});} });
 app.patch('/api/orders/:id/return/review', auth, allow('admin'), async(req,res)=>{ const decision=z.enum(['accepted','rejected']).safeParse(req.body?.status); if(!decision.success)return res.status(400).json({error:'status must be accepted or rejected'}); const o=await Order.findOneAndUpdate({_id:req.params.id,'returnRequest.status':'requested'},{$set:{'returnRequest.status':decision.data,'returnRequest.adminNote':String(req.body?.note||'').slice(0,300)}},{returnDocument:'after'}); if(!o)return res.status(404).json({error:'Pending return request not found'}); res.json(o); });
-app.patch('/api/orders/:id/return/assign', auth, allow('admin'), async(req,res)=>{ const id=z.string().regex(/^[a-f\d]{24}$/i).safeParse(req.body?.deliveryAgentId); if(!id.success)return res.status(400).json({error:'Invalid delivery partner ID'}); const agent=await User.findOne({_id:id.data,role:'delivery',approvalStatus:'approved',accountStatus:'active'}); if(!agent)return res.status(409).json({error:'Selected delivery partner is not approved or active'}); const o=await Order.findOneAndUpdate({_id:req.params.id,'returnRequest.status':'accepted'},{$set:{'returnRequest.pickupAgent':agent._id}},{returnDocument:'after'}); if(!o)return res.status(409).json({error:'Return must be accepted before pickup assignment'}); res.json(o); });
-app.patch('/api/orders/:id/return/status', auth, allow('admin','delivery'), async(req,res)=>{ const action=z.enum(['picked_up','received','paid']).safeParse(req.body?.status); if(!action.success)return res.status(400).json({error:'Invalid return status'}); const query={_id:req.params.id}; if(req.user.role==='delivery'){query['returnRequest.pickupAgent']=req.user.sub;if(action.data!=='picked_up'&&action.data!=='received')return res.status(403).json({error:'Delivery can only update pickup and received status'});} const o=await Order.findOne(query); if(!o)return res.status(404).json({error:'Return order not found'}); const allowed={picked_up:['accepted'],received:['picked_up'],paid:['received','refund_pending']}[action.data]; if(!allowed.includes(o.returnRequest?.status))return res.status(409).json({error:'Return steps must be completed in sequence'}); if(action.data==='paid'&&o.returnRequest.refundMethod!=='cash')return res.status(409).json({error:'Online refunds are issued by the payment gateway after item receipt'}); o.returnRequest.status=action.data; if(action.data==='picked_up')o.returnRequest.pickupAt=new Date();if(action.data==='received')o.returnRequest.receivedAt=new Date();if(action.data==='paid')o.returnRequest.refundedAt=new Date();await o.save();
+app.patch('/api/orders/:id/return/assign', auth, allow('admin'), async(req,res)=>{ const id=z.string().regex(/^[a-f\d]{24}$/i).safeParse(req.body?.deliveryAgentId); if(!id.success)return res.status(400).json({error:'Invalid delivery partner ID'}); const agent=await User.findOne({_id:id.data,role:'delivery',approvalStatus:'approved',accountStatus:'active'}); if(!agent)return res.status(409).json({error:'Selected delivery partner is not approved or active'}); const o=await Order.findOneAndUpdate({_id:req.params.id,'returnRequest.status':'accepted'},{$set:{'returnRequest.pickupAgent':agent._id}},{returnDocument:'after'}).populate('retailer','name phone address area'); if(!o)return res.status(409).json({error:'Return must be accepted before pickup assignment'}); notifyPickupAgentOfReturn(agent._id,o,o.retailer?.name,o.retailer?.address).then((result)=>{if(!result.sent&&result.reason)console.warn(`Return pickup push not sent: ${result.reason}`);}).catch((e)=>console.error('Return assignment notification failed:',e.message)); res.json(o); });
+app.patch('/api/orders/:id/return/status', auth, allow('admin','delivery'), async(req,res)=>{ const action=z.enum(['picked_up','received','paid']).safeParse(req.body?.status); if(!action.success)return res.status(400).json({error:'Invalid return status'}); const query={_id:req.params.id}; if(req.user.role==='delivery'){query['returnRequest.pickupAgent']=req.user.sub;if(action.data!=='picked_up')return res.status(403).json({error:'Delivery staff can only mark the return as picked up. Only admin can mark it received.'});} const o=await Order.findOne(query); if(!o)return res.status(404).json({error:'Return order not found'}); const allowed={picked_up:['accepted'],received:['picked_up'],paid:['received','refund_pending']}[action.data]; if(!allowed.includes(o.returnRequest?.status))return res.status(409).json({error:'Return steps must be completed in sequence'}); if(action.data==='paid'&&o.returnRequest.refundMethod!=='cash')return res.status(409).json({error:'Online refunds are issued by the payment gateway after item receipt'}); o.returnRequest.status=action.data; if(action.data==='picked_up')o.returnRequest.pickupAt=new Date();if(action.data==='received')o.returnRequest.receivedAt=new Date();if(action.data==='paid')o.returnRequest.refundedAt=new Date();await o.save();
+ if(req.user.role==='delivery'&&action.data==='picked_up'){notifyAdminsOfReturnUpdate(o,'Return picked up, waiting to be marked received').catch((e)=>console.error('Return pickup notification failed:',e.message));}
  if(action.data==='received' && o.returnRequest.refundMethod==='upi' && o.paymentMethod==='upi'){
    if(!cashfreeConfigured()) return res.status(503).json({error:'Cashfree refund credentials do not match the configured environment; refund remains pending', order:o});
    const refundId=`RET${String(o._id).replace(/[^a-zA-Z0-9]/g,'').slice(-20)}`;

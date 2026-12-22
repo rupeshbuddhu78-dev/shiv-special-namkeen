@@ -127,3 +127,19 @@ export async function notifyAdminsOfOrderUpdate(order, status) {
     body: `Order ${order.orderNo} is now ${label.toLowerCase()}.`,
   }, { type: 'order_status', orderId: order._id, orderNo: order.orderNo, status });
 }
+
+export async function notifyPickupAgentOfReturn(agentId, order, retailerName, address) {
+  const agent = await User.findOne({ _id: agentId, role: 'delivery', 'fcmTokens.0': { $exists: true } }).select('_id fcmTokens').lean();
+  if (!agent) return { sent: 0, reason: 'no-delivery-device-registered' };
+  return sendToUsers([agent], {
+    title: 'Return pickup assigned',
+    body: `${retailerName || 'Customer'} • Order ${order.orderNo} • ${address || 'Open order for address'}`,
+  }, { type: 'return_assigned', orderId: order._id, orderNo: order.orderNo });
+}
+
+export async function notifyAdminsOfReturnUpdate(order, label) {
+  return notifyRole('admin', {
+    title: 'Return update',
+    body: `Order ${order.orderNo}: ${label}.`,
+  }, { type: 'return_status', orderId: order._id, orderNo: order.orderNo, status: label });
+}
