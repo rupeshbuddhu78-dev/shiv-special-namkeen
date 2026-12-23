@@ -647,12 +647,12 @@ class Api {
           headers: headers,
           body: jsonEncode({'status': status}))));
   static Future<Map<String, dynamic>> dispatchOrder(
-          String id, String deliveryAgentId, {String note = ''}) async =>
+          String id, String deliveryAgentId, {String note = '', String? previousAgentId}) async =>
       Map<String, dynamic>.from(_decode(await http.patch(
           Uri.parse('$apiRoot/orders/$id/dispatch'),
           headers: headers,
           body:
-              jsonEncode({'deliveryAgentId': deliveryAgentId, 'note': note}))));
+              jsonEncode({'deliveryAgentId': deliveryAgentId, 'previousAgentId': previousAgentId, 'note': note}))));
 
   static Future<List<dynamic>> routeReports() async {
     final d = _decode(await http.get(Uri.parse('$apiRoot/admin/reports/routes'),
@@ -779,6 +779,7 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   await Firebase.initializeApp();
 }
 
+final deliveryChanges = ValueNotifier<int>(0);
 class AppPushNotifications {
   static bool _initialized = false;
   static String? _deviceToken;
@@ -788,6 +789,9 @@ class AppPushNotifications {
     try {
       if (!_initialized) {
         FirebaseMessaging.onMessage.listen((message) {
+          if (['delivery_assigned', 'return_assigned'].contains(message.data['type'])) {
+            deliveryChanges.value++;
+          }
           final notification = message.notification;
           if (notification == null) return;
           appScaffoldMessengerKey.currentState?.showSnackBar(SnackBar(
@@ -2169,7 +2173,7 @@ class DashboardHome extends StatefulWidget {
   State<DashboardHome> createState() => _DashboardHomeState();
 }
 
-class _DashboardHomeState extends State<DashboardHome> {
+class _DashboardHomeState extends State<DashboardHome> with WidgetsBindingObserver {
   late Future<List<dynamic>> products =
       Api.productsPage(null).then((page) => page.items);
   late Future<Map<String, dynamic>> summary =
@@ -2181,13 +2185,26 @@ class _DashboardHomeState extends State<DashboardHome> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    deliveryChanges.addListener(_refreshDelivery);
     _refreshTimer = Timer.periodic(const Duration(seconds: 20), (_) {
-      if (mounted && widget.admin) unawaited(refresh());
+      if (mounted && (widget.admin || widget.delivery)) unawaited(refresh());
     });
+  }
+
+  void _refreshDelivery() {
+    if (mounted && widget.delivery) unawaited(refresh());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _refreshDelivery();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    deliveryChanges.removeListener(_refreshDelivery);
     _refreshTimer?.cancel();
     super.dispose();
   }
@@ -2997,9 +3014,15 @@ class _DashboardHomeState extends State<DashboardHome> {
                       FutureBuilder<Map<String, dynamic>>(
                           future: roleOrdersSummary,
                           builder: (_, snap) {
+                            if (!snap.hasData) {
+                              return snap.hasError
+                                  ? OutlinedButton(onPressed: refresh, child: const Text('Retry counts', style: TextStyle(color: Colors.white)))
+                                  : const LinearProgressIndicator();
+                            }
                             final active = snap.data?['activeCount'] ?? 0;
                             final done = snap.data?['deliveredCount'] ?? 0;
-                            return Row(children: [
+                            return Column(children: [
+                              Row(children: [
                               Expanded(
                                   child: _retailerMetric('Active deliveries',
                                       '$active', Icons.local_shipping_rounded)),
@@ -3007,6 +3030,10 @@ class _DashboardHomeState extends State<DashboardHome> {
                               Expanded(
                                   child: _retailerMetric('Delivered', '$done',
                                       Icons.task_alt_rounded)),
+                              ]),
+                              const SizedBox(height: 10),
+                              Text("Return pickups in progress: ${snap.data?['returnsCount'] ?? 0}",
+                                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
                             ]);
                           }),
                     ])),
@@ -4470,6 +4497,8 @@ class _OrdersPageState extends State<OrdersPage> {
                           fontWeight: FontWeight.w900,
                           fontSize: 15)),
                   const SizedBox(height: 3),
+                  if (widget.adminMode || widget.deliveryMode)
+                    BuyerRoleLabel(o['retailer']),
                   Text(customer,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
@@ -4638,6 +4667,28 @@ String _orderDisplayStatus(String raw) {
   }
 }
 
+class BuyerRoleLabel extends StatelessWidget {
+  const BuyerRoleLabel(this.buyer, {super.key});
+  final dynamic buyer;
+  @override
+  Widget build(BuildContext context) {
+    final role = buyer is Map ? buyer['role'] : null;
+    if (role != 'retailer' && role != 'customer') return const SizedBox.shrink();
+    final seller = role == 'retailer';
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 3),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(color: seller ? const Color(0xffffefd2) : const Color(0xffdcecff),
+          borderRadius: BorderRadius.circular(6)),
+      child: Text(seller ? 'Seller' : 'Customer',
+          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800,
+              color: seller ? const Color(0xff794600) : navy)));
+  }
+}
+
+String? partnerId(dynamic value) =>
+    (value is Map ? value['id'] ?? value['_id'] : value)?.toString();
+
 class OrderDetailPage extends StatefulWidget {
   const OrderDetailPage(
       {super.key,
@@ -4764,6 +4815,7 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
     final agents = await Api.adminDeliveryAccounts();
     final available = agents
         .whereType<Map>()
+        .where((a) => partnerId(a) != partnerId(order['returnRequest']?['pickupAgent']))
         .where((a) =>
             '${a['approvalStatus'] ?? 'approved'}' == 'approved' &&
             '${a['accountStatus'] ?? 'active'}' == 'active')
@@ -4830,65 +4882,33 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
 
   Widget _refundTimeline(dynamic rr, Map order) {
     final online = _isOnlineRefundMethod(rr['refundMethod']);
-    final steps = online
-        ? const [
-            ['requested', 'Return Requested'],
-            ['accepted', 'Return Approved'],
-            ['picked_up', 'Product Picked Up'],
-            ['received', 'Product Received'],
-            ['refund_pending', 'Refund Initiated'],
-            ['refunded', 'Refund Successful']
-          ]
-        : const [
-            ['requested', 'Return Requested'],
-            ['accepted', 'Return Approved'],
-            ['picked_up', 'Product Picked Up'],
-            ['received', 'Product Received'],
-            ['paid', 'Cash Refund Completed']
-          ];
-    final status = '${rr['status']}';
-    final pos = steps.indexWhere((s) => '${s[0]}' == status);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: steps.asMap().entries.map((entry) {
-        final i = entry.key;
-        final label = '${entry.value[1]}';
-        final done = i < pos;
-        final current = i == pos;
-        final rejected = status == 'rejected';
-        return Padding(
-          padding: const EdgeInsets.symmetric(vertical: 3),
-          child: Row(children: [
-            Icon(
-              rejected
-                  ? Icons.cancel
-                  : (done || current)
-                      ? Icons.check_circle
-                      : Icons.radio_button_unchecked,
-              size: 18,
-              color: rejected
-                  ? Colors.red.shade700
-                  : done
-                      ? Colors.green.shade700
-                      : current
-                          ? gold
-                          : Colors.black26,
-            ),
-            const SizedBox(width: 8),
-            Text(label + (rejected ? ' (rejected)' : ''),
-                style: TextStyle(
-                    fontWeight: current ? FontWeight.w800 : FontWeight.w600,
-                    color: current
-                        ? navy
-                        : rejected
-                            ? Colors.red.shade700
-                            : done
-                                ? Colors.black87
-                                : Colors.black38)),
-          ]),
-        );
-      }).toList(),
-    );
+    final status = rr['status'];
+    final rejected = status == 'rejected';
+    final events = (rr['events'] as List? ?? const []).whereType<Map>().toList();
+    final steps = <Map<String,dynamic>>[];
+    void add(String key, String label, IconData icon, [dynamic fallback]) {
+      final entries = events.where((e) => e['status'] == key);
+      final event = entries.isEmpty ? null : entries.last;
+      steps.add({'key': key, 'label': label, 'icon': icon,
+        'at': event?['at'] ?? fallback, 'note': event?['note']});
+    }
+    add('requested', 'Return Requested', Icons.assignment_return_outlined, rr['requestedAt']);
+    if (rejected) {
+      add('rejected', 'Return Rejected', Icons.cancel);
+    } else {
+      add('accepted', 'Return Approved', Icons.check_circle_outline);
+      add('pickup_assigned', 'Pickup Assigned', Icons.delivery_dining);
+      add('picked_up', 'Product Picked Up', Icons.local_shipping_outlined, rr['pickupAt']);
+      add('received', 'Product Received', Icons.inventory_2_outlined, rr['receivedAt']);
+      if (online) {
+        add('refund_pending', 'Refund Initiated', Icons.payments_outlined, rr['refundInitiatedAt']);
+        add('refunded', 'Refund Successful', Icons.done_all_rounded, rr['refundedAt']);
+      } else {
+        add('paid', 'Cash Refund Completed', Icons.payments_outlined, rr['refundedAt']);
+      }
+    }
+    final current = status == 'accepted' && rr['pickupAgent'] != null ? 'pickup_assigned' : status;
+    return _trackingCard('Return tracking', steps, steps.indexWhere((s) => s['key'] == current));
   }
 
   Future<void> _confirmCashRefund() async {
@@ -5034,9 +5054,11 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
   }
 
   Future<void> _dispatch() async {
+    final previous = partnerId(order['deliveryAgent']);
     final accounts = await Api.adminDeliveryAccounts();
     final available = accounts
         .whereType<Map>()
+        .where((a) => partnerId(a) != previous)
         .where((a) =>
             '${a['approvalStatus'] ?? 'approved'}' == 'approved' &&
             !['suspended', 'deleted']
@@ -5051,7 +5073,7 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
     if (selected == null || !mounted) return;
     setState(() => busy = true);
     try {
-      await Api.dispatchOrder(orderId, '${selected['id'] ?? selected['_id']}');
+      await Api.dispatchOrder(orderId, partnerId(selected)!, previousAgentId: previous);
       if (mounted) {
         _snack(context,
             'Order assigned to ${selected['name'] ?? 'delivery partner'}');
@@ -5127,7 +5149,7 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
                     child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text('Customer details',
+                          Text(retailer['role'] == 'retailer' ? 'Seller details' : 'Customer details',
                               style: TextStyle(
                                   color: navy,
                                   fontSize: 17,
@@ -5297,13 +5319,10 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
                       'The seven-day return window has expired. Return and cancel options are no longer available for this order.',
                       style: TextStyle(color: Colors.black54))),
             if (rr['status'] != null && rr['status'] != 'none') ...[
-              Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: Text(
-                      'Return: ${rr['status']} • Refund: ${_refundMethodLabel(rr['refundMethod'])}',
-                      style: const TextStyle(
-                          fontWeight: FontWeight.w800, color: navy))),
               _refundTimeline(rr, order),
+              const SizedBox(height: 8),
+              Text('Refund method: ${_refundMethodLabel(rr['refundMethod'])}',
+                  style: const TextStyle(color: navy, fontWeight: FontWeight.w700)),
               if (rr['refundReference'] != null &&
                   '${rr['refundReference']}'.isNotEmpty)
                 Padding(
@@ -5328,8 +5347,8 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
                   danger: true),
             ],
             if (widget.adminMode && rr['status'] == 'accepted')
-              _action('Assign return pickup rider', Icons.delivery_dining,
-                  _assignReturn),
+              _action(rr['pickupAgent'] == null ? 'Assign return pickup rider' : 'Edit pickup partner',
+                  Icons.delivery_dining, _assignReturn, danger: rr['pickupAgent'] != null),
             if (widget.adminMode &&
                 rr['status'] == 'received' &&
                 '${rr['refundMethod']}' == 'cash')
@@ -5373,9 +5392,11 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
                     () => _update('packed')),
               if (status == 'confirmed' ||
                   status == 'packed' ||
-                  status == 'assigned')
-                _action('Dispatch & assign delivery partner',
-                    Icons.delivery_dining, _dispatch),
+                  status == 'assigned' || status == 'dispatched')
+                if (order['deliveryAgent'] != null)
+                  _action('Edit dispatch', Icons.edit_outlined, _dispatch, danger: true)
+                else
+                  _action('Dispatch & assign delivery partner', Icons.delivery_dining, _dispatch),
               if (!['cancelled', 'delivered'].contains(status))
                 _action('Cancel order', Icons.cancel_outlined,
                     () => _update('cancelled'),
@@ -5457,12 +5478,22 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
                 : (actual == 'packed' || actual == 'confirmed')
                     ? 0
                     : -1;
+    for (var i=0; i<=progress; i++) {
+      final step = steps[i];
+      final event = eventFor(step['key']);
+      step['at'] = event?['at'] ?? (progress == i ? order['updatedAt'] : null);
+      step['note'] = event?['note'];
+    }
+    return _trackingCard('Order tracking', steps, progress);
+  }
+
+  Widget _trackingCard(String title, List<Map<String, dynamic>> steps, int progress) {
     return Card(
         child: Padding(
             padding: const EdgeInsets.all(16),
             child:
                 Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              const Text('Order tracking',
+              Text(title,
                   style: TextStyle(
                       color: navy, fontSize: 17, fontWeight: FontWeight.w900)),
               const SizedBox(height: 14),
@@ -5470,20 +5501,19 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
                 Builder(builder: (_) {
                   final step = steps[i];
                   final done = progress >= i;
-                  final active = progress == i;
-                  final event = eventFor('${step['key']}');
-                  final at =
-                      event?['at'] ?? (active ? order['updatedAt'] : null);
+                  final event = step;
+                  final at = step['at'];
+                  final rejected = step['key'] == 'rejected';
                   return Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Column(children: [
                           Icon(
-                              done
+                              rejected ? Icons.cancel : done
                                   ? Icons.check_circle
                                   : step['icon'] as IconData,
                               color:
-                                  done ? Colors.green.shade600 : Colors.black26,
+                                  rejected ? Colors.red.shade700 : done ? Colors.green.shade600 : Colors.black26,
                               size: 24),
                           if (i < steps.length - 1)
                             Container(
@@ -5504,7 +5534,7 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
                                       Text('${step['label']}',
                                           style: TextStyle(
                                               color:
-                                                  done ? navy : Colors.black38,
+                                                  rejected ? Colors.red.shade700 : done ? navy : Colors.black38,
                                               fontWeight: FontWeight.w900,
                                               fontSize: 15)),
                                       if (at != null)
@@ -5512,9 +5542,9 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
                                             style: const TextStyle(
                                                 fontSize: 12,
                                                 color: Colors.black54)),
-                                      if (event?['note'] != null &&
-                                          '${event?['note']}'.trim().isNotEmpty)
-                                        Text('${event?['note']}',
+                                      if (event['note'] != null &&
+                                          '${event['note']}'.trim().isNotEmpty)
+                                        Text('${event['note']}',
                                             style:
                                                 const TextStyle(fontSize: 12))
                                     ])))
@@ -6291,17 +6321,18 @@ class _ScratchRewardDialogState extends State<ScratchRewardDialog> {
   bool get revealed => scratches >= 6;
   @override
   Widget build(BuildContext context) => Dialog(
+    insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(26)),
-    child: Padding(padding: const EdgeInsets.all(22), child: Column(mainAxisSize: MainAxisSize.min, children: [
+    child: SingleChildScrollView(padding: const EdgeInsets.all(20), child: Column(mainAxisSize: MainAxisSize.min, children: [
       const Icon(Icons.redeem_rounded, color: Color(0xFF9A6500), size: 38),
       const SizedBox(height: 8),
-      const Text('Scratch your reward!', style: TextStyle(color: navy, fontSize: 22, fontWeight: FontWeight.w900)),
+      Text(revealed ? 'Your reward' : 'Scratch your reward!', textAlign: TextAlign.center, style: TextStyle(color: navy, fontSize: 22, fontWeight: FontWeight.w900)),
       const SizedBox(height: 6),
-      const Text('Order confirmed. Scratch below to reveal your next-order discount.', textAlign: TextAlign.center, style: TextStyle(color: Colors.black54)),
+      if (!revealed) const Text('Order confirmed. Tap or scratch below.', textAlign: TextAlign.center, style: TextStyle(color: Colors.black54, fontSize: 14)),
       const SizedBox(height: 18),
-      GestureDetector(onPanUpdate: (_) { if (!revealed) setState(() => scratches++); }, onTap: () { if (!revealed) setState(() => scratches = 6); }, child: Container(width: double.infinity, height: 142, decoration: BoxDecoration(color: revealed ? const Color(0xFFFFF3C4) : const Color(0xFFB8C2D1), borderRadius: BorderRadius.circular(18), border: Border.all(color: const Color(0xFFE6B93D), width: 2)), child: Center(child: revealed ? Column(mainAxisAlignment: MainAxisAlignment.center, children: [const Text('YOU WON', style: TextStyle(color: Color(0xFF795400), fontWeight: FontWeight.w900)), const SizedBox(height: 5), Text('₹${(widget.rewardPaise / 100).toStringAsFixed(0)} OFF', style: const TextStyle(color: navy, fontSize: 30, fontWeight: FontWeight.w900)), Text(widget.code, style: const TextStyle(color: navy, fontWeight: FontWeight.w800, letterSpacing: 1.1))]) : const Column(mainAxisAlignment: MainAxisAlignment.center, children: [Icon(Icons.touch_app_rounded, color: navy, size: 36), SizedBox(height: 7), Text('Rub here to reveal', style: TextStyle(color: navy, fontWeight: FontWeight.w900))])))),
+      GestureDetector(onPanUpdate: (_) { if (!revealed) setState(() => scratches++); }, onTap: () { if (!revealed) setState(() => scratches = 6); }, child: Container(width: double.infinity, constraints: const BoxConstraints(minHeight: 142), padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16), decoration: BoxDecoration(color: revealed ? const Color(0xFFFFF3C4) : const Color(0xFFB8C2D1), borderRadius: BorderRadius.circular(18), border: Border.all(color: const Color(0xFFE6B93D), width: 2)), child: Center(child: revealed ? Column(mainAxisAlignment: MainAxisAlignment.center, children: [const Text('YOU WON', style: TextStyle(color: Color(0xFF795400), fontWeight: FontWeight.w900)), const SizedBox(height: 5), FittedBox(fit: BoxFit.scaleDown,child: Text('₹${(widget.rewardPaise / 100).toStringAsFixed(0)} OFF', style: const TextStyle(color: navy, fontSize: 30, fontWeight: FontWeight.w900))), const SizedBox(height: 8), Text(widget.code, textAlign: TextAlign.center, softWrap: true, style: const TextStyle(color: navy, fontSize: 13, height: 1.4, fontWeight: FontWeight.w800))]) : const Column(mainAxisAlignment: MainAxisAlignment.center, children: [Icon(Icons.touch_app_rounded, color: navy, size: 36), SizedBox(height: 7), Text('Rub here to reveal', textAlign: TextAlign.center, style: TextStyle(color: navy, fontWeight: FontWeight.w900))])))),
       const SizedBox(height: 10),
-      Text(revealed ? 'Reward saved in Coupons. Use it on your next order.' : 'Scratch with your finger to reveal the discount.', textAlign: TextAlign.center, style: const TextStyle(color: Color(0xFF795400), fontSize: 12)),
+      Text(revealed ? 'Reward saved in Coupons for your next order.' : 'Scratch with your finger to reveal the discount.', textAlign: TextAlign.center, style: const TextStyle(color: Color(0xFF795400), fontSize: 12)),
       const SizedBox(height: 16),
       SizedBox(width: double.infinity, child: FilledButton(onPressed: revealed ? () => Navigator.pop(context) : null, child: const Text('Done'))),
     ])));
@@ -7747,8 +7778,6 @@ class _CouponPageState extends State<CouponPage> {
                     label: const Text('New'))
               ]),
               const SizedBox(height: 14),
-              _ScratchRuleCard(),
-              const SizedBox(height: 14),
               for (final c in rows.whereType<Map>())
                 Card(
                     child: ListTile(
@@ -7807,92 +7836,6 @@ class _CouponPageState extends State<CouponPage> {
                       ]))
             ]);
           }));
-}
-
-class _ScratchRuleCard extends StatefulWidget {
-  const _ScratchRuleCard();
-  @override
-  State<_ScratchRuleCard> createState() => _ScratchRuleCardState();
-}
-
-class _ScratchRuleCardState extends State<_ScratchRuleCard> {
-  late Future<Map<String, dynamic>> future = Api.scratchRule();
-  Future<void> edit() async {
-    Map<String, dynamic> rule;
-    try {
-      rule = await future;
-    } catch (e) {
-      if (mounted) _snack(context, 'Scratch rule load failed: $e');
-      return;
-    }
-    final min = TextEditingController(
-        text: ((rule['minOrderPaise'] ?? 0) / 100).toStringAsFixed(0));
-    final off = TextEditingController(
-        text: ((rule['discountPaise'] ?? 0) / 100).toStringAsFixed(0));
-    bool enabled = rule['enabled'] == true;
-    final ok = await showDialog<bool>(
-        context: context,
-        builder: (c) => StatefulBuilder(
-            builder: (c, set) => AlertDialog(
-                    title: const Text('Scratch coupon rule'),
-                    content: Column(mainAxisSize: MainAxisSize.min, children: [
-                      SwitchListTile(
-                          contentPadding: EdgeInsets.zero,
-                          value: enabled,
-                          onChanged: (v) => set(() => enabled = v),
-                          title: const Text('Enable scratch rewards')),
-                      TextField(
-                          controller: min,
-                          keyboardType: TextInputType.number,
-                          decoration: const InputDecoration(
-                              labelText: 'Qualifying online order (₹)')),
-                      TextField(
-                          controller: off,
-                          keyboardType: TextInputType.number,
-                          decoration: const InputDecoration(
-                              labelText: 'Scratch discount (₹)'))
-                    ]),
-                    actions: [
-                      TextButton(
-                          onPressed: () => Navigator.pop(c, false),
-                          child: const Text('Cancel')),
-                      FilledButton(
-                          onPressed: () => Navigator.pop(c, true),
-                          child: const Text('Save'))
-                    ])));
-    if (ok != true) return;
-    final minPaise = ((num.tryParse(min.text) ?? 0) * 100).round();
-    final discountPaise = ((num.tryParse(off.text) ?? 0) * 100).round();
-    if (enabled && discountPaise <= 0) {
-      if (mounted)
-        _snack(context,
-            'Enable karne ke liye scratch discount ₹0 se zyada hona chahiye.');
-      return;
-    }
-    try {
-      await Api.saveScratchRule({
-        'enabled': enabled,
-        'minOrderPaise': minPaise,
-        'discountPaise': discountPaise
-      });
-      if (mounted) {
-        setState(() => future = Api.scratchRule());
-        _snack(context, 'Scratch coupon rule database me save ho gaya.');
-      }
-    } catch (e) {
-      if (mounted) _snack(context, 'Scratch rule save failed: $e');
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) => Card(
-      child: ListTile(
-          leading: const Icon(Icons.redeem_outlined, color: navy),
-          title: const Text('Scratch coupon rewards'),
-          subtitle: const Text(
-              'Configure the qualifying online shopping amount and reward discount.'),
-          trailing:
-              FilledButton(onPressed: edit, child: const Text('Configure'))));
 }
 
 class AdminManagementPage extends StatelessWidget {

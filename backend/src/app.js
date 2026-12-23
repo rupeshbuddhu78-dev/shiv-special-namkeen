@@ -1213,7 +1213,7 @@ app.get('/api/admin/refunds/records', auth, allow('admin'), async (req, res) => 
 app.get('/api/admin/refunds/:orderId/details', auth, allow('admin'), async (req, res) => {
   try {
     const order = await Order.findOne({ _id: req.params.orderId, 'returnRequest.status': { $ne: 'none' } })
-      .populate('retailer', 'name phone address area')
+      .populate('retailer', 'name phone address area role')
       .populate('returnRequest.pickupAgent', 'name phone')
       .populate('returnRequest.processedBy', 'name')
       .lean();
@@ -1315,7 +1315,7 @@ app.get('/api/orders', auth, approvedDelivery, async (req, res) => {
   }
   const filter = pagination ? withCursorFilter(query, pagination) : query;
   const ordersQuery = Order.find(filter)
-    .populate('retailer', 'name phone address area')
+    .populate('retailer', 'name phone address area role')
     .populate('deliveryAgent', 'name phone area address')
     .populate('items.product', 'name imageUrl imageUrls');
   if (!pagination) return res.json(await ordersQuery.sort({ createdAt: -1 }).lean());
@@ -1328,11 +1328,25 @@ app.get('/api/orders/summary', auth, approvedDelivery, async (req, res) => {
   const dateFilter = date && req.user.role === 'admin'
     ? { createdAt: { $gte: new Date(`${date}T00:00:00+05:30`), $lte: new Date(`${date}T23:59:59.999+05:30`) } }
     : {};
+  // Aggregations do not implicitly cast string IDs like find() does.
+  if (req.user.role === 'delivery') {
+    const agent = Order.schema.path('deliveryAgent').cast(req.user.sub);
+    const [counts, returnsCount] = await Promise.all([
+      Order.aggregate([
+        { $match: { deliveryAgent: agent, status: { $in: ['confirmed','packed','assigned','dispatched','delivered'] } } },
+        { $group: { _id: '$status', count: { $sum: 1 } } },
+      ]),
+      Order.countDocuments({ 'returnRequest.pickupAgent': agent, 'returnRequest.status': { $in: ['accepted','picked_up'] } }),
+    ]);
+    const byStatus = Object.fromEntries(counts.map(c => [c._id,c.count]));
+    const dispatchedCount = byStatus.dispatched || 0;
+    const deliveredCount = byStatus.delivered || 0;
+    const activeCount = (byStatus.confirmed || 0) + (byStatus.packed || 0) + (byStatus.assigned || 0) + dispatchedCount;
+    return res.json({ totalCount: activeCount + deliveredCount, activeCount, dispatchedCount, deliveredCount, cancelledCount: 0, returnsCount });
+  }
   const filter = ['retailer', 'customer'].includes(req.user.role)
-    ? { retailer: req.user.sub, ...dateFilter }
-    : req.user.role === 'delivery'
-      ? { $or: [{ deliveryAgent: req.user.sub, status: { $in: ['confirmed', 'packed', 'assigned', 'dispatched', 'delivered'] } }, { 'returnRequest.pickupAgent': req.user.sub, 'returnRequest.status': { $in: ['accepted', 'picked_up'] } }], ...dateFilter }
-      : { status: { $ne: 'payment_pending' }, ...dateFilter };
+    ? { retailer: Order.schema.path('retailer').cast(req.user.sub) }
+    : { status: { $ne: 'payment_pending' }, ...dateFilter };
   const rows = await Order.aggregate([
     { $match: filter },
     { $group: { _id: null, totalCount: { $sum: 1 }, activeCount: { $sum: { $cond: [{ $in: ['$status', ['pending', 'confirmed', 'packed', 'assigned']] }, 1, 0] } }, dispatchedCount: { $sum: { $cond: [{ $eq: ['$status', 'dispatched'] }, 1, 0] } }, deliveredCount: { $sum: { $cond: [{ $eq: ['$status', 'delivered'] }, 1, 0] } }, cancelledCount: { $sum: { $cond: [{ $eq: ['$status', 'cancelled'] }, 1, 0] } }, returnsCount: { $sum: { $cond: [{ $ne: [{ $ifNull: ['$returnRequest.status', 'none'] }, 'none'] }, 1, 0] } } } },
@@ -1423,12 +1437,18 @@ app.patch('/api/orders/:id/dispatch', auth, allow('admin'), async (req, res) => 
     const note = z.string().trim().max(300).optional().parse(req.body?.note) || '';
     const agent = await User.findOne({ _id: deliveryAgentId, role: 'delivery', approvalStatus: { $in: ['approved', null] }, accountStatus: { $nin: ['suspended', 'deleted'] } });
     if (!agent) return res.status(409).json({ error: 'Selected delivery partner is not approved or active.' });
-    const order = await Order.findOne({ _id: req.params.id, status: { $in: ['confirmed', 'packed', 'assigned'] } }).populate('retailer', 'name address area');
-    if (!order) return res.status(404).json({ error: 'Order is not ready for dispatch or was already cancelled.' });
-    order.deliveryAgent = agent._id;
-    order.status = 'assigned';
-    order.statusHistory.push({ partner: agent._id, status: 'assigned', note: note || `Assigned to ${agent.name} (${agent.area || 'area not set'})`, changedBy: req.user.sub, at: new Date() });
-    await order.save();
+    // Update the assignee and history together. Never reopen a completed order.
+    const filter = { _id: req.params.id, status: { $in: ['confirmed','packed','assigned','dispatched'] },
+      deliveryAgent: { $ne: agent._id }, 'cashCollection.confirmed': { $ne: true } };
+    if (req.body.previousAgentId !== undefined) {
+      const previous = z.string().regex(/^[a-f\d]{24}$/i).nullable().parse(req.body.previousAgentId);
+      filter.deliveryAgent.$eq = previous;
+    }
+    const order = await Order.findOneAndUpdate(filter, {
+      $set: { deliveryAgent: agent._id, status: 'assigned' },
+      $push: { statusHistory: { partner: agent._id, status: 'assigned', note: note || `Assigned to ${agent.name} (${agent.area || 'area not set'})`, changedBy: req.user.sub, at: new Date() } },
+    }, { returnDocument: 'after', runValidators: true }).populate('retailer', 'name address area role');
+    if (!order) return res.status(409).json({ error: 'Assignment unchanged or order updated. Refresh and choose another partner.' });
     await Promise.all([
       notifyDeliveryAgent(agent._id, order, order.retailer?.name, order.retailer?.address)
         .then((result) => { if (!result.sent && result.reason) console.warn(`Delivery assignment push not sent: ${result.reason}`); })
@@ -1742,7 +1762,7 @@ app.patch('/api/orders/:id/return/assign', auth, allow('admin'), async (req, res
     { _id: req.params.id, 'returnRequest.status': 'accepted' },
     { $set: { 'returnRequest.pickupAgent': agent._id }, $push: { 'returnRequest.events': { partner: agent._id, status: 'pickup_assigned', note: `Pickup assigned to ${agent.name}`, by: req.user.sub, at: new Date() } } },
     { returnDocument: 'after' },
-  ).populate('retailer', 'name phone address area');
+  ).populate('retailer', 'name phone address area role');
   if (!o) return res.status(409).json({ error: 'Return must be accepted before pickup assignment' });
   notifyPickupAgentOfReturn(agent._id, o, o.retailer?.name, o.retailer?.address)
     .then((result) => { if (!result.sent && result.reason) console.warn(`Return pickup push not sent: ${result.reason}`); })

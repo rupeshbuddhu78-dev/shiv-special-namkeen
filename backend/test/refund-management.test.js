@@ -303,8 +303,19 @@ test('finance summary: net collected = online + cash collected − completed ref
       return [{}];
     });
     patch(RefundTransaction, 'aggregate', async () => [{}]);
-    patch(Order, 'aggregate', async () => [{}]);
+    let checkedReturns = false;
+    patch(Order, 'aggregate', async pipeline => {
+      const group = pipeline[1].$group;
+      if (group.returnedCount) {
+        const condition = group.returnedCount.$sum.$cond;
+        assert.equal(condition.length, 3);
+        assert.deepEqual(condition.slice(1), [1,0]);
+        checkedReturns = true;
+      }
+      return [{}];
+    });
     const summary = await financeSummary({});
+    assert.ok(checkedReturns);
     assert.equal(summary.onlineCollectedPaise, 1000000);
     assert.equal(summary.cashCollectedPaise, 500000);
     assert.equal(summary.totalCollectedPaise, 1500000);

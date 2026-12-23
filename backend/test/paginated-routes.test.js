@@ -122,3 +122,62 @@ test('invalid order cursor is rejected before a database query', async () => {
     Order.find = originalFind;
   }
 });
+
+test('delivery dashboard uses ObjectIds and counts only the assigned partner’s deliveries', async t => {
+  const id = new mongoose.Types.ObjectId();
+  const user = { _id:id, role:'delivery', sessionVersion:0, accountStatus:'active', approvalStatus:'approved' };
+  t.mock.method(User, 'findById', async () => user);
+  t.mock.method(Order, 'aggregate', async ([{ $match }]) => {
+    assert.ok($match.deliveryAgent instanceof mongoose.Types.ObjectId);
+    assert.ok(id.equals($match.deliveryAgent));
+    return [{_id:'assigned',count:1},{_id:'delivered',count:2}];
+  });
+  t.mock.method(Order, 'countDocuments', async filter => {
+    assert.ok(id.equals(filter['returnRequest.pickupAgent']));
+    return 3;
+  });
+  await withServer(async base => {
+    const res = await fetch(base+'/api/orders/summary',{headers:{Authorization:'Bearer '+token(user)}});
+    assert.equal(res.status,200);
+    const data = await res.json();
+    assert.equal(data.activeCount,1);
+    assert.equal(data.deliveredCount,2);
+    assert.equal(data.returnsCount,3);
+    assert.equal(data.totalCount,3);
+  });
+});
+
+test('dispatch edits check the prior partner and notify only the replacement delivery account', async t => {
+  const id = () => new mongoose.Types.ObjectId();
+  const admin = {_id:id(),role:'admin',sessionVersion:0,accountStatus:'active',approvalStatus:'approved'};
+  const next = {_id:id(),name:'Partner B'};
+  const prior = id(), order = {_id:id(),orderNo:'TEST',retailer:null};
+  const targets = [];
+  t.mock.method(User, 'findById', async () => admin);
+  t.mock.method(User, 'findOne', query => {
+    if (query['fcmTokens.0']) {
+      targets.push(String(query._id));
+      return {select(){return this},lean:async()=>null};
+    }
+    return next;
+  });
+  let current=String(prior);
+  t.mock.method(Order, 'findOneAndUpdate', (filter,update) => ({
+    populate: async () => {
+      assert.ok(!filter.status.$in.includes('delivered'));
+      assert.ok(!filter.status.$in.includes('cancelled'));
+      if (filter.deliveryAgent.$eq !== current) return null;
+      current=String(update.$set.deliveryAgent);
+      assert.equal(current,String(update.$push.statusHistory.partner));
+      return order;
+    }
+  }));
+  await withServer(async base=>{
+    const send=()=>fetch(base+'/api/orders/'+order._id+'/dispatch',{method:'PATCH',
+      headers:{Authorization:'Bearer '+token(admin),'Content-Type':'application/json'},
+      body:JSON.stringify({deliveryAgentId:next._id,previousAgentId:prior})});
+    assert.equal((await send()).status,200);
+    assert.equal((await send()).status,409);
+    assert.deepEqual(targets,[String(next._id)]);
+  });
+});
