@@ -28,6 +28,17 @@ function restoreAll() {
     object[method] = original;
   }
 }
+// Fire-and-forget notifications must settle while the mocks are still
+// active, otherwise they hit real mongoose after restoreAll() and time out.
+async function settle() {
+  for (let i = 0; i < 8; i++) await new Promise((resolve) => setImmediate(resolve));
+}
+// Realistic 24-hex ObjectId fixtures (avoids mongoose cast warnings).
+const hex = (n) => `507f1f77bcf86cd79943${String(n).padStart(4, '0')}`;
+const ORDER_ID = hex(1);
+const RETAILER_ID = hex(2);
+const ADMIN_ID = hex(3);
+const USER_ID = hex(4);
 const noopAsync = async () => ({});
 function queryMock(value) {
   const promise = Promise.resolve(value);
@@ -84,18 +95,23 @@ test('refund management routes are registered', () => {
 test('refund method is auto-detected from the verified payment, never from client input', async () => {
   patchDefaults();
   try {
-    const onlineOrder = { _id: 'o1', paymentMethod: 'upi' };
-    const codOrder = { _id: 'o2', paymentMethod: 'cod' };
+    const onlineOrder = { _id: ORDER_ID, paymentMethod: 'upi' };
+    const codOrder = { _id: hex(5), paymentMethod: 'cod' };
+    const unknownOrder = { _id: hex(6), paymentMethod: '' };
     patch(PaymentTransaction, 'findOne', () => queryMock({ paymentStatus: 'payment_success' }));
     assert.equal(await detectRefundMethod(onlineOrder), 'online');
+    // An online payment whose verification record is missing must NEVER be
+    // refunded as cash — it goes to manual financial review.
     patch(PaymentTransaction, 'findOne', () => queryMock(null));
-    assert.equal(await detectRefundMethod(onlineOrder), 'cash', 'unverified online payment must refund as cash');
+    assert.equal(await detectRefundMethod(onlineOrder), 'manual_review', 'unverified online payment must require manual financial review');
     assert.equal(await detectRefundMethod(codOrder), 'cash');
+    assert.equal(await detectRefundMethod(unknownOrder), 'manual_review', 'unknown payment method must require manual financial review');
     // Legacy values from old records/clients are treated as online.
     assert.equal(isOnlineRefund('upi'), true);
     assert.equal(isOnlineRefund('online'), true);
     assert.equal(isOnlineRefund('cash'), false);
   } finally {
+    await settle();
     restoreAll();
   }
 });
@@ -106,18 +122,19 @@ test('cash refund confirmation records admin, amount, note and unique reference 
     const updates = [];
     patch(Order, 'findOneAndUpdate', async (query, update) => {
       updates.push({ query, update });
-      return { _id: 'o1', orderNo: 'SHIV-1', retailer: 'r1', returnRequest: { status: 'paid', refundAmountPaise: 50000, refundReference: update.$set['returnRequest.refundReference'] } };
+      return { _id: ORDER_ID, orderNo: 'SHIV-1', retailer: RETAILER_ID, returnRequest: { status: 'paid', refundAmountPaise: 50000, refundReference: update.$set['returnRequest.refundReference'] } };
     });
-    const order = { _id: 'o1', orderNo: 'SHIV-1', retailer: 'r1', totalPaise: 50000, returnRequest: { status: 'received', refundMethod: 'cash' } };
-    const result = await confirmCashRefund({ order, adminId: 'admin-1', note: 'paid at counter' });
+    const order = { _id: ORDER_ID, orderNo: 'SHIV-1', retailer: RETAILER_ID, totalPaise: 50000, returnRequest: { status: 'received', refundMethod: 'cash' } };
+    const result = await confirmCashRefund({ order, adminId: ADMIN_ID, note: 'paid at counter' });
     assert.equal(result.status, 'success');
     assert.match(result.refundReference, /^CRN-\d{8}-/);
-    assert.equal(updates[0].update.$set['returnRequest.processedBy'], 'admin-1');
+    assert.equal(updates[0].update.$set['returnRequest.processedBy'], ADMIN_ID);
     assert.equal(updates[0].update.$set['returnRequest.refundAmountPaise'], 50000);
     assert.equal(updates[0].update.$set['returnRequest.status'], 'paid');
     // Cash refunds must never call Cashfree APIs; the ledger entry records it instead.
     assert.equal(updates.length, 1);
   } finally {
+    await settle();
     restoreAll();
   }
 });
@@ -126,11 +143,12 @@ test('duplicate cash refund confirmation is impossible', async () => {
   patchDefaults();
   try {
     patch(Order, 'findOneAndUpdate', async () => null); // second confirm finds nothing
-    const order = { _id: 'o1', orderNo: 'SHIV-1', retailer: 'r1', totalPaise: 50000, returnRequest: { status: 'paid', refundMethod: 'cash' } };
-    const result = await confirmCashRefund({ order, adminId: 'admin-1' });
+    const order = { _id: ORDER_ID, orderNo: 'SHIV-1', retailer: RETAILER_ID, totalPaise: 50000, returnRequest: { status: 'paid', refundMethod: 'cash' } };
+    const result = await confirmCashRefund({ order, adminId: ADMIN_ID });
     assert.equal(result.status, 'conflict');
     assert.match(result.reason, /already confirmed/i);
   } finally {
+    await settle();
     restoreAll();
   }
 });
@@ -139,10 +157,11 @@ test('cash refund confirmation rejects online orders', async () => {
   patchDefaults();
   try {
     patch(Order, 'findOneAndUpdate', async () => null); // refundMethod 'cash' guard matches nothing
-    const order = { _id: 'o1', orderNo: 'SHIV-1', retailer: 'r1', totalPaise: 50000, returnRequest: { status: 'received', refundMethod: 'online' } };
-    const result = await confirmCashRefund({ order, adminId: 'admin-1' });
+    const order = { _id: ORDER_ID, orderNo: 'SHIV-1', retailer: RETAILER_ID, totalPaise: 50000, returnRequest: { status: 'received', refundMethod: 'online' } };
+    const result = await confirmCashRefund({ order, adminId: ADMIN_ID });
     assert.equal(result.status, 'conflict');
   } finally {
+    await settle();
     restoreAll();
   }
 });
@@ -165,15 +184,16 @@ test('received online return initiates an original-source gateway refund', async
     const orderUpdates = [];
     patch(Order, 'findOneAndUpdate', async (query, update) => {
       orderUpdates.push(update);
-      return { _id: 'o1', orderNo: 'SHIV-1', retailer: 'r1', returnRequest: { status: 'refund_pending' } };
+      return { _id: ORDER_ID, orderNo: 'SHIV-1', retailer: RETAILER_ID, returnRequest: { status: 'refund_pending' } };
     });
-    const order = { _id: 'o1', orderNo: 'SHIV-1', retailer: 'r1', totalPaise: 50000, paymentMethod: 'upi' };
-    const result = await initiateOnlineRefundForReturn({ order, actorId: 'admin-1', reason: 'Return received' });
+    const order = { _id: ORDER_ID, orderNo: 'SHIV-1', retailer: RETAILER_ID, totalPaise: 50000, paymentMethod: 'upi' };
+    const result = await initiateOnlineRefundForReturn({ order, actorId: ADMIN_ID, reason: 'Return received' });
     assert.equal(result.status, 'pending');
-    assert.equal(refundCalls[0].$setOnInsert.internalRefundId, `RET${'o1'}`);
+    assert.equal(refundCalls[0].$setOnInsert.internalRefundId, `RET${ORDER_ID.slice(-20)}`);
     assert.equal(orderUpdates[0].$set['returnRequest.status'], 'refund_pending');
     assert.equal(orderUpdates[0].$set['returnRequest.refundReference'], 'cf-r1');
   } finally {
+    await settle();
     restoreAll();
   }
 });
@@ -191,18 +211,25 @@ test('pre-delivery cancellation refunds verified online payments only', async ()
     patch(RefundTransaction, 'find', () => queryMock([]));
     patch(PaymentTransaction, 'findOne', () => queryMock(null));
     patch(Order, 'findOneAndUpdate', async () => null);
-    const cod = await refundCancelledOrder({ order: { _id: 'o1', orderNo: 'SHIV-1', retailer: 'r1', totalPaise: 50000, paymentMethod: 'cod' }, actorId: 'admin-1' });
+    const cod = await refundCancelledOrder({ order: { _id: ORDER_ID, orderNo: 'SHIV-1', retailer: RETAILER_ID, totalPaise: 50000, paymentMethod: 'cod' }, actorId: ADMIN_ID });
     assert.equal(cod.status, 'skipped');
     assert.equal(gatewayCalls, 0, 'Cashfree must never be called for COD cancellations');
+
+    // Unverified online payment: manual review, never a cash refund.
+    const unverified = await refundCancelledOrder({ order: { _id: ORDER_ID, orderNo: 'SHIV-1', retailer: RETAILER_ID, totalPaise: 50000, paymentMethod: 'upi' }, actorId: ADMIN_ID });
+    assert.equal(unverified.status, 'skipped');
+    assert.match(unverified.reason, /manual financial review/i);
+    assert.equal(gatewayCalls, 0, 'Cashfree must never be called without a verified payment');
 
     // Verified online payment: gateway refund initiated to the original source.
     patch(PaymentTransaction, 'findOne', () => queryMock({ paymentStatus: 'payment_success', amountPaise: 50000 }));
     patch(Order, 'findOne', () => queryMock(null));
-    patch(Order, 'findOneAndUpdate', async (query, update) => ({ _id: 'o1', orderNo: 'SHIV-1', retailer: 'r1', returnRequest: { status: 'refund_pending', refundReference: update.$set['returnRequest.refundReference'] } }));
-    const online = await refundCancelledOrder({ order: { _id: 'o1', orderNo: 'SHIV-1', retailer: 'r1', totalPaise: 50000, paymentMethod: 'upi' }, actorId: 'admin-1' });
+    patch(Order, 'findOneAndUpdate', async (query, update) => ({ _id: ORDER_ID, orderNo: 'SHIV-1', retailer: RETAILER_ID, returnRequest: { status: 'refund_pending', refundReference: update.$set['returnRequest.refundReference'] } }));
+    const online = await refundCancelledOrder({ order: { _id: ORDER_ID, orderNo: 'SHIV-1', retailer: RETAILER_ID, totalPaise: 50000, paymentMethod: 'upi' }, actorId: ADMIN_ID });
     assert.equal(online.status, 'pending');
     assert.equal(gatewayCalls, 1);
   } finally {
+    await settle();
     restoreAll();
   }
 });
@@ -210,30 +237,42 @@ test('pre-delivery cancellation refunds verified online payments only', async ()
 test('gateway-confirmed refund marks success, ledger and notifications exactly once', async () => {
   patchDefaults();
   try {
-    const txnUpdates = [];
-    patch(RefundTransaction, 'findOneAndUpdate', async (query, update) => ({ _id: 'r1', internalRefundId: 'RET1', orderId: 'o1', orderNumber: 'SHIV-1', amountPaise: 50000, cashfreeRefundId: 'cf-r1', status: update.$set?.status || 'refund_pending' }));
+    patch(RefundTransaction, 'findOneAndUpdate', async (query, update) => ({ _id: 'r1', internalRefundId: 'RET1', orderId: ORDER_ID, orderNumber: 'SHIV-1', customerId: RETAILER_ID, amountPaise: 50000, cashfreeRefundId: 'cf-r1', status: update.$set?.status || 'refund_pending' }));
     const orderUpdates = [];
     patch(Order, 'findOneAndUpdate', async (query, update) => {
       orderUpdates.push(query);
-      return { _id: 'o1', orderNo: 'SHIV-1', retailer: 'r1', returnRequest: { status: 'refunded' } };
+      return { _id: ORDER_ID, orderNo: 'SHIV-1', retailer: RETAILER_ID, returnRequest: { status: 'refunded' } };
     });
     const ledgerCalls = [];
     patch(FinancialTransaction, 'create', async (payload) => { ledgerCalls.push(payload); return payload; });
     const notifications = [];
-    patch(User, 'find', () => queryMock([{ _id: 'admin-1', fcmTokens: [] }]));
+    patch(User, 'find', () => queryMock([{ _id: ADMIN_ID, fcmTokens: [] }]));
     patch(Notification, 'create', async (payload) => { notifications.push(payload); return payload; });
-    const refund = { _id: 'r1', internalRefundId: 'RET1', orderId: 'o1', orderNumber: 'SHIV-1', amountPaise: 50000, cashfreeRefundId: 'cf-r1', status: 'refund_pending' };
+    const refund = { _id: 'r1', internalRefundId: 'RET1', orderId: ORDER_ID, orderNumber: 'SHIV-1', customerId: RETAILER_ID, amountPaise: 50000, cashfreeRefundId: 'cf-r1', status: 'refund_pending' };
     const result = await refreshRefundStatus({
       refundId: refund,
-      client: { getRefund: async () => ({ refund_status: 'SUCCESS' }) },
+      client: {
+        // Independently sourced official GET /orders/{order_id}/refunds/{refund_id} response.
+        getRefund: async (orderId, refundId) => {
+          assert.equal(orderId, 'SHIV-1', 'status API must be queried with the merchant order id');
+          assert.equal(refundId, 'RET1', 'status API must be queried with the merchant refund id');
+          return {
+            cf_refund_id: 'cf-r1', order_id: 'SHIV-1', refund_id: 'RET1',
+            refund_amount: '500.00', refund_currency: 'INR',
+            refund_status: 'SUCCESS', refund_type: 'REFUND',
+            processed_at: 1766816400000,
+          };
+        },
+      },
     });
     assert.equal(result.status, 'success');
     assert.equal(ledgerCalls.length, 1, 'exactly one ledger entry per completed refund');
     assert.equal(ledgerCalls[0].idempotencyKey, 'online_refund_completed:RET1');
     assert.deepEqual(orderUpdates[0]['returnRequest.refundMethod'].$in, ['online', 'upi'], 'legacy upi records are still completed');
-    assert.ok(notifications.some((n) => /refund/i.test(n.title) && n.audience === 'customer'));
-    assert.ok(notifications.some((n) => n.audience === 'admin'));
+    assert.ok(notifications.some((n) => /refund/i.test(n.title) && n.audience === 'customer' && String(n.recipient) === RETAILER_ID));
+    assert.ok(notifications.some((n) => n.audience === 'admin' && String(n.recipient) === ADMIN_ID));
   } finally {
+    await settle();
     restoreAll();
   }
 });
@@ -282,8 +321,9 @@ test('notification writes deduplicate and never interrupt financial flows', asyn
   try {
     const error = new Error('duplicate notification'); error.code = 11000;
     patch(Notification, 'create', async () => { throw error; });
-    await assert.doesNotReject(() => notifyUser('u1', { title: 'Refund initiated', body: 'test', type: 'refund_initiated' }));
+    await assert.doesNotReject(() => notifyUser(USER_ID, { title: 'Refund initiated', body: 'test', type: 'refund_initiated', order: { _id: ORDER_ID, orderNo: 'SHIV-1' } }));
   } finally {
+    await settle();
     restoreAll();
   }
 });

@@ -1736,6 +1736,26 @@ app.patch('/api/orders/:id/return/status', auth, allow('admin', 'delivery'), asy
       if (result.status === 'error') return res.status(502).json({ error: result.reason || 'Cashfree refund request failed; item is received and refund must be reconciled', order: o });
       return res.json(result.order || o);
     }
+    if (refundMethod === 'manual_review') {
+      // Online payment whose verification record is missing: never converted
+      // to a cash refund. Reconciliation may verify it at the gateway later;
+      // until then the refund stays blocked behind manual financial review.
+      o.returnRequest.events.push({ status: 'manual_review', note: 'Payment verification missing; manual financial review required before refund', by: req.user.sub, at: new Date() });
+      await o.save();
+      notifyAdminsOfRefundEvent(o, {
+        title: 'Refund requires financial review',
+        body: `Order ${o.orderNo} was paid online but no verified payment record was found. The refund is held for manual review.`,
+        type: 'refund_attention', amountPaise: o.returnRequest.refundAmountPaise,
+        dedupeKey: `refund_manual_review:${o._id}`,
+      }).catch((e) => console.error('Manual-review admin notification failed:', e.message));
+      notifyCustomerOfReturnUpdate(o, {
+        title: 'Refund under review',
+        body: 'Your refund is under review. Our team will update you shortly.',
+        type: 'refund_pending', amountPaise: o.returnRequest.refundAmountPaise,
+        dedupeKey: `refund_manual_review:${o._id}`,
+      }).catch((e) => console.error('Manual-review customer notification failed:', e.message));
+      return res.json(o);
+    }
     notifyAdminsOfRefundEvent(o, {
       title: 'Cash refund pending', body: `Product received. Cash refund of ₹${(o.returnRequest.refundAmountPaise / 100).toFixed(2)} is pending.`,
       type: 'cash_refund_pending', amountPaise: o.returnRequest.refundAmountPaise,
@@ -1748,6 +1768,9 @@ app.patch('/api/orders/:id/return/status', auth, allow('admin', 'delivery'), asy
   // Same guarded path as the dedicated cash-confirm endpoint below.
   if (refundMethod === 'online' || isOnlineRefund(o.returnRequest.refundMethod)) {
     return res.status(409).json({ error: 'Online refunds are issued by the payment gateway after item receipt' });
+  }
+  if (refundMethod === 'manual_review') {
+    return res.status(409).json({ error: 'Payment verification is missing for this online order; the refund requires manual financial review and cannot be confirmed as cash' });
   }
   const result = await confirmCashRefund({ order: o, adminId: req.user.sub, note: String(req.body?.note || '').slice(0, 300) });
   if (result.status !== 'success') return res.status(409).json({ error: result.reason });
@@ -1767,6 +1790,7 @@ app.post('/api/orders/:id/return/cash-confirm', auth, allow('admin'), async (req
     if (!['received', 'refund_pending'].includes(o.returnRequest?.status)) return res.status(409).json({ error: 'Product must be received before a cash refund can be confirmed' });
     const refundMethod = await detectRefundMethod(o);
     if (refundMethod === 'online') return res.status(409).json({ error: 'This order was paid online; the refund is issued to the original payment source automatically' });
+    if (refundMethod === 'manual_review') return res.status(409).json({ error: 'Payment verification is missing for this online order; the refund requires manual financial review and cannot be confirmed as cash' });
     const result = await confirmCashRefund({ order: o, adminId: req.user.sub, note });
     if (result.status !== 'success') return res.status(409).json({ error: result.reason });
     res.json(result.order);

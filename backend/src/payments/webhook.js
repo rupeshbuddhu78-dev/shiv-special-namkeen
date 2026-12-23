@@ -6,8 +6,8 @@ import { config } from '../config.js';
 import { Order } from '../models.js';
 import { PaymentTransaction, RefundTransaction, WebhookEvent, recordPaymentAudit } from './models.js';
 import { confirmOnlinePayment, releasePendingOrder } from './verification-service.js';
-import { refreshRefundStatus } from './refunds.js';
-import { createCashfreeClient, CashfreeError } from './cashfree-client.js';
+import { refreshRefundStatus, recordGatewayAutoRefund } from './refunds.js';
+import { createCashfreeClient } from './cashfree-client.js';
 
 // Cashfree webhook endpoint. Mounted BEFORE the global JSON parser so the
 // original raw body is preserved for HMAC signature verification. Auth is the
@@ -18,11 +18,17 @@ router.use(express.raw({ type: () => true, limit: '64kb' }));
 // Generous limits so legitimate gateway retries are never blocked.
 const webhookLimiter = rateLimit({ windowMs: 60_000, limit: 120, standardHeaders: 'draft-7', legacyHeaders: false, message: { error: 'Too many webhook deliveries' } });
 
+// Official Cashfree refund webhook events.
+const REFUND_WEBHOOK_TYPES = Object.freeze(['REFUND_STATUS_WEBHOOK', 'AUTO_REFUND_STATUS_WEBHOOK']);
+
 export function verifyCashfreeSignature(rawBody, signature, timestamp, secret) {
   if (!rawBody || !signature || !timestamp || !secret) return false;
+  // Cashfree delivers x-webhook-timestamp as a 13-digit MILLISECOND epoch
+  // (e.g. 1766816400000). The original timestamp string must be used
+  // unchanged in the HMAC; only the age check interprets it as milliseconds.
   const ts = Number(timestamp);
-  if (!Number.isFinite(ts)) return false;
-  const age = Math.abs(Date.now() - ts * 1000);
+  if (!Number.isFinite(ts) || ts <= 0) return false;
+  const age = Math.abs(Date.now() - ts);
   if (age > config.payments.webhookMaxAgeMs) return false; // replay/out-of-window rejection
   const expected = createHmac('sha256', secret).update(`${timestamp}${rawBody}`).digest('base64');
   const a = Buffer.from(String(signature));
@@ -38,13 +44,66 @@ function sanitizePayload(parsed) {
     type: String(parsed?.type || 'UNKNOWN').slice(0, 60),
     order: { order_id: String(order.order_id || ''), order_status: String(order.order_status || ''), order_amount: String(order.order_amount || '') },
     payment: { payment_id: String(payment.payment_id || payment.cf_payment_id || ''), payment_status: String(payment.payment_status || payment.status || '') },
-    refund: { refund_id: String(refund.refund_id || refund.cf_refund_id || ''), refund_status: String(refund.refund_status || refund.status || '') },
+    refund: {
+      refund_id: String(refund.refund_id || ''),
+      cf_refund_id: String(refund.cf_refund_id || ''),
+      refund_status: String(refund.refund_status || refund.status || ''),
+      order_id: String(refund.order_id || ''),
+      refund_amount: String(refund.refund_amount || ''),
+      refund_currency: String(refund.refund_currency || ''),
+    },
   };
+}
+
+/**
+ * Refund events carry the order under data.refund.order_id (there is no
+ * data.order for refund webhooks), so they must be routed before the
+ * payment-event order lookup.
+ */
+async function processRefundWebhookEvent(type, data, client) {
+  const refundData = data?.refund || {};
+  const merchantRefundId = String(refundData.refund_id || '');
+  const cfRefundId = String(refundData.cf_refund_id || '');
+  const orderNo = String(refundData.order_id || data?.order?.order_id || '');
+
+  const conditions = [];
+  if (merchantRefundId) conditions.push({ internalRefundId: merchantRefundId });
+  if (cfRefundId) conditions.push({ cashfreeRefundId: cfRefundId });
+  if (conditions.length) {
+    const txn = await RefundTransaction.findOne({ $or: conditions });
+    if (txn) {
+      // Reconcile through the official status API, which verifies order
+      // identity, refund identity, amount and currency before SUCCESS.
+      const result = await refreshRefundStatus({ refundId: txn, client });
+      return { handled: true, result: result.status };
+    }
+  }
+
+  // Automatic refunds have no merchant refund_id of ours — record them from
+  // the signature-verified official payload.
+  if (type === 'AUTO_REFUND_STATUS_WEBHOOK') {
+    const result = await recordGatewayAutoRefund({ payload: data, source: 'webhook' });
+    return { handled: true, result: result.status };
+  }
+
+  // A merchant refund we do not know (should not happen: the refund row is
+  // always persisted before submission). Log for visibility, never ack-fail.
+  await recordPaymentAudit({
+    entity: 'webhook', entityRef: orderNo || merchantRefundId || cfRefundId,
+    action: 'refund_webhook_unmatched', source: 'webhook',
+    details: `type ${type}, refund ${merchantRefundId || cfRefundId}`,
+  }).catch(() => {});
+  return { handled: true, result: 'refund_not_found' };
 }
 
 async function processWebhookEvent(parsed, gatewayPaymentId, client) {
   const type = String(parsed?.type || '').toUpperCase();
   const data = parsed?.data || {};
+
+  if (REFUND_WEBHOOK_TYPES.includes(type) || (type.startsWith('REFUND') && (data?.refund || !data?.order))) {
+    return processRefundWebhookEvent(type, data, client);
+  }
+
   const orderNo = String(data?.order?.order_id || '');
   if (!orderNo) return { handled: false };
 
@@ -68,16 +127,6 @@ async function processWebhookEvent(parsed, gatewayPaymentId, client) {
       { $set: { gatewayStatus: type } },
     ).catch(() => {});
     return { handled: true, result: result.status };
-  }
-
-  if (type.startsWith('REFUND')) {
-    const refundId = String(data?.refund?.refund_id || data?.refund?.cf_refund_id || '');
-    if (refundId) {
-      const refund = await RefundTransaction.findOne({ $or: [{ internalRefundId: refundId }, { cashfreeRefundId: refundId }] });
-      if (refund) await refreshRefundStatus({ refundId: refund, client });
-      return { handled: true, result: refund ? 'refund_refreshed' : 'refund_not_found' };
-    }
-    return { handled: false };
   }
 
   return { handled: false };

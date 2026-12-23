@@ -4813,6 +4813,17 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
   bool _isOnlineRefundMethod(dynamic method) =>
       method == 'online' || method == 'upi';
 
+  bool _isManualReviewRefundMethod(dynamic method) =>
+      method == 'manual_review';
+
+  String _refundMethodLabel(dynamic method) {
+    if (_isOnlineRefundMethod(method)) {
+      return 'original payment method (automatic)';
+    }
+    if (_isManualReviewRefundMethod(method)) return 'under manual review';
+    return 'cash';
+  }
+
   int _refundAmountPaise(dynamic rr, Map order) {
     final fromRequest = rr['refundAmountPaise'];
     if (fromRequest is int) return fromRequest;
@@ -5326,7 +5337,7 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
               Padding(
                   padding: const EdgeInsets.symmetric(vertical: 8),
                   child: Text(
-                      'Return: ${rr['status']} • Refund: ${_isOnlineRefundMethod(rr['refundMethod']) ? 'original payment method (automatic)' : 'cash'}',
+                      'Return: ${rr['status']} • Refund: ${_refundMethodLabel(rr['refundMethod'])}',
                       style: const TextStyle(
                           fontWeight: FontWeight.w800, color: navy))),
               _refundTimeline(rr, order),
@@ -5358,7 +5369,7 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
                   _assignReturn),
             if (widget.adminMode &&
                 rr['status'] == 'received' &&
-                !_isOnlineRefundMethod(rr['refundMethod']))
+                '${rr['refundMethod']}' == 'cash')
               _action('Mark Cash Refund as Paid', Icons.payments_outlined,
                   _confirmCashRefund),
             if (widget.deliveryMode && rr['status'] == 'accepted')
@@ -5374,6 +5385,15 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
                   padding: EdgeInsets.symmetric(vertical: 8),
                   child: Text(
                       'Product received. The refund to the original payment method is initiated automatically and is confirmed by the payment gateway.',
+                      style:
+                          TextStyle(color: Colors.black54, height: 1.4))),
+            if (widget.adminMode &&
+                rr['status'] == 'received' &&
+                _isManualReviewRefundMethod(rr['refundMethod']))
+              const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 8),
+                  child: Text(
+                      'Product received, but the online payment could not be verified. The refund is held for manual financial review and cannot be confirmed as cash.',
                       style:
                           TextStyle(color: Colors.black54, height: 1.4))),
             if (widget.deliveryMode && rr['status'] == 'picked_up')

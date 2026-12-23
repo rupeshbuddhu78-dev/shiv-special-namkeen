@@ -102,7 +102,10 @@ export function createCashfreeClient({ fetchImpl = fetch, timeoutMs = DEFAULT_TI
     createOrder(payload) { return request('/orders', { method: 'POST', body: payload }); },
     getOrder(orderId) { return request(`/orders/${encodeURIComponent(orderId)}`); },
     createRefund(orderId, payload) { return request(`/orders/${encodeURIComponent(orderId)}/refunds`, { method: 'POST', body: payload }); },
-    getRefund(refundId) { return request(`/refunds/${encodeURIComponent(refundId)}`); },
+    // Official Cashfree endpoint: GET /orders/{order_id}/refunds/{refund_id}.
+    // `orderId` is the merchant order id and `refundId` is the MERCHANT refund
+    // id we chose at creation time — not the Cashfree-generated cf_refund_id.
+    getRefund(orderId, refundId) { return request(`/orders/${encodeURIComponent(orderId)}/refunds/${encodeURIComponent(refundId)}`); },
   };
 }
 

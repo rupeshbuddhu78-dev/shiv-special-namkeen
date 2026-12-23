@@ -10,7 +10,7 @@ const { requestGatewayRefund, refreshRefundStatus } = await import('../src/payme
 const { verifyCashfreeSignature } = await import('../src/payments/webhook.js');
 const { CashfreeError, createCashfreeClient } = await import('../src/payments/cashfree-client.js');
 const { runReconciliationCycle } = await import('../src/payments/reconciliation.js');
-const { Order, User, AppSetting, ScratchCoupon, Product } = await import('../src/models.js');
+const { Order, User, AppSetting, ScratchCoupon, Product, Notification, FinancialTransaction } = await import('../src/models.js');
 const { PaymentTransaction, RefundTransaction, WebhookEvent, PaymentAudit, ReconciliationLock } = await import('../src/payments/models.js');
 
 // ---------------------------------------------------------------------------
@@ -33,26 +33,31 @@ function patchDefaults() {
   patch(Order, 'findOne', async () => null);
   patch(Order, 'findOneAndUpdate', async () => null);
   patch(Order, 'findOneAndDelete', async () => null);
+  patch(Order, 'find', () => queryMock([]));
+  patch(Order, 'findById', async () => null);
   patch(Order, 'updateOne', noopAsync);
   patch(Product, 'updateOne', noopAsync);
   patch(ScratchCoupon, 'updateOne', noopAsync);
   patch(ScratchCoupon, 'findOne', async () => null);
   patch(AppSetting, 'findOne', async () => null);
-  patch(User, 'find', async () => []);
+  patch(User, 'find', () => queryMock([]));
   patch(User, 'findById', async () => null);
+  patch(User, 'updateOne', noopAsync);
   patch(PaymentTransaction, 'findOne', async () => null);
   patch(PaymentTransaction, 'create', noopAsync);
   patch(PaymentTransaction, 'updateOne', noopAsync);
-  patch(PaymentTransaction, 'find', async () => []);
+  patch(PaymentTransaction, 'find', () => queryMock([]));
   patch(PaymentTransaction, 'findById', async () => null);
   patch(RefundTransaction, 'findOne', async () => null);
   patch(RefundTransaction, 'find', () => queryMock([]));
   patch(RefundTransaction, 'findOneAndUpdate', async () => null);
   patch(RefundTransaction, 'findById', async () => null);
   patch(RefundTransaction, 'updateOne', noopAsync);
+  patch(Notification, 'create', noopAsync);
+  patch(FinancialTransaction, 'create', noopAsync);
   patch(WebhookEvent, 'create', noopAsync);
   patch(WebhookEvent, 'updateOne', noopAsync);
-  patch(WebhookEvent, 'find', async () => []);
+  patch(WebhookEvent, 'find', () => queryMock([]));
   patch(WebhookEvent, 'countDocuments', async () => 0);
   patch(PaymentAudit, 'create', noopAsync);
   patch(ReconciliationLock, 'findOneAndUpdate', async () => null);
@@ -104,13 +109,16 @@ test('parseAmountToPaise converts gateway decimals to exact integer paise', () =
 test('webhook signatures are HMAC-SHA256 of timestamp + raw body with replay window', () => {
   const secret = 'test-webhook-secret';
   const raw = Buffer.from('{"type":"PAYMENT_SUCCESS"}');
-  const ts = Math.floor(Date.now() / 1000);
+  // Official Cashfree x-webhook-timestamp: 13-digit millisecond epoch.
+  const ts = Date.now();
   const signature = createHmac('sha256', secret).update(`${ts}${raw}`).digest('base64');
   assert.equal(verifyCashfreeSignature(raw, signature, String(ts), secret), true);
   assert.equal(verifyCashfreeSignature(raw, 'bad-signature', String(ts), secret), false);
   assert.equal(verifyCashfreeSignature(raw, signature, String(ts), 'wrong-secret'), false);
   // Replay outside the accepted window must be rejected.
-  assert.equal(verifyCashfreeSignature(raw, signature, String(ts - 3600), secret), false);
+  assert.equal(verifyCashfreeSignature(raw, signature, String(ts - 3600_000), secret), false);
+  // A legacy seconds-based timestamp no longer passes the millisecond window check.
+  assert.equal(verifyCashfreeSignature(raw, signature, String(Math.floor(ts / 1000)), secret), false);
   assert.equal(verifyCashfreeSignature(null, signature, String(ts), secret), false);
 });
 
@@ -227,7 +235,7 @@ test('a failed payment webhook never downgrades an already confirmed order', asy
     await new Promise((resolve) => server.once('listening', resolve));
 
     const raw = JSON.stringify({ type: 'PAYMENT_FAILED', data: { order: { order_id: 'SHIV-2026-1' } } });
-    const ts = Math.floor(Date.now() / 1000);
+    const ts = Date.now(); // 13-digit millisecond timestamp (official Cashfree format)
     const signature = createHmac('sha256', 'test-webhook-secret').update(`${ts}${raw}`).digest('base64');
     const response = await fetch(`http://127.0.0.1:${server.address().port}/api/webhooks/cashfree`, {
       method: 'POST',
@@ -253,7 +261,7 @@ test('webhook endpoint rejects invalid signatures and acks duplicates', async ()
 
     // Invalid signature -> 401 without processing.
     const bad = await fetch(`http://127.0.0.1:${port}/api/webhooks/cashfree`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-webhook-signature': 'nope', 'x-webhook-timestamp': String(Math.floor(Date.now() / 1000)) },
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-webhook-signature': 'nope', 'x-webhook-timestamp': String(Date.now()) },
       body: JSON.stringify({ type: 'PAYMENT_SUCCESS' }),
     });
     assert.equal(bad.status, 401);
@@ -261,7 +269,7 @@ test('webhook endpoint rejects invalid signatures and acks duplicates', async ()
     // Duplicate delivery (unique index hit) -> 200 with duplicate flag.
     patch(WebhookEvent, 'create', async () => { const error = new Error('dup'); error.code = 11000; throw error; });
     const raw = JSON.stringify({ type: 'PAYMENT_SUCCESS', data: { order: { order_id: 'SHIV-2026-9' } } });
-    const ts = Math.floor(Date.now() / 1000);
+    const ts = Date.now(); // 13-digit millisecond timestamp (official Cashfree format)
     const signature = createHmac('sha256', 'test-webhook-secret').update(`${ts}${raw}`).digest('base64');
     const dup = await fetch(`http://127.0.0.1:${port}/api/webhooks/cashfree`, {
       method: 'POST',
@@ -308,7 +316,7 @@ test('refunds stay pending after submission and only succeed on gateway confirma
     const client = stubClient(async () => ({ ...paidGatewayOrder }));
     patch(PaymentTransaction, 'findOne', () => queryMock({ _id: 'txn-1', internalOrderId: 'order-id-1', paymentStatus: 'payment_success', amountPaise: 49900 }));
     patch(RefundTransaction, 'findOne', async () => null);
-    let saved = { _id: 'r1', internalRefundId: 'RET3', status: 'requested', amountPaise: 49900, orderId: 'order-id-1' };
+    let saved = { _id: 'r1', internalRefundId: 'RET3', orderNumber: 'SHIV-2026-1', status: 'requested', amountPaise: 49900, orderId: 'order-id-1' };
     patch(RefundTransaction, 'findOneAndUpdate', async (query, update) => {
       if (update?.$setOnInsert) { saved = { ...saved, ...update.$setOnInsert }; return { ...saved }; }
       return { ...saved, ...(update?.$set || {}) };
@@ -319,12 +327,22 @@ test('refunds stay pending after submission and only succeed on gateway confirma
     assert.equal(submit.refund.status, 'refund_pending');
     assert.equal(submit.refund.cashfreeRefundId, 'cf-refund-1');
 
-    // Gateway confirms the refund.
-    const refundDoc = { ...saved, status: 'refund_pending', cashfreeRefundId: 'cf-refund-1', amountPaise: 49900, orderId: 'order-id-1' };
+    // Gateway confirms the refund via the official status payload.
+    const refundDoc = { ...saved, status: 'refund_pending', cashfreeRefundId: 'cf-refund-1', amountPaise: 49900, orderId: 'order-id-1', orderNumber: 'SHIV-2026-1' };
     patch(RefundTransaction, 'findOneAndUpdate', async (query, update) => ({ ...refundDoc, ...(update?.$set || {}) }));
     patch(RefundTransaction, 'findById', async () => ({ ...refundDoc }));
     patch(Order, 'updateOne', noopAsync);
-    const refreshed = await refreshRefundStatus({ refundId: { ...refundDoc }, client: { getRefund: async () => ({ refund_status: 'SUCCESS' }) } });
+    const refreshed = await refreshRefundStatus({
+      refundId: { ...refundDoc },
+      client: {
+        // Official GET /orders/{order_id}/refunds/{refund_id} response shape.
+        getRefund: async (orderId, refundId) => {
+          assert.equal(orderId, 'SHIV-2026-1');
+          assert.equal(refundId, 'RET3');
+          return { cf_refund_id: 'cf-refund-1', order_id: 'SHIV-2026-1', refund_id: 'RET3', refund_amount: '499.00', refund_currency: 'INR', refund_status: 'SUCCESS', refund_type: 'REFUND' };
+        },
+      },
+    });
     assert.equal(refreshed.status, 'success');
   } finally { restoreAll(); }
 });

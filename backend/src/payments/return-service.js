@@ -3,13 +3,15 @@ import { Order } from '../models.js';
 import { FinancialTransaction } from '../models.js';
 import { PaymentTransaction, RefundTransaction } from './models.js';
 import { requestGatewayRefund } from './refunds.js';
+import { createCashfreeClient } from './cashfree-client.js';
 import { recordFinancialEvent } from '../finance.js';
 import { notifyCustomerOfReturnUpdate, notifyAdminsOfRefundEvent } from '../notifications.js';
 
 // Return and refund workflow service. The refund method is always derived on
 // the backend from the original verified payment — never from client input:
-//   verified online payment  -> original-source Cashfree refund ('online')
-//   cash on delivery         -> manual cash refund ('cash')
+//   verified online payment   -> original-source Cashfree refund ('online')
+//   confirmed COD collection  -> manual cash refund ('cash')
+//   anything uncertain        -> 'manual_review' (never auto-converted to cash)
 
 export const ONLINE_REFUND_METHODS = ['online', 'upi']; // 'upi' is the legacy value
 
@@ -18,16 +20,25 @@ export function isOnlineRefund(refundMethod) {
 }
 
 /**
- * Determines the refund method from the original verified payment.
- * A Cashfree-verified payment is refunded to the original payment source;
- * everything else (COD) is refunded manually in cash.
+ * Determines the refund method from the original payment record:
+ *   verified online payment       -> 'online' (original-source Cashfree refund)
+ *   confirmed COD cash collection -> 'cash' (manual cash refund)
+ *   online payment with missing verification -> 'manual_review'
+ *   unknown payment method        -> 'manual_review'
+ * An uncertain online transaction is NEVER automatically converted into a
+ * cash refund; legacy paid orders are resolved safely through gateway
+ * reconciliation (see the reconciliation worker's manual-review recovery).
  */
 export async function detectRefundMethod(order) {
-  if (String(order.paymentMethod || '').toLowerCase() !== 'upi') return 'cash';
-  const verified = await PaymentTransaction.findOne(
-    { internalOrderId: order._id, paymentStatus: 'payment_success' },
-  ).sort({ verifiedAt: -1 }).lean();
-  return verified ? 'online' : 'cash';
+  const method = String(order.paymentMethod || '').toLowerCase();
+  if (method === 'cod') return 'cash';
+  if (method === 'upi') {
+    const verified = await PaymentTransaction.findOne(
+      { internalOrderId: order._id, paymentStatus: 'payment_success' },
+    ).sort({ verifiedAt: -1 }).lean();
+    return verified ? 'online' : 'manual_review';
+  }
+  return 'manual_review';
 }
 
 /** Server-calculated eligible refund amount (integer paise). */
@@ -51,10 +62,10 @@ function returnEvent(status, note = '', by = null) {
  * product receipt. Idempotent: a refund already requested for the order is
  * never submitted twice (RefundTransaction lifecycle guarantees this).
  */
-export async function initiateOnlineRefundForReturn({ order, actorId, reason = 'Return received', ledger = recordFinancialEvent }) {
+export async function initiateOnlineRefundForReturn({ order, actorId, reason = 'Return received', ledger = recordFinancialEvent, client = createCashfreeClient() }) {
   const refundId = `RET${String(order._id).replace(/[^a-zA-Z0-9]/g, '').slice(-20)}`;
   const result = await requestGatewayRefund({
-    order, actorId, reason, internalRefundId: refundId,
+    order, actorId, reason, internalRefundId: refundId, client,
   });
   if (result.status === 'error') return result;
 
@@ -154,16 +165,18 @@ export async function confirmCashRefund({ order, adminId, note = '', ledger = re
  * refund is initiated automatically to the original payment source; stock and
  * coupon eligibility are restored exactly once by the caller.
  */
-export async function refundCancelledOrder({ order, actorId, reason = 'Order cancelled before dispatch' }) {
+export async function refundCancelledOrder({ order, actorId, reason = 'Order cancelled before dispatch', client = createCashfreeClient() }) {
   const method = await detectRefundMethod(order);
-  if (method !== 'online') return { status: 'skipped', reason: 'No verified online payment for this order' };
+  if (method !== 'online') {
+    return { status: 'skipped', reason: method === 'manual_review' ? 'No verified online payment record for this order; refund requires manual financial review.' : 'No verified online payment for this order' };
+  }
   const existing = await Order.findOne({
     _id: order._id,
     'returnRequest.status': { $in: ['refund_pending', 'refunded', 'paid'] },
   }).lean();
   if (existing) return { status: 'skipped', reason: 'Refund already recorded for this order' };
   const refundId = `CAN${String(order._id).replace(/[^a-zA-Z0-9]/g, '').slice(-20)}`;
-  const result = await requestGatewayRefund({ order, actorId, reason, internalRefundId: refundId });
+  const result = await requestGatewayRefund({ order, actorId, reason, internalRefundId: refundId, client });
   if (result.status === 'error') return result;
   const refund = result.refund;
   const reference = refund?.cashfreeRefundId || refund?.internalRefundId || refundId;

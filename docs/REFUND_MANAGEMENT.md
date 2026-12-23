@@ -12,7 +12,14 @@ backend from the original **verified** payment:
 | Original payment | Refund method | Execution |
 |---|---|---|
 | Online (Cashfree, verified `payment_success`) | `online` | Automatic original-source Cashfree refund |
-| Cash on Delivery (or unverified online) | `cash` | Manual cash refund confirmed by admin |
+| Cash on Delivery (cash confirmed at delivery) | `cash` | Manual cash refund confirmed by admin |
+| Online payment with missing verification record | `manual_review` | Blocked from cash payout; resolved by gateway reconciliation or manual financial review |
+| Unknown payment method | `manual_review` | Manual financial review |
+
+An uncertain online transaction is **never** automatically converted into a
+cash refund. Legacy paid orders are resolved safely by the reconciliation
+worker, which flips `manual_review` → `online` only after Cashfree itself
+confirms the order is PAID with the exact amount and INR currency.
 
 Removed from both the Android app and the website:
 

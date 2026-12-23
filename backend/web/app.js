@@ -105,7 +105,7 @@ function refundTimelineHtml(o){
   const steps=returnStatusLabels(rr);
   const tl=steps.map(s=>`<div class="tl-step ${s.state}"><span class="tl-dot">${s.state==='done'||s.state==='current'?'✓':''}</span><span class="tl-label">${s.label}${s.state==='rejected'?' (rejected)':''}</span></div>`).join('');
   const info=[`Refund amount: <b>${money(rr.refundAmountPaise||o.totalPaise)}</b>`,
-    `Refund method: <b>${isOnlineRefundMethod(rr.refundMethod)?'Original payment method (automatic)':'Cash'}</b>`,
+    `Refund method: <b>${rr.refundMethod==='manual_review'?'Under manual review':(isOnlineRefundMethod(rr.refundMethod)?'Original payment method (automatic)':'Cash')}</b>`,
     rr.refundReference?`Refund reference: <b>${escW(rr.refundReference)}</b>`:'',
     `Status: <b>${escW(String(rr.status).replace(/_/g,' '))}</b>`].filter(Boolean).join(' · ');
   return `<div class="return-timeline">${tl}<div class="return-line">${info}</div>${rr.status==='refund_pending'?'<div class="return-line muted">Your refund is being processed to your original payment method. Bank credit time may vary.</div>':''}</div>`;
@@ -192,8 +192,9 @@ async function renderWebRefundManager(){
   }catch(e){host.innerHTML=`<div class="empty-state">${escW(e.message)}</div>`}
 }
 function webRefundCard(r){
-  const online=r.refundMethod==='online';
-  const awaitingCash=r.status==='received'&&!online;
+  const online=r.refundMethod==='online'||r.refundMethod==='upi';
+  const awaitingCash=r.status==='received'&&r.refundMethod==='cash';
+  const methodLabel=r.refundMethod==='manual_review'?'Pending manual review':(online?'Original payment source (Cashfree)':'Cash refund');
   return `<div class="order-card refund-record"><div>
     <h3>${escW(r.refundReference||r.orderNumber)} ${statusChip(r.status)}</h3>
     <p>Order <b>${escW(r.orderNumber)}</b> · ${escW(r.customerName)} · ${escW(r.customerPhoneMasked)}</p>
@@ -222,7 +223,7 @@ async function openWebRefundDetails(orderId){
     const wrap=document.createElement('div');wrap.className='modal-backdrop open';wrap.id='web-refund-detail-modal';
     wrap.innerHTML=`<div class="modal checkout-modal"><button class="close-btn" data-close-refund-detail>×</button><span class="eyebrow">Refund details</span><h2>${escW(r.refundReference||r.orderNumber)}</h2>
     <p class="muted">Order ${escW(r.orderNumber)} · ${escW(r.customerName)} · ${escW(r.customerPhoneMasked)}</p>
-    <p><b>${money(r.refundAmountPaise)}</b> · ${escW(r.originalPaymentMethod)} → ${r.refundMethod==='online'?'Original payment source (Cashfree)':'Cash'} ${statusChip(r.status)}</p>
+    <p><b>${money(r.refundAmountPaise)}</b> · ${escW(r.originalPaymentMethod)} → ${r.refundMethod==='manual_review'?'Pending manual review':(r.refundMethod==='online'||r.refundMethod==='upi'?'Original payment source (Cashfree)':'Cash')} ${statusChip(r.status)}</p>
     <small>Requested: ${fmtDate(r.returnRequestedAt)}<br>Received: ${fmtDate(r.productReceivedAt)}<br>Initiated: ${fmtDate(r.refundInitiatedAt)}<br>Completed: ${fmtDate(r.refundCompletedAt)}</small>
     ${r.returnReason?`<p class="muted">Reason: ${escW(r.returnReason)}</p>`:''}
     ${g.length?`<h4 style="margin:10px 0 4px">Gateway refund history</h4>${g.map(x=>`<div class="return-line">${escW(x.internalRefundId)} · ${money(x.amountPaise)} · ${escW(x.status)}${x.failureReason?` · ${escW(x.failureReason)}`:''}</div>`).join('')}`:''}

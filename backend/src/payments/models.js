@@ -42,11 +42,17 @@ export const RefundTransaction = mongoose.model('RefundTransaction', new mongoos
   internalRefundId: { type: String, required: true, unique: true },
   orderId: { type: mongoose.Schema.Types.ObjectId, ref: 'Order', required: true, index: true },
   orderNumber: { type: String, required: true, index: true },
+  customerId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null, index: true },
   paymentTransaction: { type: mongoose.Schema.Types.ObjectId, ref: 'PaymentTransaction', index: true },
   cashfreeRefundId: { type: String, default: '', index: true },
   amountPaise: { type: Number, required: true, min: 1 },
   reason: { type: String, default: '' },
   status: { type: String, enum: REFUND_STATUSES, default: 'requested', index: true },
+  // Durable finalization flags: a refund marked SUCCESS is only fully
+  // reconciled once the ledger entry and order update have also persisted.
+  // Crashes between those steps are recovered by the reconciliation worker.
+  ledgerRecordedAt: { type: Date, default: null },
+  orderFinalizedAt: { type: Date, default: null },
   requestedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
   approvedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
   requestedAt: { type: Date, default: () => new Date() },
