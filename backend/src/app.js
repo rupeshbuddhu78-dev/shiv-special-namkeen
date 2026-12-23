@@ -688,10 +688,18 @@ const upload = multer({
     return callback(error);
   },
 });
-app.post('/api/uploads/image', auth, allow('admin', 'retailer'), (req, res) => {
+const customerAvatarLimit = rateLimit({
+  windowMs: 60_000, limit: 6, keyGenerator: req => req.user.sub,
+  skip: req => req.user.role !== 'customer',
+  message: { error: 'Too many photo uploads. Try again in one minute.' },
+});
+app.post('/api/uploads/image', auth, allow('admin', 'retailer', 'customer'), customerAvatarLimit, (req, res) => {
   upload.single('image')(req, res, (error) => {
     if (error) return res.status(error.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({ error: error.code === 'LIMIT_FILE_SIZE' ? 'Image must be 5MB or smaller' : error.message || 'Upload exactly one JPG, JPEG, PNG, or WebP image', code: error.code || 'UPLOAD_INVALID' });
     if (!req.file) return res.status(400).json({ error: 'A JPG, JPEG, PNG, or WebP image is required' });
+    if (req.user.role === 'customer' && req.body?.folder !== 'profiles') {
+      return res.status(403).json({ error: 'Customers can only upload profile photos' });
+    }
     if (!cloudinaryConfigured()) return res.status(503).json({ error: 'Cloudinary image storage is not configured on the server' });
     const folder = req.body?.folder === 'profiles' ? 'profiles' : 'products';
     let settled = false;
