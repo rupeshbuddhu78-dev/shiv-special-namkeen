@@ -1558,18 +1558,41 @@ app.patch('/api/orders/:id/status', auth, allow('admin', 'delivery'), approvedDe
     const update = { $set: { status, ...(req.user.role === 'delivery' ? { deliveryAgent: req.user.sub } : {}) }, $push: { statusHistory: { status, note, changedBy: req.user.sub, at: new Date() } } };
     const order = await Order.findOneAndUpdate(query, update, { returnDocument: 'after', runValidators: true }).populate('retailer', 'name address area phone');
     if (!order) return res.status(404).json({ error: 'Order not found, already cancelled, or not assigned to this delivery user' });
-    if (status === 'delivered') { order.deliveredAt = new Date(); await order.save(); }
+    if (status === 'delivered') {
+      order.deliveredAt = new Date();
+      // COD cash revenue is only recorded after the delivery partner
+      // explicitly confirms that the cash was actually collected. Older
+      // order behaviour is preserved: delivery without a confirmation still
+      // marks the order delivered, but the collection stays unconfirmed and
+      // is flagged for follow-up instead of being counted as collected.
+      if (order.paymentMethod === 'cod') {
+        if (req.body?.cashCollected === true) {
+          if (order.cashCollection?.confirmed !== true) {
+            order.cashCollection = { confirmed: true, confirmedBy: req.user.sub, confirmedAt: new Date(), amountPaise: order.totalPaise };
+          }
+        } else if (order.cashCollection?.confirmed !== true && !order.cashCollection?.flaggedAt) {
+          order.cashCollection = { confirmed: false, flaggedAt: new Date(), amountPaise: order.totalPaise, reason: 'Delivery marked without cash collection confirmation' };
+        }
+      }
+      await order.save();
+    }
     if (status === 'delivered' && order.deliveryAgent) await User.updateOne({ _id: order.deliveryAgent }, { $inc: { 'deliveryStats.ordersDelivered': 1 } });
-    if (status === 'delivered' && order.paymentMethod === 'cod') {
-      // COD cash actually collected: financial ledger entry (idempotent).
+    if (status === 'delivered' && order.paymentMethod === 'cod' && order.cashCollection?.confirmed === true) {
+      // COD cash actually collected and explicitly confirmed: financial
+      // ledger entry (idempotent).
       await recordFinancialEvent({
         transactionId: `fin-cod-${order._id}`,
         idempotencyKey: `cod_payment_collected:${order._id}`,
         transactionType: 'cod_payment_collected',
         orderId: order._id, orderNumber: order.orderNo, customerId: order.retailer,
-        paymentMethod: 'cod', amountPaise: order.totalPaise, processedBy: req.user.sub,
-        occurredAt: order.deliveredAt || new Date(),
+        paymentMethod: 'cod', amountPaise: order.totalPaise, processedBy: order.cashCollection?.confirmedBy || req.user.sub,
+        occurredAt: order.cashCollection?.confirmedAt || order.deliveredAt || new Date(),
       }).catch((e) => console.error('COD ledger entry failed:', e.message));
+    }
+    if (status === 'delivered' && order.paymentMethod === 'cod' && order.cashCollection && order.cashCollection.confirmed === false) {
+      // Delivered without an explicit cash-collection confirmation: no cash
+      // revenue is recorded; flag for manual review.
+      await recordPaymentAudit({ entity: 'payment', entityRef: order.orderNo, action: 'cod_collection_unconfirmed', to: 'manual_review', amountPaise: order.totalPaise, source: 'delivery', actorId: req.user.sub, details: 'Order delivered without COD cash collection confirmation' }).catch(() => {});
     }
     if (status === 'cancelled') {
       await Promise.all(order.items.map((item) => Product.updateOne(
@@ -1609,8 +1632,46 @@ app.patch('/api/orders/:id/status', auth, allow('admin', 'delivery'), approvedDe
   }
 });
 
-
-
+// Explicit COD cash collection confirmation. The delivery partner confirms
+// that cash was actually handed over (optionally at delivery time via
+// PATCH /status with cashCollected: true, or afterwards through this route).
+// Records the collection amount, collector and timestamp exactly once and
+// only then writes the cash revenue ledger entry.
+app.patch('/api/orders/:id/cod-collection', auth, allow('admin', 'delivery'), approvedDelivery, async (req, res) => {
+  try {
+    const order = await Order.findOne({ _id: req.params.id, status: 'delivered', paymentMethod: 'cod' });
+    if (!order) return res.status(404).json({ error: 'Delivered COD order not found' });
+    if (req.user.role === 'delivery' && String(order.deliveryAgent || '') !== req.user.sub) {
+      return res.status(403).json({ error: 'This order is not assigned to you' });
+    }
+    if (order.cashCollection?.confirmed === true) {
+      return res.json({ ok: true, alreadyConfirmed: true, cashCollection: order.cashCollection });
+    }
+    const collectedPaise = z.number().int().positive().max(order.totalPaise).optional()
+      .parse(req.body?.collectedPaise) || order.totalPaise;
+    const confirmed = { confirmed: true, confirmedBy: req.user.sub, confirmedAt: new Date(), amountPaise: collectedPaise };
+    const updated = await Order.findOneAndUpdate(
+      { _id: order._id, $or: [{ 'cashCollection.confirmed': { $ne: true } }, { 'cashCollection.confirmed': { $exists: false } }] },
+      { $set: { cashCollection: confirmed } },
+      { returnDocument: 'after' },
+    );
+    if (!updated) return res.json({ ok: true, alreadyConfirmed: true, cashCollection: order.cashCollection });
+    // Cash revenue is recorded only after actual collection is confirmed
+    // (idempotent ledger entry).
+    await recordFinancialEvent({
+      transactionId: `fin-cod-${order._id}`,
+      idempotencyKey: `cod_payment_collected:${order._id}`,
+      transactionType: 'cod_payment_collected',
+      orderId: order._id, orderNumber: order.orderNo, customerId: order.retailer,
+      paymentMethod: 'cod', amountPaise: collectedPaise, processedBy: req.user.sub,
+      occurredAt: confirmed.confirmedAt,
+    }).catch((e) => console.error('COD ledger entry failed:', e.message));
+    await recordPaymentAudit({ entity: 'payment', entityRef: order.orderNo, action: 'cod_collection_confirmed', to: 'payment_success', amountPaise: collectedPaise, source: 'delivery', actorId: req.user.sub, details: 'COD cash collection explicitly confirmed' }).catch(() => {});
+    res.json({ ok: true, cashCollection: updated.cashCollection });
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
 // ---------------------------------------------------------------------------
 // Returns and refunds. Customers only supply a return reason; the refund
 // method is always derived on the backend from the original verified payment

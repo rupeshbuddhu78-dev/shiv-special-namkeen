@@ -4,9 +4,10 @@ import { Order } from '../models.js';
 import { PaymentTransaction, RefundTransaction, ReconciliationLock, WebhookEvent, recordPaymentAudit } from './models.js';
 import { confirmOnlinePayment, releasePendingOrder, parseAmountToPaise } from './verification-service.js';
 import { refreshRefundStatus, finalizeSuccessfulRefund } from './refunds.js';
-import { initiateOnlineRefundForReturn } from './return-service.js';
+import { initiateOnlineRefundForReturn, refundCancelledOrder } from './return-service.js';
 import { recordFinancialEvent } from '../finance.js';
-import { createCashfreeClient } from './cashfree-client.js';
+import { createCashfreeClient, CashfreeError } from './cashfree-client.js';
+import { processStoredWebhookEvent, WEBHOOK_MAX_PROCESSING_ATTEMPTS, webhookRetryBackoffMs } from './webhook.js';
 
 // Background payment reconciliation. Recovers payments when the customer
 // never returns from the gateway, the app closes, the website refreshes or
@@ -278,14 +279,171 @@ async function recoverIncompleteFinancialRecords(batchSize) {
   return { recoveredLedger, recoveredOrders };
 }
 
-async function retryFailedWebhookEvents() {
-  const events = await WebhookEvent.find({ processedAt: { $ne: null }, processingError: { $ne: '' }, duplicate: { $ne: true }, receivedAt: { $lt: new Date(Date.now() - 60_000) } }).sort({ receivedAt: 1 }).limit(10);
+/**
+ * REAL failed-webhook recovery. Events whose processing failed (processing
+ * status 'failed') are re-processed from their stored payloads on a retry
+ * schedule with exponential backoff. Retries are bounded: after
+ * WEBHOOK_MAX_PROCESSING_ATTEMPTS attempts an event is parked in
+ * 'manual_review' with an audit entry. Successfully processed events are
+ * never reprocessed — only 'failed' rows are selected.
+ */
+async function retryFailedWebhookEvents(batchSize, client) {
+  const now = new Date();
+  const events = await WebhookEvent.find({
+    $or: [
+      // Durable failed state with a due retry schedule.
+      { processingStatus: 'failed', nextRetryAt: { $ne: null, $lte: now } },
+      // Legacy rows (pre-durable-state schema): processedAt with an error
+      // recorded a failure. Without a stored payload they land in manual
+      // review instead of being silently ignored.
+      { processingStatus: { $exists: false }, processingError: { $ne: '' }, processedAt: { $ne: null } },
+    ],
+  }).sort({ nextRetryAt: 1, receivedAt: 1 }).limit(batchSize).catch(() => []);
+
+  let recovered = 0, scheduled = 0, manualReview = 0;
   for (const event of events) {
-    // Signature already verified at delivery time; safe to re-run logic.
-    // (Only payment/refund events stored meaningful payloads.)
-    console.warn('Webhook event needs manual review:', event.eventId, event.type, event.processingError);
+    const attempts = (event.processingAttempts || 0) + 1;
+    let outcome = null;
+    let error = null;
+    try {
+      outcome = await processStoredWebhookEvent(event, client);
+    } catch (e) {
+      error = e;
+    }
+    const succeeded = outcome?.handled === true;
+    const failedForGood = !succeeded && (attempts >= WEBHOOK_MAX_PROCESSING_ATTEMPTS || error?.unrecoverable);
+    if (succeeded) {
+      await WebhookEvent.updateOne({ _id: event._id }, {
+        $set: { processingStatus: 'processed', processedAt: new Date(), processingError: '', nextRetryAt: null },
+        $inc: { processingAttempts: 1 },
+      }).catch(() => {});
+      await recordPaymentAudit({ entity: 'webhook', entityRef: event.eventId, action: 'webhook_recovered', to: 'processed', source: 'reconciliation', details: `type ${event.type}, attempt ${attempts}` }).catch(() => {});
+      recovered++;
+    } else if (failedForGood) {
+      await WebhookEvent.updateOne({ _id: event._id }, {
+        $set: { processingStatus: 'manual_review', processingError: String(error?.message || outcome?.reason || 'processing failed').slice(0, 300), nextRetryAt: null },
+        $inc: { processingAttempts: 1 },
+      }).catch(() => {});
+      await recordPaymentAudit({ entity: 'webhook', entityRef: event.eventId, action: 'webhook_manual_review', to: 'manual_review', source: 'reconciliation', details: `type ${event.type}, attempts ${attempts}` }).catch(() => {});
+      manualReview++;
+    } else {
+      await WebhookEvent.updateOne({ _id: event._id }, {
+        $set: { processingError: String(error?.message || 'processing failed').slice(0, 300), nextRetryAt: new Date(Date.now() + webhookRetryBackoffMs(attempts)) },
+        $inc: { processingAttempts: 1 },
+      }).catch(() => {});
+      scheduled++;
+    }
   }
-  return events.length;
+  return { recovered, scheduled, manualReview };
+}
+
+/**
+ * Recovers eligible prepaid cancelled orders whose refund initiation was
+ * interrupted BEFORE a refund transaction was created (backend crash or a
+ * failed Cashfree call between cancellation and refund submission). The
+ * gateway is consulted for the deterministic merchant refund id before any
+ * retry, so a refund that actually reached Cashfree is never issued twice:
+ *  - gateway already knows the refund -> record the row and let the verified
+ *    status reconciliation complete it;
+ *  - gateway never saw it (404) -> initiate through the idempotent
+ *    cancellation refund path (same merchant refund id).
+ */
+async function recoverCancelledRefundOrders(batchSize, client) {
+  const orders = await Order.find({
+    status: 'cancelled',
+    paymentMethod: 'upi',
+    'returnRequest.status': 'none',
+    updatedAt: { $lt: new Date(Date.now() - 60_000) },
+  }).sort({ updatedAt: 1 }).limit(batchSize).catch(() => []);
+
+  let initiated = 0;
+  for (const order of orders) {
+    const refundId = `CAN${String(order._id).replace(/[^a-zA-Z0-9]/g, '').slice(-20)}`;
+    const existing = await RefundTransaction.findOne({ internalRefundId: refundId }).catch(() => null);
+    if (existing && ['requested', 'refund_pending', 'success', 'manual_review'].includes(existing.status)) continue;
+    // A definitively failed refund is retried at most once an hour.
+    if (existing && existing.status === 'failed' && Date.now() - new Date(existing.updatedAt || 0).getTime() < 60 * 60_000) continue;
+    // Only orders with a VERIFIED successful payment are refund-eligible;
+    // unverified payments stay untouched (never refund unverified money).
+    const paid = await PaymentTransaction.findOne({ internalOrderId: order._id, paymentStatus: 'payment_success' }).catch(() => null);
+    if (!paid) continue;
+
+    // Verify the existing gateway transaction status before retrying.
+    try {
+      const gatewayRefund = await client.getRefund(order.orderNo, refundId);
+      const gatewayStatus = String(gatewayRefund?.refund_status || '').toUpperCase();
+      // The gateway already holds this refund: persist the local row from the
+      // verified gateway state — no new refund is ever submitted.
+      const txn = await RefundTransaction.findOneAndUpdate(
+        { internalRefundId: refundId },
+        {
+          $setOnInsert: {
+            internalRefundId: refundId, orderId: order._id, orderNumber: order.orderNo,
+            customerId: order.retailer || null, paymentTransaction: paid._id,
+            amountPaise: order.totalPaise, reason: 'Order cancelled before dispatch (recovery)',
+            status: 'requested',
+          },
+          ...(gatewayRefund?.cf_refund_id ? { $set: { cashfreeRefundId: String(gatewayRefund.cf_refund_id) } } : {}),
+        },
+        { upsert: true, returnDocument: 'after' },
+      ).catch(() => null);
+      if (txn) {
+        await refreshRefundStatus({ refundId: txn, client }).catch(() => {});
+        await recordPaymentAudit({ entity: 'refund', entityRef: refundId, action: 'cancellation_refund_recovered', amountPaise: order.totalPaise, source: 'reconciliation', details: `gateway already held the refund (${gatewayStatus || 'unknown'})` }).catch(() => {});
+        initiated++;
+      }
+      continue;
+    } catch (error) {
+      if (error instanceof CashfreeError && error.kind === 'not-found') {
+        // The gateway never recorded this refund id: the submission never
+        // reached Cashfree, so initiating is safe (idempotent refund id).
+      } else {
+        // Uncertain gateway state — retry next cycle, never risk a duplicate.
+        continue;
+      }
+    }
+
+    const result = await refundCancelledOrder({ order, actorId: null, reason: 'Order cancelled before dispatch (recovery)', client }).catch((error) => {
+      console.error('Cancelled-refund recovery failed:', order.orderNo, error.message);
+      return { status: 'error' };
+    });
+    if (result.status === 'pending') initiated++;
+    if (result.status === 'error') {
+      await recordPaymentAudit({ entity: 'refund', entityRef: refundId, action: 'refund_recovery_deferred', amountPaise: order.totalPaise, source: 'reconciliation', details: String(result.reason || '').slice(0, 200) }).catch(() => {});
+    }
+  }
+  return initiated;
+}
+
+/**
+ * Flags legacy delivered COD orders that predate the cash-collection
+ * confirmation workflow. Their collection status is uncertain, so they are
+ * flagged for manual review instead of being assumed collected; existing
+ * financial records are never modified. Older order compatibility is
+ * preserved — this only adds a review marker and an audit entry, once.
+ */
+async function flagUncertainCodCollections(batchSize) {
+  const orders = await Order.find({
+    status: 'delivered',
+    paymentMethod: 'cod',
+    // Only legacy records: confirmed/unconfirmed collections and already
+    // flagged orders (cashCollection.flaggedAt set by delivery) are skipped.
+    'cashCollection.confirmed': { $ne: true },
+    'cashCollection.flaggedAt': { $exists: false },
+  }).sort({ deliveredAt: 1, updatedAt: 1 }).limit(batchSize).catch(() => []);
+
+  let flagged = 0;
+  for (const order of orders) {
+    const updated = await Order.updateOne(
+      { _id: order._id, 'cashCollection.flaggedAt': { $exists: false } },
+      { $set: { cashCollection: { confirmed: false, flaggedAt: new Date(), amountPaise: order.totalPaise, reason: 'Legacy COD delivery without cash collection confirmation' } } },
+    ).catch(() => ({ modifiedCount: 0 }));
+    if (updated?.modifiedCount === 1) {
+      await recordPaymentAudit({ entity: 'payment', entityRef: order.orderNo, action: 'cod_collection_review_required', to: 'manual_review', amountPaise: order.totalPaise, source: 'reconciliation', details: 'Legacy delivered COD order without cash collection confirmation' }).catch(() => {});
+      flagged++;
+    }
+  }
+  return flagged;
 }
 
 export async function runReconciliationCycle({ batchSize = null, client = createCashfreeClient() } = {}) {
@@ -299,14 +457,16 @@ export async function runReconciliationCycle({ batchSize = null, client = create
     const payments = await processPendingPayments(size, client);
     const refunds = await processPendingRefunds(size, client);
     const receivedRecovery = await recoverReceivedRefundOrders(size, client);
+    const cancelledRecovery = await recoverCancelledRefundOrders(size, client);
     const manualReviewRecovery = await recoverManualReviewRefundMethods(size, client);
     const financialRecovery = await recoverIncompleteFinancialRecords(size);
-    const webhooks = await retryFailedWebhookEvents();
+    const codReview = await flagUncertainCodCollections(size);
+    const webhooks = await retryFailedWebhookEvents(size, client);
     state.lastRunAt = new Date();
     state.lastError = null;
-    state.lastSummary = `payments ${payments.confirmed}c/${payments.released}r/${payments.pending}p, refunds ${refunds.completed}c/${refunds.failed}f/${refunds.pending}p, received-recovery ${receivedRecovery}, manual-review-recovery ${manualReviewRecovery}, financial-recovery ${financialRecovery.recoveredLedger}l/${financialRecovery.recoveredOrders}o, webhooks ${webhooks}`;
-    await ReconciliationLock.updateOne({ _id: 'payments', leaseOwner }, { $set: { lastRunAt: state.lastRunAt, lastRunSummary: state.lastSummary, leaseOwner: '', leaseExpiresAt: null } }).catch(() => {});
-    return { payments, refunds, receivedRecovery, manualReviewRecovery, financialRecovery, webhooks };
+    state.lastSummary = `payments ${payments.confirmed}c/${payments.released}r/${payments.pending}p, refunds ${refunds.completed}c/${refunds.failed}f/${refunds.pending}p, received-recovery ${receivedRecovery}, cancelled-recovery ${cancelledRecovery}, manual-review-recovery ${manualReviewRecovery}, financial-recovery ${financialRecovery.recoveredLedger}l/${financialRecovery.recoveredOrders}o, cod-review ${codReview}, webhooks ${webhooks.recovered}r/${webhooks.scheduled}s/${webhooks.manualReview}m`;
+    await ReconciliationLock.updateOne({ _id: 'payments', leaseOwner }, { $set: { lastRunAt: state.lastRunAt, lastSummary: state.lastSummary, leaseOwner: '', leaseExpiresAt: null } }).catch(() => {});
+    return { payments, refunds, receivedRecovery, cancelledRecovery, manualReviewRecovery, financialRecovery, codReview, webhooks };
   } catch (error) {
     state.lastError = error.message;
     console.error('Payment reconciliation cycle failed:', error.message);

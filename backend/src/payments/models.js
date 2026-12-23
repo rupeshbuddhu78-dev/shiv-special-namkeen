@@ -45,6 +45,9 @@ export const RefundTransaction = mongoose.model('RefundTransaction', new mongoos
   customerId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null, index: true },
   paymentTransaction: { type: mongoose.Schema.Types.ObjectId, ref: 'PaymentTransaction', index: true },
   cashfreeRefundId: { type: String, default: '', index: true },
+  // Gateway payment reference (cf_payment_id) from automatic refund payloads.
+  cashfreePaymentId: { type: String, default: '' },
+  refundType: { type: String, default: '' },
   amountPaise: { type: Number, required: true, min: 1 },
   reason: { type: String, default: '' },
   status: { type: String, enum: REFUND_STATUSES, default: 'requested', index: true },
@@ -66,18 +69,30 @@ RefundTransaction.schema.index({ status: 1, nextCheckAt: 1 });
 
 // Verified webhook deliveries, deduplicated by the payload hash so replays
 // and duplicate deliveries are visible but processed once.
+// Processing state is durable: an event that fails processing stays 'failed'
+// (eligible for retry by the reconciliation worker and by duplicate
+// deliveries) and only moves to 'processed' after the logic succeeded.
+export const WEBHOOK_PROCESSING_STATUSES = Object.freeze(['received', 'processed', 'failed', 'manual_review']);
+
 export const WebhookEvent = mongoose.model('WebhookEvent', new mongoose.Schema({
   eventId: { type: String, required: true, unique: true },
   type: { type: String, default: 'UNKNOWN' },
   signatureVerified: { type: Boolean, default: false },
   payloadHash: { type: String, index: true },
-  // Sanitized metadata only. Raw bodies are not persisted.
+  // Sanitized metadata for dashboards/inspection.
   payload: { type: mongoose.Schema.Types.Mixed, default: {} },
+  // Full parsed payload retained for durable retry of failed events.
+  // Signatures were verified at delivery time; retries only re-run logic.
+  fullPayload: { type: mongoose.Schema.Types.Mixed, default: null },
   duplicate: { type: Boolean, default: false },
+  processingStatus: { type: String, enum: WEBHOOK_PROCESSING_STATUSES, default: 'received', index: true },
+  processingAttempts: { type: Number, default: 0 },
+  nextRetryAt: { type: Date, default: null, index: true },
   processedAt: { type: Date, default: null },
   processingError: { type: String, default: '' },
   receivedAt: { type: Date, default: () => new Date() },
 }, { timestamps: true }));
+WebhookEvent.schema.index({ processingStatus: 1, nextRetryAt: 1 });
 
 export const PaymentAudit = mongoose.model('PaymentAudit', new mongoose.Schema({
   entity: { type: String, enum: ['payment', 'refund', 'webhook'], required: true },

@@ -77,6 +77,7 @@ function patchDefaults() {
   patch(WebhookEvent, 'create', noopAsync);
   patch(WebhookEvent, 'updateOne', noopAsync);
   patch(WebhookEvent, 'find', () => queryMock([]));
+  patch(WebhookEvent, 'findOne', async () => null);
   patch(PaymentAudit, 'create', noopAsync);
   patch(ReconciliationLock, 'findOneAndUpdate', async () => null);
   patch(ReconciliationLock, 'updateOne', noopAsync);
@@ -268,9 +269,11 @@ test('official REFUND_STATUS_WEBHOOK payload completes a refund end-to-end', asy
 });
 
 // ---------------------------------------------------------------------------
-// 4. Official AUTO_REFUND_STATUS_WEBHOOK payload.
+// 4. Official AUTO_REFUND_STATUS_WEBHOOK payload (data.auto_refund).
+//    Official Cashfree fixture:
+//    https://www.cashfree.com/docs/api-reference/payments/latest/refunds/webhooks
 // ---------------------------------------------------------------------------
-test('official AUTO_REFUND_STATUS_WEBHOOK payload records a gateway-initiated refund', async () => {
+test('official AUTO_REFUND_STATUS_WEBHOOK payload (data.auto_refund, refund_status SUCCESS) records a gateway-initiated refund', async () => {
   patchDefaults();
   try {
     const order = { _id: ORDER_ID, orderNo: 'SHIV-2026-1', retailer: RETAILER_ID, totalPaise: 49900, paymentMethod: 'upi', returnRequest: { status: 'none' } };
@@ -299,17 +302,18 @@ test('official AUTO_REFUND_STATUS_WEBHOOK payload records a gateway-initiated re
     patch(Notification, 'create', async (payload) => { notifications.push(payload); return payload; });
     patch(User, 'find', () => queryMock([{ _id: ADMIN_ID, fcmTokens: [] }]));
 
-    // Official automatic refund payload: no merchant refund_id of ours.
+    // Official automatic refund payload: nested under data.auto_refund with
+    // cf_payment_id, no merchant refund_id of ours, and refund_status SUCCESS.
     const payload = {
       type: 'AUTO_REFUND_STATUS_WEBHOOK',
       data: {
-        refund: {
+        auto_refund: {
           cf_refund_id: 'cf-auto-1',
+          cf_payment_id: 'pay-101',
           order_id: 'SHIV-2026-1',
-          refund_status: 'AUTO_REFUNDED',
-          payment_id: 'pay-101',
           refund_amount: '499.00',
           refund_currency: 'INR',
+          refund_status: 'SUCCESS',
           refund_type: 'AUTO_REFUND',
         },
       },
@@ -324,6 +328,8 @@ test('official AUTO_REFUND_STATUS_WEBHOOK payload records a gateway-initiated re
     assert.ok(refundState, 'refund transaction created');
     assert.equal(refundState.status, 'success');
     assert.equal(refundState.cashfreeRefundId, 'cf-auto-1');
+    assert.equal(refundState.cashfreePaymentId, 'pay-101', 'official cf_payment_id recorded');
+    assert.equal(refundState.refundType, 'AUTO_REFUND');
     assert.equal(refundState.amountPaise, 49900);
     assert.ok(orderUpdates.some(({ update }) => update.$set['returnRequest.status'] === 'refunded' && update.$set['returnRequest.refundMethod'] === 'online'), 'order recorded as auto-refunded to the original source');
     assert.equal(ledger.length, 1, 'exactly one ledger entry');
@@ -354,7 +360,7 @@ test('automatic refund with a mismatched amount goes to manual review, never aut
 
     const payload = {
       type: 'AUTO_REFUND_STATUS_WEBHOOK',
-      data: { refund: { cf_refund_id: 'cf-auto-2', order_id: 'SHIV-2026-1', refund_status: 'AUTO_REFUNDED', refund_amount: '1.00', refund_currency: 'INR' } },
+      data: { auto_refund: { cf_refund_id: 'cf-auto-2', cf_payment_id: 'pay-101', order_id: 'SHIV-2026-1', refund_status: 'SUCCESS', refund_amount: '1.00', refund_currency: 'INR', refund_type: 'AUTO_REFUND' } },
     };
     await withServer(async (port) => {
       const response = await postWebhook(port, JSON.stringify(payload));

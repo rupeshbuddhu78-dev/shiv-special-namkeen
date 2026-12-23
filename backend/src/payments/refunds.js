@@ -178,14 +178,16 @@ export async function finalizeSuccessfulRefund(refund, { source = 'reconciliatio
 
 // Verifies that a gateway refund response really belongs to OUR merchant
 // order, OUR merchant refund id, with the exact amount and INR currency.
+// Missing currency information is NEVER assumed to be INR.
 function verifyGatewayRefundIdentity(refund, data) {
   const payloadOrder = String(data?.order_id || '');
   const payloadRefundId = String(data?.refund_id || '');
   const payloadAmount = parseAmountToPaise(data?.refund_amount);
-  const payloadCurrency = String(data?.refund_currency || 'INR').toUpperCase();
+  const payloadCurrency = String(data?.refund_currency || '').trim().toUpperCase();
   if (payloadOrder !== String(refund.orderNumber || '')) return 'order mismatch';
   if (payloadRefundId !== String(refund.internalRefundId || '')) return 'refund id mismatch';
   if (payloadAmount === null || payloadAmount !== Number(refund.amountPaise)) return 'amount mismatch';
+  if (!payloadCurrency) return 'refund currency missing';
   if (payloadCurrency !== 'INR') return 'currency mismatch';
   return null;
 }
@@ -333,37 +335,60 @@ export async function refreshRefundStatus({ refundId, client = createCashfreeCli
 /**
  * Handles AUTO_REFUND_STATUS_WEBHOOK. Automatic refunds are initiated by
  * Cashfree itself (no merchant refund_id of ours), so the signature-verified
- * webhook payload is the source of truth. The order must exist and the
- * refund amount/currency must still match the order before anything is
- * recorded; otherwise the refund goes to manual review.
+ * webhook payload is the source of truth. The official payload structure is:
+ *
+ *   data.auto_refund: {
+ *     cf_refund_id, cf_payment_id, order_id, refund_amount,
+ *     refund_currency, refund_status, refund_type
+ *   }
+ *
+ * with refund_status SUCCESS on completion. Legacy deliveries that nested
+ * the same fields under data.refund remain supported. The order must exist
+ * and the refund amount/currency must match the order before anything is
+ * recorded; a missing or non-INR refund_currency is never assumed to be INR
+ * and always goes to manual review, as does any amount mismatch.
  */
 export async function recordGatewayAutoRefund({ payload, source = 'webhook' }) {
-  const refundData = payload?.refund || {};
+  // Official structure: data.auto_refund. Legacy: data.refund. Direct
+  // object: the auto refund fields themselves.
+  const refundData = payload?.auto_refund || payload?.refund || payload || {};
   const orderNo = String(refundData.order_id || '');
   const cfRefundId = String(refundData.cf_refund_id || '');
+  const cfPaymentId = String(refundData.cf_payment_id || refundData.payment_id || '');
   const merchantRefundId = String(refundData.refund_id || '');
   const status = String(refundData.refund_status || '').toUpperCase();
+  const refundType = String(refundData.refund_type || '').toUpperCase();
   const amountPaise = parseAmountToPaise(refundData.refund_amount);
-  const currency = String(refundData.refund_currency || 'INR').toUpperCase();
+  const currencyRaw = String(refundData.refund_currency ?? '').trim();
+  const currency = currencyRaw ? currencyRaw.toUpperCase() : '';
   if (!orderNo || !cfRefundId) return { status: 'ignored', reason: 'auto refund payload missing order_id or cf_refund_id' };
 
   const order = await Order.findOne({ orderNo });
   if (!order) return { status: 'order_not_found' };
 
-  if (amountPaise === null || amountPaise !== Number(order.totalPaise) || currency !== 'INR') {
+  // STRICT financial verification: required gateway currency information
+  // must be present and consistent. Missing currency is never assumed INR.
+  const amountMismatch = amountPaise === null || amountPaise !== Number(order.totalPaise);
+  const currencyMissing = !currency;
+  const currencyMismatch = Boolean(currency) && currency !== 'INR';
+  if (amountMismatch || currencyMissing || currencyMismatch) {
+    const reasonParts = [];
+    if (amountMismatch) reasonParts.push('amount does not match order');
+    if (currencyMissing) reasonParts.push('refund_currency missing');
+    if (currencyMismatch) reasonParts.push(`refund_currency ${currency} is not INR`);
     const internalRefundId = `AUTO-${merchantRefundId || cfRefundId}`;
     const flagged = await RefundTransaction.findOneAndUpdate(
       { internalRefundId },
       {
         $setOnInsert: { internalRefundId, orderId: order._id, orderNumber: orderNo, customerId: order.retailer || null, amountPaise: amountPaise || 0, reason: 'Automatic refund by payment gateway', status: 'requested' },
-        $set: { cashfreeRefundId: cfRefundId, status: 'manual_review', failureReason: 'auto refund amount or currency does not match order', lastCheckedAt: new Date() },
+        $set: { cashfreeRefundId: cfRefundId, ...(cfPaymentId ? { cashfreePaymentId: cfPaymentId } : {}), status: 'manual_review', failureReason: `auto refund ${reasonParts.join('; ')}`, lastCheckedAt: new Date() },
       },
       { upsert: true, returnDocument: 'after' },
     ).catch(() => null);
-    await recordPaymentAudit({ entity: 'refund', entityRef: internalRefundId, action: 'auto_refund_manual_review', to: 'manual_review', amountPaise: amountPaise || 0, source, details: `gateway amount ${refundData.refund_amount} ${refundData.refund_currency}` });
+    await recordPaymentAudit({ entity: 'refund', entityRef: internalRefundId, action: 'auto_refund_manual_review', to: 'manual_review', amountPaise: amountPaise || 0, source, details: `gateway amount ${refundData.refund_amount} ${currencyRaw || 'currency missing'}` });
     await notifyAdminsOfRefundEvent(order, {
       title: 'Automatic refund needs review',
-      body: `Cashfree issued an automatic refund of ${refundData.refund_amount || '?'} for order ${orderNo} that does not match the order amount. Manual review required.`,
+      body: `Cashfree issued an automatic refund of ${refundData.refund_amount || '?'} for order ${orderNo} with incomplete or inconsistent financial details (${reasonParts.join('; ')}). Manual review required.`,
       type: 'refund_attention', dedupeKey: `auto_refund_mismatch:${internalRefundId}`,
     }).catch(() => {});
     return { status: 'manual_review', refund: flagged };
@@ -381,12 +406,14 @@ export async function recordGatewayAutoRefund({ payload, source = 'webhook' }) {
         amountPaise, reason: 'Automatic refund by payment gateway',
         status: 'requested', nextCheckAt: new Date(Date.now() + 5 * 60_000),
       },
-      $set: { cashfreeRefundId: cfRefundId, lastCheckedAt: new Date() },
+      $set: { cashfreeRefundId: cfRefundId, ...(cfPaymentId ? { cashfreePaymentId: cfPaymentId } : {}), refundType, lastCheckedAt: new Date() },
     },
     { upsert: true, returnDocument: 'after' },
   );
 
-  if (!['AUTO_REFUNDED', 'SUCCESS'].includes(status)) {
+  // Official terminal statuses: SUCCESS for completed automatic refunds
+  // (AUTO_REFUNDED is accepted as a legacy terminal value).
+  if (!['SUCCESS', 'AUTO_REFUNDED'].includes(status)) {
     // Not terminal yet — status reconciliation will keep checking.
     return { status: 'pending', refund: txn };
   }

@@ -58,6 +58,7 @@ function patchDefaults() {
   patch(WebhookEvent, 'create', noopAsync);
   patch(WebhookEvent, 'updateOne', noopAsync);
   patch(WebhookEvent, 'find', () => queryMock([]));
+  patch(WebhookEvent, 'findOne', async () => null);
   patch(WebhookEvent, 'countDocuments', async () => 0);
   patch(PaymentAudit, 'create', noopAsync);
   patch(ReconciliationLock, 'findOneAndUpdate', async () => null);

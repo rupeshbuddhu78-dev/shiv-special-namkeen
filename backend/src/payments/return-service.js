@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { Order } from '../models.js';
 import { FinancialTransaction } from '../models.js';
-import { PaymentTransaction, RefundTransaction } from './models.js';
+import { PaymentTransaction, RefundTransaction, recordPaymentAudit } from './models.js';
 import { requestGatewayRefund } from './refunds.js';
 import { createCashfreeClient } from './cashfree-client.js';
 import { recordFinancialEvent } from '../finance.js';
@@ -111,12 +111,35 @@ export async function initiateOnlineRefundForReturn({ order, actorId, reason = '
 }
 
 /**
+ * Actual COD cash collection must be verified before a cash refund is
+ * permitted. Verification is an explicit collection confirmation (delivery
+ * workflow) or an existing recorded cash-collection ledger entry. Legacy
+ * orders without any collection record are NEVER assumed collected.
+ */
+export async function isCodCollectionConfirmed(order) {
+  if (String(order.paymentMethod || '').toLowerCase() !== 'cod') return true;
+  if (order.cashCollection?.confirmed === true) return true;
+  const recorded = await FinancialTransaction.findOne({ idempotencyKey: `cod_payment_collected:${order._id}` }).catch(() => null);
+  return Boolean(recorded);
+}
+
+/**
  * Confirms a manual cash refund after an authorised admin verifies that cash
- * was actually handed over. Atomic status guard makes duplicate confirmations
+ * was actually handed over. A COD cash refund additionally requires verified
+ * cash collection. Atomic status guard makes duplicate confirmations
  * impossible, records the administrator, amount, timestamp, optional note and
  * a unique refund reference, and writes the financial ledger entry.
  */
 export async function confirmCashRefund({ order, adminId, note = '', ledger = recordFinancialEvent }) {
+  const collectionConfirmed = await isCodCollectionConfirmed(order);
+  if (!collectionConfirmed) {
+    await recordPaymentAudit({
+      entity: 'refund', entityRef: order.orderNo || String(order._id), action: 'cod_collection_unverified',
+      to: 'manual_review', amountPaise: order.returnRequest?.refundAmountPaise || order.totalPaise,
+      source: 'refund', actorId: adminId, details: 'Cash refund blocked: COD cash collection was never confirmed',
+    }).catch(() => {});
+    return { status: 'conflict', reason: 'COD cash collection has not been confirmed for this order. Confirm the cash collection before refunding.' };
+  }
   const reference = order.returnRequest?.refundReference || generateRefundReference('CRN');
   const amountPaise = order.returnRequest?.refundAmountPaise || order.totalPaise;
   const updated = await Order.findOneAndUpdate(
