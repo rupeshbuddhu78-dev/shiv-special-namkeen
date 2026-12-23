@@ -33,7 +33,7 @@ async function saveProfile(){try{const d=await api('/users/me',{method:'PATCH',b
 async function updateAdminOrder(id,status){try{await api(`/orders/${id}/status`,{method:'PATCH',body:JSON.stringify({status})});toast(`Order marked ${status}`);loadDashboard()}catch(e){toast(e.message,true)}}
 function retailerProfile(){return `<div class="profile-card"><h3>${state.user.name||'Your account'}</h3><p>${state.user.phone||''} · ${state.user.role||'retailer'}</p><div class="profile-grid"><label>Name<input id="profile-name" value="${state.user.name||''}" /></label><label>Phone<input value="${state.user.phone||''}" disabled /></label><label style="grid-column:1/-1">Address<input id="profile-address" value="${state.user.address||''}" placeholder="Your delivery address" /></label></div><div class="account-actions"><button class="btn btn-primary" id="save-profile">Save profile</button><a class="btn btn-outline" href="#catalog">Continue shopping</a></div></div>`}
 function adminOrderCard(o){const actions=(o.status==='confirmed'||o.status==='assigned')?`<div class="account-actions"><button class="btn btn-outline" data-admin-action="packed" data-order-id="${idOf(o)}">Mark packed</button><button class="btn btn-primary" data-admin-action="cancelled" data-order-id="${idOf(o)}">Cancel</button></div>`:o.status==='packed'?`<div class="account-actions"><button class="btn btn-primary" data-admin-action="dispatched" data-order-id="${idOf(o)}">Mark dispatched</button></div>`:'';const rr=o.returnRequest||{};const returnActions=rr.status==='requested'?`<div class="account-actions"><button class="btn btn-primary" data-admin-return="accepted" data-order-id="${idOf(o)}">Accept return</button><button class="btn btn-outline" data-admin-return="rejected" data-order-id="${idOf(o)}">Reject return</button></div>`:'';const returnLine=(rr.status&&rr.status!=='none')?`<div class="return-line">Return: <b>${escW(String(rr.status).replace(/_/g,' '))}</b>${rr.refundMethod?` · refund ${escW(rr.refundMethod)}`:''}${rr.reason?` · ${escW(rr.reason)}`:''}</div>`:'';return `<div class="order-card"><div><h3>${o.orderNo||'Order'} <span class="status ${o.status||''}">${(o.status||'pending').replace('_',' ')}</span></h3><p>${(o.items||[]).map(x=>`${x.quantity} × ${x.name}${x.nonRefundable===true?' <em class="nr-item">(non-refundable)</em>':''}`).join(', ')}</p><small>${o.retailer?.name||'Retailer'} · ${telLinkHtml(o.retailer?.phone)} · ${new Date(o.createdAt||Date.now()).toLocaleDateString('en-IN')} · ${o.paymentMethod==='upi'?'Cashfree UPI':'Cash on delivery'}</small>${returnLine}</div><div><strong>${money(o.totalPaise)}</strong>${actions}${returnActions}</div></div>`}
-async function loadDashboard(view=location.hash==='#account'?'account':location.hash==='#coupons'?'coupons':'orders'){if(!requireLogin())return;if(['retailer','customer'].includes(state.user.role)){await loadRetailerPage(view);$('#orders').style.display='block';$('#orders').scrollIntoView({behavior:'smooth'});return;}$('#orders').style.display='block';$('#orders').scrollIntoView({behavior:'smooth'});const content=$('#dashboard-content');content.innerHTML='<div class="loading-card">Loading account…</div>';try{if(state.user.role==='admin'){const [orders,summary,products,pending,deletionData,supportData]=await Promise.all([api('/orders'),api('/admin/dashboard-summary'),api('/products'),api('/admin/accounts/pending'),api('/admin/deletion-requests'),api('/support-contact')]);const deletionRequests=deletionData.requests||deletionData||[];state.supportContact={phone:supportData.phone||'9835638346',email:supportData.email||''};content.innerHTML=`<div class="admin-grid"><div class="stat-card"><small>Catalog products</small><strong>${summary.productCount??products.length}</strong></div><div class="stat-card"><small>Total orders</small><strong>${summary.orderCount??orders.length}</strong></div><div class="stat-card"><small>Available stock units</small><strong>${summary.stockUnits??0}</strong></div></div><div class="admin-toolbar"><button class="dashboard-tab active" data-admin-tab="orders">Orders (${orders.length})</button><button class="dashboard-tab" data-admin-tab="pending">Pending accounts (${pending.length})</button><button class="dashboard-tab" data-admin-tab="products">Products (${products.length})</button><button class="dashboard-tab" data-admin-tab="deletion">Deletion requests (${deletionRequests.length})</button><button class="dashboard-tab" data-admin-tab="support">Support contact</button></div><div id="admin-view" class="dashboard-note"></div>`;const view=$('#admin-view');const renderAdmin=(tab='orders')=>{ $$('.dashboard-tab').forEach(x=>x.classList.toggle('active',x.dataset.adminTab===tab)); if(tab==='orders')view.innerHTML=`<b>Order queue</b><div class="order-list" style="margin-top:15px">${orders.map(adminOrderCard).join('')||'No orders yet.'}</div>`;if(tab==='pending')view.innerHTML=`<b>Accounts waiting for approval</b><div class="order-list" style="margin-top:15px">${pending.map(a=>`<div class="order-card"><div><h3>${a.name}</h3><p>${a.phone} · ${a.role} · ${a.area||'Area not set'}</p></div><div class="account-actions"><button class="btn btn-primary" data-approve-id="${idOf(a)}">Approve</button><button class="btn btn-outline" data-reject-id="${idOf(a)}">Reject</button></div></div>`).join('')||'No pending accounts.'}</div>`;if(tab==='products')view.innerHTML=`<b>Product inventory</b><div class="order-list" style="margin-top:15px">${products.map(p=>`<div class="order-card"><div><h3>${p.name}</h3><p>${p.category||'Namkeen'} · ${(p.packaging||[]).length} package options</p></div><span class="status ${p.inStock===false?'cancelled':'confirmed'}">${p.inStock===false?'Out of stock':'In stock'}</span></div>`).join('')}</div>`;if(tab==='deletion')view.innerHTML=`<b>Account deletion requests</b><div class="muted" style="margin:6px 0 4px">Retailer, customer and delivery requests to delete their account and data. Accept permanently deletes the account and personal data; order history is anonymised.</div><div class="order-list" style="margin-top:15px">${deletionRequests.map(a=>`<div class="order-card"><div><h3>${escW(a.name||'Account')}</h3><p>${telLinkHtml(a.phone)} · ${escW(a.role||'user')}</p><small>Requested ${new Date(a.deletionRequest?.requestedAt||Date.now()).toLocaleDateString('en-IN')}</small></div><div class="account-actions"><button class="btn btn-outline" data-del-reject="${idOf(a)}">Reject</button><button class="btn btn-primary" style="background:#b33b42" data-del-accept="${idOf(a)}">Accept & delete</button></div></div>`).join('')||'<div class="empty-state">No pending deletion requests right now.</div>'}</div>`;if(tab==='support')view.innerHTML=`<b>Customer support contact</b><div class="muted" style="margin:6px 0 4px">Ye phone number aur email app aur website ke "Customer support" section mein dikhega. Call button direct phone dialer kholta hai.</div><div class="web-support-form" style="margin-top:15px"><label>Support phone number<input id="support-phone" value="${escW(state.supportContact.phone)}"></label><label>Support email (optional)<input id="support-email" value="${escW(state.supportContact.email)}" placeholder="support@example.com"></label><button class="btn btn-primary" data-save-support>Save support contact</button></div>`;};renderAdmin();bindAdminPanelActions();$$('[data-admin-tab]').forEach(b=>b.onclick=()=>{renderAdmin(b.dataset.adminTab);bindAdminPanelActions()});$$('[data-admin-action]').forEach(b=>b.onclick=()=>updateAdminOrder(b.dataset.orderId,b.dataset.adminAction));$$('[data-approve-id]').forEach(b=>b.onclick=async()=>{try{await api(`/admin/accounts/${b.dataset.approveId}/approve`,{method:'PATCH'});toast('Account approved');loadDashboard()}catch(e){toast(e.message,true)}});$$('[data-reject-id]').forEach(b=>b.onclick=async()=>{try{await api(`/admin/accounts/${b.dataset.rejectId}/reject`,{method:'PATCH'});toast('Account rejected');loadDashboard()}catch(e){toast(e.message,true)}});
+async function loadDashboard(view=location.hash==='#account'?'account':location.hash==='#coupons'?'coupons':'orders'){if(!requireLogin())return;if(['retailer','customer'].includes(state.user.role)){await loadRetailerPage(view);$('#orders').style.display='block';$('#orders').scrollIntoView({behavior:'smooth'});return;}$('#orders').style.display='block';$('#orders').scrollIntoView({behavior:'smooth'});const content=$('#dashboard-content');content.innerHTML='<div class="loading-card">Loading account…</div>';try{if(state.user.role==='admin'){const [orders,summary,products,pending,deletionData,supportData]=await Promise.all([api('/orders'),api('/admin/dashboard-summary'),api('/products'),api('/admin/accounts/pending'),api('/admin/deletion-requests'),api('/support-contact')]);const deletionRequests=deletionData.requests||deletionData||[];state.supportContact={phone:supportData.phone||'9835638346',email:supportData.email||''};content.innerHTML=`<div class="admin-grid"><div class="stat-card"><small>Catalog products</small><strong>${summary.productCount??products.length}</strong></div><div class="stat-card"><small>Total orders</small><strong>${summary.orderCount??orders.length}</strong></div><div class="stat-card"><small>Available stock units</small><strong>${summary.stockUnits??0}</strong></div></div><div class="admin-toolbar"><button class="dashboard-tab active" data-admin-tab="orders">Orders (${orders.length})</button><button class="dashboard-tab" data-admin-tab="pending">Pending accounts (${pending.length})</button><button class="dashboard-tab" data-admin-tab="products">Products (${products.length})</button><button class="dashboard-tab" data-admin-tab="deletion">Deletion requests (${deletionRequests.length})</button><button class="dashboard-tab" data-admin-tab="refunds">Refunds</button><button class="dashboard-tab" data-admin-tab="finance">Finance</button><button class="dashboard-tab" data-admin-tab="support">Support contact</button></div><div id="admin-view" class="dashboard-note"></div>`;const view=$('#admin-view');const renderAdmin=(tab='orders')=>{ $$('.dashboard-tab').forEach(x=>x.classList.toggle('active',x.dataset.adminTab===tab)); if(tab==='orders')view.innerHTML=`<b>Order queue</b><div class="order-list" style="margin-top:15px">${orders.map(adminOrderCard).join('')||'No orders yet.'}</div>`;if(tab==='pending')view.innerHTML=`<b>Accounts waiting for approval</b><div class="order-list" style="margin-top:15px">${pending.map(a=>`<div class="order-card"><div><h3>${a.name}</h3><p>${a.phone} · ${a.role} · ${a.area||'Area not set'}</p></div><div class="account-actions"><button class="btn btn-primary" data-approve-id="${idOf(a)}">Approve</button><button class="btn btn-outline" data-reject-id="${idOf(a)}">Reject</button></div></div>`).join('')||'No pending accounts.'}</div>`;if(tab==='products')view.innerHTML=`<b>Product inventory</b><div class="order-list" style="margin-top:15px">${products.map(p=>`<div class="order-card"><div><h3>${p.name}</h3><p>${p.category||'Namkeen'} · ${(p.packaging||[]).length} package options</p></div><span class="status ${p.inStock===false?'cancelled':'confirmed'}">${p.inStock===false?'Out of stock':'In stock'}</span></div>`).join('')}</div>`;if(tab==='deletion')view.innerHTML=`<b>Account deletion requests</b><div class="muted" style="margin:6px 0 4px">Retailer, customer and delivery requests to delete their account and data. Accept permanently deletes the account and personal data; order history is anonymised.</div><div class="order-list" style="margin-top:15px">${deletionRequests.map(a=>`<div class="order-card"><div><h3>${escW(a.name||'Account')}</h3><p>${telLinkHtml(a.phone)} · ${escW(a.role||'user')}</p><small>Requested ${new Date(a.deletionRequest?.requestedAt||Date.now()).toLocaleDateString('en-IN')}</small></div><div class="account-actions"><button class="btn btn-outline" data-del-reject="${idOf(a)}">Reject</button><button class="btn btn-primary" style="background:#b33b42" data-del-accept="${idOf(a)}">Accept & delete</button></div></div>`).join('')||'<div class="empty-state">No pending deletion requests right now.</div>'}</div>`;if(tab==='support')view.innerHTML=`<b>Customer support contact</b><div class="muted" style="margin:6px 0 4px">Ye phone number aur email app aur website ke "Customer support" section mein dikhega. Call button direct phone dialer kholta hai.</div><div class="web-support-form" style="margin-top:15px"><label>Support phone number<input id="support-phone" value="${escW(state.supportContact.phone)}"></label><label>Support email (optional)<input id="support-email" value="${escW(state.supportContact.email)}" placeholder="support@example.com"></label><button class="btn btn-primary" data-save-support>Save support contact</button></div>`;if(tab==='refunds'){view.innerHTML='<div id="web-refund-manager"></div>';renderWebRefundManager()}if(tab==='finance'){view.innerHTML='<div id="web-finance-manager"></div>';renderWebFinance()};};renderAdmin();bindAdminPanelActions();$$('[data-admin-tab]').forEach(b=>b.onclick=()=>{renderAdmin(b.dataset.adminTab);bindAdminPanelActions()});$$('[data-admin-action]').forEach(b=>b.onclick=()=>updateAdminOrder(b.dataset.orderId,b.dataset.adminAction));$$('[data-approve-id]').forEach(b=>b.onclick=async()=>{try{await api(`/admin/accounts/${b.dataset.approveId}/approve`,{method:'PATCH'});toast('Account approved');loadDashboard()}catch(e){toast(e.message,true)}});$$('[data-reject-id]').forEach(b=>b.onclick=async()=>{try{await api(`/admin/accounts/${b.dataset.rejectId}/reject`,{method:'PATCH'});toast('Account rejected');loadDashboard()}catch(e){toast(e.message,true)}});
 $$('[data-del-accept]').forEach(b=>b.onclick=async()=>{if(!confirm('Ye account aur uska personal data permanently delete ho jayega. Order history anonymised rahegi. Continue?'))return;try{await api(`/admin/deletion-requests/${b.dataset.delAccept}/accept`,{method:'PATCH'});toast('Account deleted and data removed');loadDashboard()}catch(e){toast(e.message,true)}});
 $$('[data-del-reject]').forEach(b=>b.onclick=async()=>{if(!confirm('Deletion request reject karein? User dobara request kar sakta hai.'))return;try{await api(`/admin/deletion-requests/${b.dataset.delReject}/reject`,{method:'PATCH'});toast('Deletion request rejected');loadDashboard()}catch(e){toast(e.message,true)}});
 $$('[data-admin-return]').forEach(b=>b.onclick=()=>adminReturnReview(b.dataset.orderId,b.dataset.adminReturn));
@@ -90,37 +90,55 @@ $('#product-search').oninput=renderProducts;$('#category-filter').onchange=rende
 /* --- Shared web additions: escapes, call links, 7-day return window, support contact --- */
 function escW(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function telLinkHtml(phone){const raw=String(phone||'').trim();if(!raw)return '';return `<a class="tel-link" href="tel:${raw.replace(/[^0-9+]/g,'')}">📞 ${escW(raw)}</a>`}
-function returnInfoPanel(o){
+function returnStatusLabels(rr){
+  const online=isOnlineRefundMethod(rr.refundMethod);
+  const steps=online
+    ?[['requested','Return Requested'],['accepted','Return Approved'],['picked_up','Product Picked Up'],['received','Product Received'],['refund_pending','Refund Initiated'],['refunded','Refund Successful']]
+    :[['requested','Return Requested'],['accepted','Return Approved'],['picked_up','Product Picked Up'],['received','Product Received'],['paid','Cash Refund Completed']];
+  const pos=steps.findIndex(([k])=>k===rr.status);
+  return steps.map(([key,label],i)=>({key,label,state:rr.status==='rejected'?'rejected':i<pos?'done':i===pos?'current':'pending'}));
+}
+function isOnlineRefundMethod(m){return m==='online'||m==='upi'}
+function refundTimelineHtml(o){
   const rr=o.returnRequest||{};
-  if(rr.status&&rr.status!=='none')return `<div class="return-line">Return: <b>${escW(String(rr.status).replace(/_/g,' '))}</b>${rr.refundMethod?` · refund ${escW(rr.refundMethod)}`:''}</div>`;
+  if(!rr.status||rr.status==='none')return '';
+  const steps=returnStatusLabels(rr);
+  const tl=steps.map(s=>`<div class="tl-step ${s.state}"><span class="tl-dot">${s.state==='done'||s.state==='current'?'✓':''}</span><span class="tl-label">${s.label}${s.state==='rejected'?' (rejected)':''}</span></div>`).join('');
+  const info=[`Refund amount: <b>${money(rr.refundAmountPaise||o.totalPaise)}</b>`,
+    `Refund method: <b>${isOnlineRefundMethod(rr.refundMethod)?'Original payment method (automatic)':'Cash'}</b>`,
+    rr.refundReference?`Refund reference: <b>${escW(rr.refundReference)}</b>`:'',
+    `Status: <b>${escW(String(rr.status).replace(/_/g,' '))}</b>`].filter(Boolean).join(' · ');
+  return `<div class="return-timeline">${tl}<div class="return-line">${info}</div>${rr.status==='refund_pending'?'<div class="return-line muted">Your refund is being processed to your original payment method. Bank credit time may vary.</div>':''}</div>`;
+}
+function returnInfoPanel(o){
+  const timeline=refundTimelineHtml(o);
+  if(timeline)return timeline;
   if(o.status!=='delivered')return '';
   if((o.items||[]).some(x=>x.nonRefundable===true))return `<div class="return-line nr">This order contains non-refundable items. Return and refund are not available for this order.</div>`;
   const delivered=new Date(o.deliveredAt||o.updatedAt||o.createdAt||Date.now());
   const age=Date.now()-delivered.getTime();
   if(age>7*864e5)return `<div class="return-line">The 7-day return window has expired. Return and cancel options are no longer available.</div>`;
   const daysLeft=Math.max(0,7-Math.floor(age/864e5));
-  return `<div class="return-line ok"><span>Return window: ${daysLeft} day${daysLeft===1?'':'s'} left (until ${new Date(delivered.getTime()+7*864e5).toLocaleDateString('en-IN')})</span><button class="btn btn-outline" data-web-return="${escW(String(idOf(o)))}">Return item</button></div>`;
+  return `<div class="return-line ok"><span>Return window: ${daysLeft} day${daysLeft===1?'':'s'} left (until ${new Date(delivered.getTime()+7*864e5).toLocaleDateString('en-IN')})</span><button class="btn btn-outline" data-web-return="${escW(String(idOf(o)))}" data-web-return-order="${escW(JSON.stringify({totalPaise:o.totalPaise,paymentMethod:o.paymentMethod}))}">Return item</button></div>`;
 }
  function webOrdersHtml(orders){return '<div class="order-list">'+(orders.map(o=>{const panel=returnInfoPanel(o);const check=o.status==='payment_pending'&&o.paymentMethod==='upi'?`<div class="account-actions"><button class="btn btn-primary" data-web-check-payment="${idOf(o)}">Check payment status</button></div>`:'';const inner=orderCard(o)+check;return panel?`<div class="order-wrap">${inner}${panel}</div>`:(check?`<div class="order-wrap">${inner}</div>`:orderCard(o))}).join('')||'<div class="empty-state">No orders yet. Your next crunch is one click away.</div>')+'</div>'}
- function bindWebReturnButtons(){$$('[data-web-return]').forEach(b=>b.onclick=()=>openWebReturnModal(b.dataset.webReturn));$$('[data-web-check-payment]').forEach(b=>b.onclick=async()=>{const btn=b;btn.disabled=true;const label=btn.textContent;btn.textContent='Verifying…';try{const paid=await api('/payments/cashfree/verify',{method:'POST',body:JSON.stringify({orderId:btn.dataset.webCheckPayment})});if(paid.paid===true){toast(`Payment confirmed for ${paid.orderNo||'your order'}`);loadRetailerPage('orders')}else throw Error('Payment is not confirmed yet.')}catch(e){btn.disabled=false;btn.textContent=label;toast(e.message||'Payment is still being verified. If money was deducted, please do not pay again.',true)}})}
+ function bindWebReturnButtons(){$$('[data-web-return]').forEach(b=>b.onclick=()=>{let order=null;try{order=JSON.parse(b.dataset.webReturnOrder||'null')}catch{}openWebReturnModal(b.dataset.webReturn,order)});$$('[data-web-check-payment]').forEach(b=>b.onclick=async()=>{const btn=b;btn.disabled=true;const label=btn.textContent;btn.textContent='Verifying…';try{const paid=await api('/payments/cashfree/verify',{method:'POST',body:JSON.stringify({orderId:btn.dataset.webCheckPayment})});if(paid.paid===true){toast(`Payment confirmed for ${paid.orderNo||'your order'}`);loadRetailerPage('orders')}else throw Error('Payment is not confirmed yet.')}catch(e){btn.disabled=false;btn.textContent=label;toast(e.message||'Payment is still being verified. If money was deducted, please do not pay again.',true)}})}
 function closeWebReturnModal(){document.getElementById('web-return-modal')?.remove()}
-function openWebReturnModal(orderId){
+function openWebReturnModal(orderId,order){
   closeWebReturnModal();
+  const refundAmount=order?money(order.totalPaise):'the paid amount';
+  const paidOnline=order&&order.paymentMethod==='upi';
   const wrap=document.createElement('div');
   wrap.className='modal-backdrop open';wrap.id='web-return-modal';
-  wrap.innerHTML=`<div class="modal checkout-modal"><button class="close-btn" data-close-web-return>×</button><span class="eyebrow">Return request</span><h2>Return this order?</h2><p class="muted">The return window is open for 7 days after delivery. Admin will review your request.</p><label>Reason<textarea id="web-return-reason" rows="3" placeholder="Why are you returning this order?"></textarea></label><label>Refund method<select id="web-return-method"><option value="cash">Cash</option><option value="upi">Online / UPI</option></select></label><label id="web-return-upi-row" class="hidden">UPI ID<input id="web-return-upi" placeholder="yourname@upi"></label><button class="btn btn-primary full" id="web-return-submit">Send return request</button></div>`;
+  wrap.innerHTML=`<div class="modal checkout-modal"><button class="close-btn" data-close-web-return>×</button><span class="eyebrow">Return request</span><h2>Return this order?</h2><p class="muted">The return window is open for 7 days after delivery. Admin will review your request.</p><div class="refund-note">Eligible refund amount: <b>${refundAmount}</b></div><div class="refund-note muted">Your refund will automatically be credited to your original payment method after we receive and verify your returned product.</div><label>Reason<textarea id="web-return-reason" rows="3" placeholder="Why are you returning this order?"></textarea></label><button class="btn btn-primary full" id="web-return-submit">Send return request</button></div>`;
   document.body.append(wrap);
   wrap.querySelector('[data-close-web-return]').onclick=closeWebReturnModal;
   wrap.addEventListener('click',e=>{if(e.target===wrap)closeWebReturnModal()});
-  wrap.querySelector('#web-return-method').onchange=e=>wrap.querySelector('#web-return-upi-row').classList.toggle('hidden',e.target.value!=='upi');
   wrap.querySelector('#web-return-submit').onclick=async()=>{
     const reason=wrap.querySelector('#web-return-reason').value.trim();
-    const method=wrap.querySelector('#web-return-method').value;
-    const upiId=wrap.querySelector('#web-return-upi').value.trim();
     if(reason.length<3)return toast('Please enter a return reason (min 3 characters).',true);
-    if(method==='upi'&&!upiId)return toast('UPI ID is required for an online refund.',true);
     try{
-      await api(`/orders/${encodeURIComponent(orderId)}/return`,{method:'POST',body:JSON.stringify({reason,refundMethod:method,upiId:method==='upi'?upiId:undefined})});
+      await api(`/orders/${encodeURIComponent(orderId)}/return`,{method:'POST',body:JSON.stringify({reason})});
       closeWebReturnModal();toast('Return request sent to admin');loadDashboard();
     }catch(e){toast(e.message,true)}
   };
@@ -136,3 +154,157 @@ function bindAdminPanelActions(){
   $$('[data-del-reject]').forEach(b=>b.onclick=async()=>{if(!confirm('Deletion request reject karein? User dobara request kar sakta hai.'))return;try{await api(`/admin/deletion-requests/${b.dataset.delReject}/reject`,{method:'PATCH'});toast('Deletion request rejected');loadDashboard()}catch(e){toast(e.message,true)}});
   $$('[data-save-support]').forEach(b=>b.onclick=async()=>{try{const d=await api('/admin/support-contact',{method:'PUT',body:JSON.stringify({phone:document.getElementById('support-phone').value.trim(),email:document.getElementById('support-email').value.trim()})});state.supportContact={phone:d.phone,email:d.email};toast('Support contact saved');loadDashboard()}catch(e){toast(e.message,true)}});
 }
+
+/* --- Admin Refund Management (website) --- */
+const REFUND_TABS=[['all','All Refunds'],['pending','Pending'],['online','Online'],['cash','Cash'],['successful','Successful'],['failed','Rejected'],['awaiting_receipt','Awaiting Receipt'],['awaiting_cash','Awaiting Cash Refund'],['manual_review','Under Review'],['history','History']];
+const REFUND_RANGES=[['','All time'],['today','Today'],['yesterday','Yesterday'],['last7days','Last 7 Days'],['last30days','Last 30 Days'],['thisweek','This Week'],['thismonth','This Month'],['lastmonth','Last Month'],['thisyear','This Year']];
+const webRefundFilters={tab:'all',range:'',from:'',to:'',search:'',dateBasis:'requested'};
+function fmtDate(v){return v?new Date(v).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'short'}):'—'}
+function statusChip(s){return `<span class="status ${s==='refunded'||s==='paid'?'confirmed':s==='rejected'?'cancelled':''}">${String(s||'').replace(/_/g,' ')}</span>`}
+async function renderWebRefundManager(){
+  const host=document.getElementById('web-refund-manager');if(!host)return;
+  host.innerHTML='<div class="loading-card">Loading refunds…</div>';
+  try{
+    const q=new URLSearchParams({tab:webRefundFilters.tab,search:webRefundFilters.search,limit:'25'});
+    if(webRefundFilters.range)q.set('range',webRefundFilters.range);
+    if(webRefundFilters.from)q.set('from',webRefundFilters.from);
+    if(webRefundFilters.to)q.set('to',webRefundFilters.to);
+    q.set('dateBasis',webRefundFilters.dateBasis);
+    const [summary,data]=await Promise.all([api('/admin/refunds/summary'),api(`/admin/refunds/records?${q}`)]);
+    const records=data.items||[];
+    const cards=[['Total refunds',money(summary.totalRefundPaise)],['Today',money(summary.todayRefundPaise)],['This month',money(summary.monthRefundPaise)],['Pending',money(summary.pendingRefundPaise)],['Successful',money(summary.successfulRefundPaise)],['Failed',money(summary.failedRefundPaise)],['Online refunds',money(summary.onlineRefundPaise)],['Cash refunds',money(summary.cashRefundPaise)],['Return requests',summary.totalReturnRequests],['Awaiting receipt',summary.awaitingProductReceipt],['Awaiting cash refund',summary.awaitingCashRefund],['Under review',summary.refundsUnderReview]];
+    host.innerHTML=`<div class="admin-grid">${cards.map(([l,v])=>`<div class="stat-card"><small>${l}</small><strong>${v}</strong></div>`).join('')}</div>
+    <div class="admin-toolbar refund-tabs">${REFUND_TABS.map(([k,l])=>`<button class="dashboard-tab ${webRefundFilters.tab===k?'active':''}" data-refund-tab="${k}">${l}</button>`).join('')}</div>
+    <div class="web-refund-filters">
+      <select id="refund-range">${REFUND_RANGES.map(([k,l])=>`<option value="${k}" ${webRefundFilters.range===k?'selected':''}>${l}</option>`).join('')}</select>
+      <label>From <input type="date" id="refund-from" value="${webRefundFilters.from}"></label>
+      <label>To <input type="date" id="refund-to" value="${webRefundFilters.to}"></label>
+      <select id="refund-date-basis">${[['requested','Return request date'],['initiated','Refund initiation date'],['completed','Refund completion date']].map(([k,l])=>`<option value="${k}" ${webRefundFilters.dateBasis===k?'selected':''}>${l}</option>`).join('')}</select>
+      <input id="refund-search" placeholder="Order number / refund reference" value="${escW(webRefundFilters.search)}">
+      <button class="btn btn-outline" id="refund-apply">Apply filters</button>
+      <button class="btn btn-outline" id="refund-export-csv">Export CSV</button>
+      <button class="btn btn-outline" id="refund-export-xls">Export Excel</button>
+      <button class="btn btn-outline" id="refund-export-pdf">PDF summary</button>
+    </div>
+    <div class="order-list refund-list">${records.length?records.map(webRefundCard).join(''):'<div class="empty-state">No refunds match the selected filters.</div>'}</div>
+    ${data.hasMore?`<button class="btn btn-outline" id="refund-load-more" data-cursor="${escW(data.nextCursor||'')}">Load more</button>`:''}`;
+    bindWebRefundActions(host);
+  }catch(e){host.innerHTML=`<div class="empty-state">${escW(e.message)}</div>`}
+}
+function webRefundCard(r){
+  const online=r.refundMethod==='online';
+  const awaitingCash=r.status==='received'&&!online;
+  return `<div class="order-card refund-record"><div>
+    <h3>${escW(r.refundReference||r.orderNumber)} ${statusChip(r.status)}</h3>
+    <p>Order <b>${escW(r.orderNumber)}</b> · ${escW(r.customerName)} · ${escW(r.customerPhoneMasked)}</p>
+    <small>Requested ${fmtDate(r.returnRequestedAt)} · Received ${fmtDate(r.productReceivedAt)} · Initiated ${fmtDate(r.refundInitiatedAt)} · Completed ${fmtDate(r.refundCompletedAt)}</small>
+    <small>${escW(r.originalPaymentMethod)} → ${online?'Original payment source (Cashfree)':'Cash refund'}${r.cashfreeRefundReference?` · Cashfree ref ${escW(r.cashfreeRefundReference)}`:''}${r.processedByAdmin?.name?` · Processed by ${escW(r.processedByAdmin.name)}`:''}${r.deliveryPartner?.name?` · Pickup: ${escW(r.deliveryPartner.name)}`:''}</small>
+    ${r.returnReason?`<small>Reason: ${escW(r.returnReason)}</small>`:''}
+  </div><div class="refund-side"><strong>${money(r.refundAmountPaise)}</strong>
+    <button class="btn btn-outline" data-refund-details="${escW(String(r.orderId))}">View details</button>
+    ${awaitingCash?`<button class="btn btn-primary" data-refund-cash-confirm="${escW(String(r.orderId))}">Mark Cash Refund as Paid</button>`:''}
+  </div></div>`;
+}
+function bindWebRefundActions(host){
+  $$('[data-refund-tab]').forEach(b=>b.onclick=()=>{webRefundFilters.tab=b.dataset.refundTab;renderWebRefundManager()});
+  const apply=()=>{webRefundFilters.range=host.querySelector('#refund-range').value;webRefundFilters.from=host.querySelector('#refund-from').value;webRefundFilters.to=host.querySelector('#refund-to').value;webRefundFilters.dateBasis=host.querySelector('#refund-date-basis').value;webRefundFilters.search=host.querySelector('#refund-search').value.trim();renderWebRefundManager()};
+  host.querySelector('#refund-apply')?.addEventListener('click',apply);
+  host.querySelector('#refund-search')?.addEventListener('keydown',e=>{if(e.key==='Enter')apply()});
+  host.querySelector('#refund-load-more')?.addEventListener('click',async b=>{toast('Use filters to narrow the list. Loading more…');try{const cursor=host.querySelector('#refund-load-more').dataset.cursor;const q=new URLSearchParams({tab:webRefundFilters.tab,search:webRefundFilters.search,limit:'25',cursor,dateBasis:webRefundFilters.dateBasis});if(webRefundFilters.range)q.set('range',webRefundFilters.range);if(webRefundFilters.from)q.set('from',webRefundFilters.from);if(webRefundFilters.to)q.set('to',webRefundFilters.to);const data=await api(`/admin/refunds/records?${q}`);const list=host.querySelector('.refund-list');(data.items||[]).forEach(r=>{const div=document.createElement('div');div.innerHTML=webRefundCard(r);list.append(...div.childNodes)})}catch(e){toast(e.message,true)}});
+  ['csv','xls','pdf'].forEach(fmt=>{host.querySelector(`#refund-export-${fmt}`)?.addEventListener('click',()=>{const params=new URLSearchParams({format:fmt,type:webRefundFilters.tab==='pending'?'pending-refunds':webRefundFilters.tab==='successful'?'completed-refunds':'refunds'});if(webRefundFilters.range)params.set('range',webRefundFilters.range);if(webRefundFilters.from)params.set('from',webRefundFilters.from);if(webRefundFilters.to)params.set('to',webRefundFilters.to);window.open(API+`/admin/reports/export?${params}`,'_blank')})});
+  $$('[data-refund-details]').forEach(b=>b.onclick=()=>openWebRefundDetails(b.dataset.refundDetails));
+  $$('[data-refund-cash-confirm]').forEach(b=>b.onclick=()=>adminCashRefundConfirm(b.dataset.refundCashConfirm));
+}
+async function openWebRefundDetails(orderId){
+  try{
+    const d=await api(`/admin/refunds/${encodeURIComponent(orderId)}/details`);
+    const r=d.record;const g=d.gatewayRefunds||[];
+    const wrap=document.createElement('div');wrap.className='modal-backdrop open';wrap.id='web-refund-detail-modal';
+    wrap.innerHTML=`<div class="modal checkout-modal"><button class="close-btn" data-close-refund-detail>×</button><span class="eyebrow">Refund details</span><h2>${escW(r.refundReference||r.orderNumber)}</h2>
+    <p class="muted">Order ${escW(r.orderNumber)} · ${escW(r.customerName)} · ${escW(r.customerPhoneMasked)}</p>
+    <p><b>${money(r.refundAmountPaise)}</b> · ${escW(r.originalPaymentMethod)} → ${r.refundMethod==='online'?'Original payment source (Cashfree)':'Cash'} ${statusChip(r.status)}</p>
+    <small>Requested: ${fmtDate(r.returnRequestedAt)}<br>Received: ${fmtDate(r.productReceivedAt)}<br>Initiated: ${fmtDate(r.refundInitiatedAt)}<br>Completed: ${fmtDate(r.refundCompletedAt)}</small>
+    ${r.returnReason?`<p class="muted">Reason: ${escW(r.returnReason)}</p>`:''}
+    ${g.length?`<h4 style="margin:10px 0 4px">Gateway refund history</h4>${g.map(x=>`<div class="return-line">${escW(x.internalRefundId)} · ${money(x.amountPaise)} · ${escW(x.status)}${x.failureReason?` · ${escW(x.failureReason)}`:''}</div>`).join('')}`:''}
+    ${(r.statusEvents||[]).length?`<h4 style="margin:10px 0 4px">Status history</h4>${r.statusEvents.map(e=>`<div class="return-line">${fmtDate(e.at)} · ${escW(String(e.status).replace(/_/g,' '))}${e.note?` · ${escW(e.note)}`:''}</div>`).join('')}`:''}
+    </div>`;
+    document.body.append(wrap);
+    wrap.querySelector('[data-close-refund-detail]').onclick=()=>wrap.remove();
+    wrap.addEventListener('click',e=>{if(e.target===wrap)wrap.remove()});
+  }catch(e){toast(e.message,true)}
+}
+async function adminCashRefundConfirm(orderId){
+  try{
+    const d=await api(`/admin/refunds/${encodeURIComponent(orderId)}/details`);
+    const r=d.record;
+    const wrap=document.createElement('div');wrap.className='modal-backdrop open';wrap.id='web-cash-refund-modal';
+    wrap.innerHTML=`<div class="modal checkout-modal"><button class="close-btn" data-close-cash-refund>×</button><span class="eyebrow">Cash refund confirmation</span><h2>Mark Cash Refund as Paid</h2>
+    <p>Order number: <b>${escW(r.orderNumber)}</b><br>Customer name: <b>${escW(r.customerName)}</b><br>Refund amount: <b>${money(r.refundAmountPaise)}</b><br>Payment method: <b>${escW(r.originalPaymentMethod)}</b></p>
+    <p class="muted">Please confirm that ${money(r.refundAmountPaise)} has actually been refunded to the customer in cash. This action is recorded with your admin ID, amount and timestamp and cannot be undone.</p>
+    <label>Admin note (optional)<input id="cash-refund-note" placeholder="Optional note"></label>
+    <div class="account-actions"><button class="btn btn-outline" id="cash-refund-cancel">Cancel</button><button class="btn btn-primary" id="cash-refund-confirm">Confirm Cash Refund</button></div></div>`;
+    document.body.append(wrap);
+    const close=()=>wrap.remove();
+    wrap.querySelector('[data-close-cash-refund]').onclick=close;
+    wrap.querySelector('#cash-refund-cancel').onclick=close;
+    wrap.addEventListener('click',e=>{if(e.target===wrap)close()});
+    wrap.querySelector('#cash-refund-confirm').onclick=async()=>{
+      try{
+        await api(`/orders/${encodeURIComponent(orderId)}/return/cash-confirm`,{method:'POST',body:JSON.stringify({confirmed:true,note:wrap.querySelector('#cash-refund-note').value.trim()})});
+        close();toast('Cash refund marked as paid');renderWebRefundManager();
+      }catch(e){toast(e.message,true)}
+    };
+  }catch(e){toast(e.message,true)}
+}
+
+/* --- Admin Finance (website) --- */
+async function renderWebFinance(){
+  const host=document.getElementById('web-finance-manager');if(!host)return;
+  host.innerHTML='<div class="loading-card">Loading finance…</div>';
+  try{
+    const [s,ledger]=await Promise.all([api('/admin/finance-summary'),api('/admin/finance/ledger?limit=20')]);
+    const cards=[['Gross order value',money(s.grossOrderValuePaise)],['Confirmed sales',money(s.confirmedSalesPaise)],['Online collected',money(s.onlineCollectedPaise)],['COD collected (cash)',money(s.cashCollectedPaise)],['COD outstanding',money(s.codOutstandingPaise)],['Cancelled orders',s.cancelledOrders],['Returned orders',s.returnedOrders],['Pending refunds (liability)',money(s.pendingRefundPaise)],['Successful online refunds',money(s.successfulOnlineRefundPaise)],['Completed cash refunds',money(s.completedCashRefundPaise)],['Failed refunds',money(s.failedRefundPaise)],['Net collected revenue',money(s.netCollectedPaise)]];
+    const rows=(ledger.items||[]);
+    host.innerHTML=`<div class="page-intro"><span class="eyebrow">Finance management</span><h3>Collected revenue and refunds</h3><p>Total collected = verified online collections + actually collected COD payments. Net collected revenue = total collected − completed refunds (online + cash). Pending refunds are a separate liability. Net collection is not business profit.</p></div>
+    <div class="admin-grid">${cards.map(([l,v])=>`<div class="stat-card"><small>${l}</small><strong>${v}</strong></div>`).join('')}</div>
+    <div class="account-actions" style="margin:14px 0">
+      <button class="btn btn-outline" id="finance-export-csv">Export collections CSV</button>
+      <button class="btn btn-outline" id="finance-export-xls">Export collections Excel</button>
+      <button class="btn btn-outline" id="finance-export-pdf">Net collection PDF</button>
+    </div>
+    <h3 style="margin:14px 0 6px">Financial transaction ledger</h3>
+    <div class="order-list">${rows.length?rows.map(t=>`<div class="order-card"><div><h3>${escW(t.transactionType.replace(/_/g,' '))} <span class="status confirmed">${escW(t.transactionStatus)}</span></h3><p>Order ${escW(t.orderNumber||'—')} · ${escW(t.paymentMethod)}${t.refundMethod?` → ${escW(t.refundMethod)}`:''}</p><small>${fmtDate(t.occurredAt)}${t.refundReference?` · Ref ${escW(t.refundReference)}`:''}</small></div><strong>${money(t.amountPaise)}</strong></div>`).join(''):'<div class="empty-state">No financial events recorded yet.</div>'}</div>`;
+    ['csv','xls','pdf'].forEach(fmt=>{host.querySelector(`#finance-export-${fmt}`)?.addEventListener('click',()=>window.open(API+`/admin/reports/export?format=${fmt}&type=${fmt==='pdf'?'net-collection':'collections'}&range=thisyear`,'_blank'))});
+  }catch(e){host.innerHTML=`<div class="empty-state">${escW(e.message)}</div>`}
+}
+
+/* --- Persistent in-app notifications (website) --- */
+let webNotificationTimer=null;
+async function initWebNotifications(){
+  if(!state.token){if(webNotificationTimer){clearInterval(webNotificationTimer);webNotificationTimer=null}return}
+  try{
+    const d=await api('/notifications?limit=20');
+    const unread=d.unreadCount||0;
+    let badge=document.getElementById('web-notification-badge');
+    if(!badge&&$('#auth-btn')){
+      badge=document.createElement('span');badge.id='web-notification-badge';badge.className='notification-badge';
+      $('#auth-btn').parentElement.style.position='relative';
+      $('#auth-btn').parentElement.append(badge);
+    }
+    if(badge){badge.textContent=unread>99?'99+':(unread||'');badge.style.display=unread?'inline-flex':'none';badge.onclick=toggleWebNotificationPanel}
+    window.__webNotifications=d.items||[];
+  }catch{}
+  if(!webNotificationTimer)webNotificationTimer=setInterval(initWebNotifications,60000);
+}
+function toggleWebNotificationPanel(){
+  let panel=document.getElementById('web-notification-panel');
+  if(panel){panel.remove();return}
+  panel=document.createElement('div');panel.id='web-notification-panel';panel.className='notification-panel';
+  const items=window.__webNotifications||[];
+  panel.innerHTML=`<div class="notification-panel-head"><b>Notifications</b><button class="btn btn-outline" id="web-notif-read-all">Mark all read</button></div>`+
+    (items.length?items.map(n=>`<div class="notification-item ${n.readAt?'':'unread'}" data-notif-id="${escW(String(n._id))}"><b>${escW(n.title)}</b><p>${escW(n.body)}</p><small>${fmtDate(n.createdAt)}${n.orderNo?` · Order ${escW(n.orderNo)}`:''}</small></div>`).join(''):'<div class="empty-state">All caught up.</div>');
+  document.body.append(panel);
+  panel.querySelector('#web-notif-read-all').onclick=async()=>{try{await api('/notifications/read-all',{method:'POST'});panel.remove();initWebNotifications()}catch(e){toast(e.message,true)}};
+  panel.querySelectorAll('[data-notif-id]').forEach(el=>el.onclick=async()=>{try{await api(`/notifications/${el.dataset.notifId}/read`,{method:'PATCH'})}catch{}el.classList.remove('unread')});
+}
+initWebNotifications();

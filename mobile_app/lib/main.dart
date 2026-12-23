@@ -579,16 +579,55 @@ class Api {
       _decode(await http.patch(Uri.parse('$apiRoot/orders/$id/status'),
           headers: headers,
           body: jsonEncode({'status': status, 'note': note})));
-  static Future<Map<String, dynamic>> requestReturn(
-          String id, String reason, String method, {String upiId = ''}) async =>
+  static Future<Map<String, dynamic>> requestReturn(String id, String reason,
+          {String method = '', String upiId = ''}) async =>
       Map<String, dynamic>.from(_decode(await http.post(
           Uri.parse('$apiRoot/orders/$id/return'),
           headers: headers,
-          body: jsonEncode({
-            'reason': reason,
-            'refundMethod': method,
-            if (method == 'upi') 'upiId': upiId
-          }))));
+          // Refund method is derived by the backend from the verified
+          // payment; legacy method/upiId parameters are accepted but ignored.
+          body: jsonEncode({'reason': reason}))));
+  static Future<Map<String, dynamic>> confirmCashRefund(String id,
+          {String note = ''}) async =>
+      Map<String, dynamic>.from(_decode(await http.post(
+          Uri.parse('$apiRoot/orders/$id/return/cash-confirm'),
+          headers: headers,
+          body: jsonEncode({'confirmed': true, if (note.isNotEmpty) 'note': note}))));
+  static Future<Map<String, dynamic>> adminRefundsSummary() async =>
+      Map<String, dynamic>.from(
+          _decode(await http.get(Uri.parse('$apiRoot/admin/refunds/summary'), headers: headers)));
+  static Future<List<dynamic>> adminRefundRecords(
+      {String tab = 'all', String range = '', String search = ''}) async {
+    final params = {
+      'tab': tab,
+      if (range.isNotEmpty) 'range': range,
+      if (search.isNotEmpty) 'search': search,
+      'limit': '25'
+    };
+    final uri = Uri.parse('$apiRoot/admin/refunds/records')
+        .replace(queryParameters: params);
+    final d = _decode(await http.get(uri, headers: headers));
+    final v = d is Map ? d['items'] : d;
+    return v is List ? v : <dynamic>[];
+  }
+  static Future<List<dynamic>> notifications({int limit = 30}) async {
+    final uri = Uri.parse('$apiRoot/notifications')
+        .replace(queryParameters: {'limit': '$limit'});
+    final d = _decode(await http.get(uri, headers: headers));
+    final v = d is Map ? d['items'] : d;
+    return v is List ? v : <dynamic>[];
+  }
+  static Future<int> unreadNotificationCount() async {
+    final d = _decode(await http
+        .get(Uri.parse('$apiRoot/notifications/unread-count'), headers: headers));
+    return d is Map ? (d['unreadCount'] as int? ?? 0) : 0;
+  }
+  static Future<void> markNotificationRead(String id) async => _decode(
+      await http.patch(Uri.parse('$apiRoot/notifications/$id/read'),
+          headers: headers, body: jsonEncode({})));
+  static Future<void> markAllNotificationsRead() async => _decode(
+      await http.post(Uri.parse('$apiRoot/notifications/read-all'),
+          headers: headers, body: jsonEncode({})));
   static Future<Map<String, dynamic>> reviewReturn(
           String id, String status) async =>
       Map<String, dynamic>.from(_decode(await http.patch(
@@ -1946,6 +1985,7 @@ class _DashboardPageState extends State<DashboardPage> {
                 onOrders: () => setState(() => tab = 2),
                 onNotifications: () => openPage(const NotificationsPage()),
                 onFinance: () => openPage(const FinancePage()),
+                onRefunds: () => openPage(const RefundsManagementPage()),
                 onReports: () => openPage(const ReportsPage()),
                 onSettings: () => setState(() => tab = 4),
                 onCoupons: () => openPage(const CouponPage()),
@@ -2107,6 +2147,7 @@ class DashboardHome extends StatefulWidget {
       required this.onCoupons,
       required this.onSettings,
       required this.onNotifications,
+      this.onRefunds,
       required this.onLogout});
   final Map<String, dynamic> user;
   final bool admin, delivery;
@@ -2118,6 +2159,7 @@ class DashboardHome extends StatefulWidget {
       onSettings,
       onNotifications,
       onLogout;
+  final VoidCallback? onRefunds;
   @override
   State<DashboardHome> createState() => _DashboardHomeState();
 }
@@ -2582,7 +2624,7 @@ class _DashboardHomeState extends State<DashboardHome> {
       height: 152,
       child: ListView.separated(
           scrollDirection: Axis.horizontal,
-          itemCount: widget.admin ? 5 : 2,
+          itemCount: widget.admin ? 6 : 2,
           separatorBuilder: (_, __) => const SizedBox(width: 8),
           itemBuilder: (_, index) {
             final items = widget.admin
@@ -2593,6 +2635,13 @@ class _DashboardHomeState extends State<DashboardHome> {
                       Icons.receipt_long_rounded,
                       const Color(0xFFE5EEFF),
                       widget.onOrders
+                    ),
+                    (
+                      'Refunds',
+                      'Returns & refunds',
+                      Icons.currency_rupee_rounded,
+                      const Color(0xFFE8F8F1),
+                      widget.onRefunds ?? () {}
                     ),
                     (
                       'Finance',
@@ -3145,6 +3194,8 @@ class _DashboardHomeState extends State<DashboardHome> {
 
 String _money(dynamic paise) =>
     '₹${((num.tryParse('$paise') ?? 0) / 100).toStringAsFixed(0)}';
+String _moneyFmt(dynamic paise) =>
+    '₹${((num.tryParse('$paise') ?? 0) / 100).toStringAsFixed(2)}';
 String _dateTimeLabel(dynamic value) {
   final date = DateTime.tryParse('$value')?.toLocal();
   if (date == null) return '';
@@ -3513,6 +3564,67 @@ class _FinancePageState extends State<FinancePage> {
                     ]),
               ),
               const SizedBox(height: 18),
+              Container(
+                padding: const EdgeInsets.all(18),
+                decoration: BoxDecoration(
+                    color: const Color(0xFFE8F8F1),
+                    borderRadius: BorderRadius.circular(18)),
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('Net collected revenue',
+                          style: TextStyle(
+                              color: navy, fontWeight: FontWeight.w800)),
+                      const SizedBox(height: 4),
+                      Text(_moneyFmt(summary['netCollectedPaise'] ?? 0),
+                          style: const TextStyle(
+                              color: Color(0xFF2F8F64),
+                              fontSize: 28,
+                              fontWeight: FontWeight.w900)),
+                      const SizedBox(height: 4),
+                      const Text(
+                          'Online collections + collected COD − completed refunds (online + cash). Net collection is not business profit.',
+                          style: TextStyle(color: Colors.black54, fontSize: 11, height: 1.4)),
+                    ]),
+              ),
+              const SizedBox(height: 18),
+              const Text('Collections and refunds',
+                  style: TextStyle(
+                      fontSize: 19, fontWeight: FontWeight.w800, color: navy)),
+              const SizedBox(height: 10),
+              Wrap(spacing: 10, runSpacing: 10, children: [
+                _financeMetric(
+                    'Online collected',
+                    _money(summary['onlineCollectedPaise'] ?? 0),
+                    Icons.account_balance_wallet_outlined,
+                    const Color(0xFFEAF2FF)),
+                _financeMetric(
+                    'COD collected (cash)',
+                    _money(summary['cashCollectedPaise'] ?? 0),
+                    Icons.payments_outlined,
+                    const Color(0xFFE8F8F1)),
+                _financeMetric(
+                    'COD outstanding',
+                    _money(summary['codOutstandingPaise'] ?? 0),
+                    Icons.pending_actions_outlined,
+                    const Color(0xFFFFF4D5)),
+                _financeMetric(
+                    'Pending refunds',
+                    _money(summary['pendingRefundPaise'] ?? 0),
+                    Icons.hourglass_top_rounded,
+                    const Color(0xFFF0E1FF)),
+                _financeMetric(
+                    'Online refunds',
+                    _money(summary['successfulOnlineRefundPaise'] ?? 0),
+                    Icons.replay_rounded,
+                    const Color(0xFFFFEEEE)),
+                _financeMetric(
+                    'Cash refunds',
+                    _money(summary['completedCashRefundPaise'] ?? 0),
+                    Icons.currency_rupee_rounded,
+                    const Color(0xFFFFE8D9)),
+              ]),
+              const SizedBox(height: 16),
               const Text('Sales and orders',
                   style: TextStyle(
                       fontSize: 19, fontWeight: FontWeight.w800, color: navy)),
@@ -3546,7 +3658,7 @@ class _FinancePageState extends State<FinancePage> {
               ]),
               const SizedBox(height: 16),
               const Text(
-                  'Only delivered orders count as revenue. Cancelled and pending orders are shown separately.',
+                  'Only verified online collections and actually-collected COD payments count as collected revenue. Pending and failed payments are never counted; pending refunds are a separate liability.',
                   style: TextStyle(color: Colors.black54, height: 1.4))
             ]),
           );
@@ -3577,6 +3689,307 @@ class _FinancePageState extends State<FinancePage> {
           ]),
         ),
       );
+}
+
+class RefundsManagementPage extends StatefulWidget {
+  const RefundsManagementPage({super.key});
+  @override
+  State<RefundsManagementPage> createState() => _RefundsManagementPageState();
+}
+
+class _RefundsManagementPageState extends State<RefundsManagementPage> {
+  static const tabs = [
+    ('all', 'All'),
+    ('pending', 'Pending'),
+    ('online', 'Online'),
+    ('cash', 'Cash'),
+    ('successful', 'Successful'),
+    ('failed', 'Rejected'),
+    ('awaiting_receipt', 'Awaiting Receipt'),
+    ('awaiting_cash', 'Awaiting Cash'),
+    ('manual_review', 'Under Review'),
+    ('history', 'History'),
+  ];
+  String tab = 'all';
+  String range = '';
+  Map<String, dynamic>? summary;
+  List<dynamic> records = [];
+  bool loading = false;
+  String? error;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(refresh());
+  }
+
+  Future<void> refresh() async {
+    setState(() {
+      loading = true;
+      error = null;
+    });
+    try {
+      final results = await Future.wait<dynamic>([
+        Api.adminRefundsSummary(),
+        Api.adminRefundRecords(tab: tab, range: range),
+      ]);
+      if (!mounted) return;
+      setState(() {
+        summary = results[0] as Map<String, dynamic>;
+        records = results[1] as List<dynamic>;
+        loading = false;
+      });
+    } catch (e) {
+      if (mounted) setState(() { error = '$e'; loading = false; });
+    }
+  }
+
+  String _money(dynamic paise) => _moneyFmt(paise);
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+      appBar: AppBar(
+          title: const Text('Refund Management'),
+          backgroundColor: navy,
+          foregroundColor: Colors.white),
+      body: RefreshIndicator(
+        onRefresh: refresh,
+        child: ListView(padding: const EdgeInsets.all(16), children: [
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            for (final (key, label) in tabs)
+              ChoiceChip(
+                  label: Text(label),
+                  selected: tab == key,
+                  onSelected: (_) {
+                    setState(() => tab = key);
+                    unawaited(refresh());
+                  }),
+          ]),
+          const SizedBox(height: 14),
+          if (summary != null) ..._summaryCards(summary!),
+          const SizedBox(height: 14),
+          if (loading) const Center(child: Padding(padding: EdgeInsets.all(30), child: CircularProgressIndicator())),
+          if (error != null)
+              Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Text(error!,
+                      style: const TextStyle(color: Colors.redAccent))),
+          if (!loading && error == null)
+            ...(records.isEmpty
+                ? [
+                    const Padding(
+                        padding: EdgeInsets.all(30),
+                        child: Center(
+                            child: Text('No refunds match the selected filters.',
+                                style: TextStyle(color: Colors.black54))))
+                  ]
+                : records
+                    .whereType<Map>()
+                    .map(_refundTile)
+                    .cast<Widget>()
+                    .toList()),
+        ]),
+      ),
+    );
+
+  List<Widget> _summaryCards(Map<String, dynamic> s) {
+    final cards = [
+      ('Total refunds', _money(s['totalRefundPaise'])),
+      ('Today', _money(s['todayRefundPaise'])),
+      ('This month', _money(s['monthRefundPaise'])),
+      ('Pending', _money(s['pendingRefundPaise'])),
+      ('Successful', _money(s['successfulRefundPaise'])),
+      ('Failed', _money(s['failedRefundPaise'])),
+      ('Online refunds', _money(s['onlineRefundPaise'])),
+      ('Cash refunds', _money(s['cashRefundPaise'])),
+      ('Return requests', '${s['totalReturnRequests'] ?? 0}'),
+      ('Awaiting receipt', '${s['awaitingProductReceipt'] ?? 0}'),
+      ('Awaiting cash refund', '${s['awaitingCashRefund'] ?? 0}'),
+      ('Under review', '${s['refundsUnderReview'] ?? 0}'),
+    ];
+    return [
+      SizedBox(
+          height: 120,
+          child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: cards.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 10),
+              itemBuilder: (_, i) => Container(
+                  width: 150,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                      color: const Color(0xFFEAF2FF),
+                      borderRadius: BorderRadius.circular(16)),
+                  child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(cards[i].$2,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                                color: navy,
+                                fontSize: 17,
+                                fontWeight: FontWeight.w900)),
+                        const Spacer(),
+                        Text(cards[i].$1,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                                fontSize: 11, color: Colors.black54)),
+                      ]))))
+    ];
+  }
+
+  Widget _refundTile(dynamic r) {
+    final m = r is Map ? r : <dynamic, dynamic>{};
+    final status = '${m['status'] ?? ''}'.replaceAll('_', ' ');
+    final online = '${m['refundMethod'] ?? ''}' == 'online';
+    final awaitingCash = status == 'received' && !online;
+    return Card(
+        margin: const EdgeInsets.only(bottom: 10),
+        child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(children: [
+                    Expanded(
+                        child: Text(
+                            '${m['refundReference'] ?? m['orderNumber'] ?? 'Refund'}',
+                            style: const TextStyle(
+                                fontWeight: FontWeight.w900, color: navy))),
+                    Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 4),
+                        decoration: BoxDecoration(
+                            color: ['refunded', 'paid'].contains(status)
+                                ? const Color(0xFFE8F8F1)
+                                : status == 'rejected'
+                                    ? const Color(0xFFFFEEEE)
+                                    : const Color(0xFFFFF7DF),
+                            borderRadius: BorderRadius.circular(20)),
+                        child: Text(status,
+                            style: const TextStyle(
+                                fontSize: 11, fontWeight: FontWeight.w800))),
+                  ]),
+                  const SizedBox(height: 6),
+                  Text(
+                      'Order ${m['orderNumber'] ?? ''} · ${m['customerName'] ?? ''} · ${m['customerPhoneMasked'] ?? ''}',
+                      style: const TextStyle(
+                          fontWeight: FontWeight.w700, fontSize: 13)),
+                  const SizedBox(height: 4),
+                  Text(
+                      '${online ? 'Original payment source (Cashfree)' : 'Cash refund'} · ${m['originalPaymentMethod'] ?? ''}',
+                      style:
+                          const TextStyle(fontSize: 12, color: Colors.black54)),
+                  if ('${m['returnReason'] ?? ''}'.isNotEmpty)
+                    Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Text('Reason: ${m['returnReason']}',
+                            style: const TextStyle(
+                                fontSize: 12, color: Colors.black54))),
+                  if ('${m['processedByAdmin'] is Map ? m['processedByAdmin']['name'] : ''}'
+                          .isNotEmpty)
+                    Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Text(
+                            'Processed by ${m['processedByAdmin']['name']}',
+                            style: const TextStyle(
+                                fontSize: 12, color: Colors.black54))),
+                  const SizedBox(height: 8),
+                  Row(children: [
+                    Text(_money(m['refundAmountPaise']),
+                        style: const TextStyle(
+                            fontWeight: FontWeight.w900,
+                            color: navy,
+                            fontSize: 16)),
+                    const Spacer(),
+                    if (awaitingCash)
+                      FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                              backgroundColor: Colors.green.shade700),
+                          onPressed: () => _confirmCash(m),
+                          icon: const Icon(Icons.payments_outlined, size: 18),
+                          label: const Text('Mark Cash Refund as Paid',
+                              style: TextStyle(fontSize: 12))),
+                  ]),
+                ])));
+  }
+
+  Future<void> _confirmCash(Map r) async {
+    final note = TextEditingController();
+    final amount = _money(r['refundAmountPaise']);
+    final orderNo = '${r['orderNumber'] ?? ''}';
+    final customerName = '${r['customerName'] ?? 'the customer'}';
+    final paymentMethod = '${r['originalPaymentMethod'] ?? 'Cash on Delivery'}';
+    final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+                title: const Text('Mark Cash Refund as Paid'),
+                content: SingleChildScrollView(
+                    child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                      _row('Order number', orderNo),
+                      _row('Customer name', customerName),
+                      _row('Refund amount', amount),
+                      _row('Payment method', paymentMethod),
+                      const SizedBox(height: 10),
+                      Text(
+                          'Please confirm that $amount has actually been refunded to the customer in cash. This action is recorded with your admin ID, amount and timestamp and cannot be undone.',
+                          style: const TextStyle(
+                              color: Colors.redAccent,
+                              fontWeight: FontWeight.w700,
+                              height: 1.4)),
+                      const SizedBox(height: 12),
+                      TextField(
+                          controller: note,
+                          decoration: const InputDecoration(
+                              labelText: 'Admin note (optional)')),
+                    ])),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(c, false),
+                      child: const Text('Cancel')),
+                  FilledButton(
+                      style: FilledButton.styleFrom(
+                          backgroundColor: Colors.green.shade700),
+                      onPressed: () => Navigator.pop(c, true),
+                      child: const Text('Confirm Cash Refund')),
+                ]));
+    if (confirmed != true) {
+      note.dispose();
+      return;
+    }
+    final adminNote = note.text.trim();
+    note.dispose();
+    try {
+      await Api.confirmCashRefund('${r['orderId']}', note: adminNote);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Cash refund marked as paid')));
+        unawaited(refresh());
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+      }
+    }
+  }
+
+  Widget _row(String label, String value) => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        SizedBox(
+            width: 120,
+            child: Text(label,
+                style: const TextStyle(
+                    color: Colors.black54, fontWeight: FontWeight.w600))),
+        Expanded(
+            child: Text(value,
+                style: const TextStyle(fontWeight: FontWeight.w800)))
+      ]));
 }
 
 class OrdersPage extends StatefulWidget {
@@ -4287,58 +4700,50 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
   }
 
   Future<void> _requestReturn() async {
-    final reason = TextEditingController(), upi = TextEditingController();
-    String method = 'cash';
+    final reason = TextEditingController();
+    final refundAmount = _money(order['totalPaise'] is int
+        ? order['totalPaise'] as int
+        : int.tryParse('${order['totalPaise'] ?? 0}') ?? 0);
     final form = await showDialog<Map<String, String>>(
         context: context,
-        builder: (c) => StatefulBuilder(
-            builder: (c, setDialog) => AlertDialog(
-                    title: const Text('Request return'),
-                    content: SingleChildScrollView(
-                        child:
-                            Column(mainAxisSize: MainAxisSize.min, children: [
+        builder: (c) => AlertDialog(
+                title: const Text('Request return'),
+                content: SingleChildScrollView(
+                    child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                      Text('Eligible refund amount: $refundAmount',
+                          style: const TextStyle(
+                              fontWeight: FontWeight.w800, color: navy)),
+                      const SizedBox(height: 8),
+                      const Text(
+                          'Your refund will automatically be credited to your original payment method after we receive and verify your returned product.',
+                          style:
+                              TextStyle(color: Colors.black54, height: 1.4)),
+                      const SizedBox(height: 12),
                       TextField(
                           controller: reason,
-                          decoration:
-                              const InputDecoration(labelText: 'Reason')),
-                      DropdownButtonFormField<String>(
-                          value: method,
-                          decoration:
-                              const InputDecoration(labelText: 'Refund method'),
-                          items: const [
-                            DropdownMenuItem(
-                                value: 'cash', child: Text('Cash')),
-                            DropdownMenuItem(
-                                value: 'upi', child: Text('Online / UPI'))
-                          ],
-                          onChanged: (v) =>
-                              setDialog(() => method = v ?? 'cash')),
-                      if (method == 'upi')
-                        TextField(
-                            controller: upi,
-                            decoration:
-                                const InputDecoration(labelText: 'UPI ID'))
+                          maxLines: 3,
+                          decoration: const InputDecoration(
+                              labelText: 'Reason',
+                              hintText:
+                                  'Why are you returning this order?')),
                     ])),
-                    actions: [
-                      TextButton(
-                          onPressed: () => Navigator.pop(c),
-                          child: const Text('Cancel')),
-                      FilledButton(
-                          onPressed: () => Navigator.pop(c, {
-                                'reason': reason.text.trim(),
-                                'method': method,
-                                'upi': upi.text.trim()
-                              }),
-                          child: const Text('Submit'))
-                    ])));
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(c),
+                      child: const Text('Cancel')),
+                  FilledButton(
+                      onPressed: () => Navigator.pop(
+                          c, {'reason': reason.text.trim()}),
+                      child: const Text('Submit'))
+                ]));
     reason.dispose();
-    upi.dispose();
     if (form == null) return;
     setState(() => busy = true);
     try {
-      await Api.requestReturn(
-          orderId, form['reason'] ?? '', form['method'] ?? 'cash',
-          upiId: form['upi'] ?? '');
+      await Api.requestReturn(orderId, form['reason'] ?? '');
       if (mounted) {
         _snack(context, 'Return request sent to admin');
         Navigator.pop(context, true);
@@ -4404,6 +4809,156 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
       if (mounted) setState(() => busy = false);
     }
   }
+
+  bool _isOnlineRefundMethod(dynamic method) =>
+      method == 'online' || method == 'upi';
+
+  int _refundAmountPaise(dynamic rr, Map order) {
+    final fromRequest = rr['refundAmountPaise'];
+    if (fromRequest is int) return fromRequest;
+    final total = order['totalPaise'];
+    return total is int ? total : int.tryParse('$total') ?? 0;
+  }
+
+  Widget _refundTimeline(dynamic rr, Map order) {
+    final online = _isOnlineRefundMethod(rr['refundMethod']);
+    final steps = online
+        ? const [
+            ['requested', 'Return Requested'],
+            ['accepted', 'Return Approved'],
+            ['picked_up', 'Product Picked Up'],
+            ['received', 'Product Received'],
+            ['refund_pending', 'Refund Initiated'],
+            ['refunded', 'Refund Successful']
+          ]
+        : const [
+            ['requested', 'Return Requested'],
+            ['accepted', 'Return Approved'],
+            ['picked_up', 'Product Picked Up'],
+            ['received', 'Product Received'],
+            ['paid', 'Cash Refund Completed']
+          ];
+    final status = '${rr['status']}';
+    final pos = steps.indexWhere((s) => '${s[0]}' == status);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: steps.asMap().entries.map((entry) {
+        final i = entry.key;
+        final label = '${entry.value[1]}';
+        final done = i < pos;
+        final current = i == pos;
+        final rejected = status == 'rejected';
+        return Padding(
+          padding: const EdgeInsets.symmetric(vertical: 3),
+          child: Row(children: [
+            Icon(
+              rejected
+                  ? Icons.cancel
+                  : (done || current)
+                      ? Icons.check_circle
+                      : Icons.radio_button_unchecked,
+              size: 18,
+              color: rejected
+                  ? Colors.red.shade700
+                  : done
+                      ? Colors.green.shade700
+                      : current
+                          ? gold
+                          : Colors.black26,
+            ),
+            const SizedBox(width: 8),
+            Text(label + (rejected ? ' (rejected)' : ''),
+                style: TextStyle(
+                    fontWeight: current ? FontWeight.w800 : FontWeight.w600,
+                    color: current
+                        ? navy
+                        : rejected
+                            ? Colors.red.shade700
+                            : done
+                                ? Colors.black87
+                                : Colors.black38)),
+          ]),
+        );
+      }).toList(),
+    );
+  }
+
+  Future<void> _confirmCashRefund() async {
+    final note = TextEditingController();
+    final refundAmount = _money(_refundAmountPaise(order['returnRequest'] ?? {}, order));
+    final orderNo = '${order['orderNo'] ?? orderId}';
+    final customerName = '${(order['retailer'] is Map ? order['retailer']['name'] : null) ?? 'the customer'}';
+    final paymentMethod = order['paymentMethod'] == 'upi'
+        ? 'Online (Cashfree)'
+        : 'Cash on Delivery';
+    final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+                title: const Text('Mark Cash Refund as Paid'),
+                content: SingleChildScrollView(
+                    child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                      _confirmRow('Order number', orderNo),
+                      _confirmRow('Customer name', customerName),
+                      _confirmRow('Refund amount', refundAmount),
+                      _confirmRow('Payment method', paymentMethod),
+                      const SizedBox(height: 10),
+                      Text(
+                          'Please confirm that $refundAmount has actually been refunded to the customer in cash. This action is recorded with your admin ID, amount and timestamp and cannot be undone.',
+                          style: const TextStyle(
+                              color: Colors.redAccent,
+                              fontWeight: FontWeight.w700,
+                              height: 1.4)),
+                      const SizedBox(height: 12),
+                      TextField(
+                          controller: note,
+                          decoration: const InputDecoration(
+                              labelText: 'Admin note (optional)')),
+                    ])),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(c, false),
+                      child: const Text('Cancel')),
+                  FilledButton(
+                      style: FilledButton.styleFrom(
+                          backgroundColor: Colors.green.shade700),
+                      onPressed: () => Navigator.pop(c, true),
+                      child: const Text('Confirm Cash Refund')),
+                ]));
+    if (confirmed != true) {
+      note.dispose();
+      return;
+    }
+    final adminNote = note.text.trim();
+    note.dispose();
+    setState(() => busy = true);
+    try {
+      await Api.confirmCashRefund(orderId, note: adminNote);
+      if (mounted) {
+        _snack(context, 'Cash refund marked as paid');
+        Navigator.pop(context, true);
+      }
+    } catch (e) {
+      if (mounted) _snack(context, '$e');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Widget _confirmRow(String label, String value) => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        SizedBox(
+            width: 120,
+            child: Text(label,
+                style: const TextStyle(
+                    color: Colors.black54, fontWeight: FontWeight.w600))),
+        Expanded(
+            child: Text(value,
+                style: const TextStyle(fontWeight: FontWeight.w800)))
+      ]));
 
   Future<String?> _noteDialog(String title) async {
     final controller = TextEditingController();
@@ -4767,13 +5322,30 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
                   child: Text(
                       'The seven-day return window has expired. Return and cancel options are no longer available for this order.',
                       style: TextStyle(color: Colors.black54))),
-            if (rr['status'] != null && rr['status'] != 'none')
+            if (rr['status'] != null && rr['status'] != 'none') ...[
               Padding(
                   padding: const EdgeInsets.symmetric(vertical: 8),
                   child: Text(
-                      'Return: ${rr['status']} • Refund: ${rr['refundMethod'] ?? '—'}',
+                      'Return: ${rr['status']} • Refund: ${_isOnlineRefundMethod(rr['refundMethod']) ? 'original payment method (automatic)' : 'cash'}',
                       style: const TextStyle(
                           fontWeight: FontWeight.w800, color: navy))),
+              _refundTimeline(rr, order),
+              if (rr['refundReference'] != null &&
+                  '${rr['refundReference']}'.isNotEmpty)
+                Padding(
+                    padding: const EdgeInsets.only(top: 4, bottom: 4),
+                    child: Text('Refund reference: ${rr['refundReference']}',
+                        style: const TextStyle(
+                            color: Colors.black54,
+                            fontWeight: FontWeight.w600))),
+              Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Text(
+                      'Refund amount: ${_money(_refundAmountPaise(rr, order))}',
+                      style: const TextStyle(
+                          color: Colors.black54,
+                          fontWeight: FontWeight.w600))),
+            ],
             if (widget.adminMode && rr['status'] == 'requested') ...[
               _action('Accept return', Icons.check_circle_outline,
                   () => _returnAction('accepted')),
@@ -4786,15 +5358,24 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
                   _assignReturn),
             if (widget.adminMode &&
                 rr['status'] == 'received' &&
-                rr['refundMethod'] == 'cash')
-              _action('Mark cash refund paid', Icons.payments_outlined,
-                  () => _returnAction('paid')),
+                !_isOnlineRefundMethod(rr['refundMethod']))
+              _action('Mark Cash Refund as Paid', Icons.payments_outlined,
+                  _confirmCashRefund),
             if (widget.deliveryMode && rr['status'] == 'accepted')
               _action('Mark return picked up', Icons.local_shipping_outlined,
                   () => _returnAction('picked_up')),
             if (widget.adminMode && rr['status'] == 'picked_up')
               _action('Mark return received', Icons.inventory_2_outlined,
                   () => _returnAction('received')),
+            if (widget.adminMode &&
+                rr['status'] == 'received' &&
+                _isOnlineRefundMethod(rr['refundMethod']))
+              const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 8),
+                  child: Text(
+                      'Product received. The refund to the original payment method is initiated automatically and is confirmed by the payment gateway.',
+                      style:
+                          TextStyle(color: Colors.black54, height: 1.4))),
             if (widget.deliveryMode && rr['status'] == 'picked_up')
               const Padding(
                   padding: EdgeInsets.symmetric(vertical: 8),
@@ -4968,72 +5549,127 @@ class NotificationsPage extends StatefulWidget {
 }
 
 class _NotificationsPageState extends State<NotificationsPage> {
-  late final PagedFeed feed = PagedFeed(Api.ordersPage);
+  List<dynamic> items = [];
+  bool loading = true;
+  String? error;
+
   @override
   void initState() {
     super.initState();
-    unawaited(feed.refresh());
+    unawaited(refresh());
+  }
+
+  Future<void> refresh() async {
+    setState(() {
+      loading = true;
+      error = null;
+    });
+    try {
+      final list = await Api.notifications();
+      if (!mounted) return;
+      setState(() {
+        items = list;
+        loading = false;
+      });
+    } catch (e) {
+      if (mounted) setState(() { error = '$e'; loading = false; });
+    }
+  }
+
+  Future<void> _markAllRead() async {
+    try {
+      await Api.markAllNotificationsRead();
+      unawaited(refresh());
+    } catch (e) {
+      if (mounted) _snack(context, '$e');
+    }
+  }
+
+  Future<void> _open(dynamic n) async {
+    final m = n is Map ? n : <dynamic, dynamic>{};
+    if (m['readAt'] == null && m['_id'] != null) {
+      await Api.markNotificationRead('${m['_id']}').catchError((_) {});
+    }
+    // Opens the order via the existing Orders flow: the retailer/customer
+    // order list is filtered by the backend, so we simply refresh and let
+    // the user open the referenced order from My Orders.
+    unawaited(refresh());
   }
 
   @override
-  void dispose() {
-    feed.dispose();
-    super.dispose();
-  }
+  Widget build(BuildContext context) => Scaffold(
+      appBar: AppBar(
+          title: const Text('Notifications'),
+          backgroundColor: navy,
+          foregroundColor: Colors.white,
+          actions: [
+            TextButton(
+                onPressed: _markAllRead,
+                child: const Text('Mark all read',
+                    style: TextStyle(color: gold, fontWeight: FontWeight.w800)))
+          ]),
+      body: RefreshIndicator(
+        onRefresh: refresh,
+        child: ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              const Text('Notifications',
+                  style: TextStyle(
+                      color: navy, fontSize: 24, fontWeight: FontWeight.w900)),
+              const SizedBox(height: 4),
+              const Text('Return, refund and order updates',
+                  style: TextStyle(color: Colors.black54)),
+              const SizedBox(height: 14),
+              if (loading)
+                const Center(child: Padding(padding: EdgeInsets.all(30), child: CircularProgressIndicator())),
+              if (error != null)
+                Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Text(error!,
+                        style: const TextStyle(color: Colors.redAccent))),
+              if (!loading && error == null && items.isEmpty)
+                _state('All caught up',
+                    'New return and refund notifications will appear here.',
+                    icon: Icons.notifications_none_rounded),
+              ...items.whereType<Map>().map(_notificationTile).cast<Widget>(),
+            ]),
+      ));
 
-  Future<void> refresh() => feed.refresh();
-
-  @override
-  Widget build(BuildContext context) => PagedListView(
-      feed: feed,
-      padding: const EdgeInsets.all(18),
-      headerBuilder: (context, feed) => [
-            const Text('Notifications',
-                style: TextStyle(
-                    color: navy, fontSize: 27, fontWeight: FontWeight.w900)),
-            const SizedBox(height: 5),
-            const Text('Order activity and customer updates',
-                style: TextStyle(color: Colors.black54)),
-            const SizedBox(height: 16),
-            if (feed.items.isEmpty)
-              _state(
-                  'All caught up', 'New order notifications will appear here.',
-                  icon: Icons.notifications_none_rounded)
-          ],
-      itemBuilder: (context, index) => _notification(feed.items[index]));
-  Widget _notification(dynamic data) {
-    final o = data is Map ? data : <dynamic, dynamic>{};
-    final items = o['items'] is List ? o['items'] as List : const [];
-    final image =
-        items.isNotEmpty && items.first is Map && items.first['product'] is Map
-            ? '${items.first['product']['imageUrl'] ?? ''}'
-            : '';
-    final name = items.isNotEmpty && items.first is Map
-        ? '${items.first['name'] ?? 'Namkeen'}'
-        : 'Namkeen';
-    final more = items.length > 1 ? ' +${items.length - 1} more' : '';
+  Widget _notificationTile(dynamic n) {
+    final m = n is Map ? n : <dynamic, dynamic>{};
+    final unread = m['readAt'] == null;
+    final amount = m['amountPaise'];
     return Card(
-      margin: const EdgeInsets.only(bottom: 10),
+      margin: const EdgeInsets.only(bottom: 8),
+      color: unread ? const Color(0xFFFFFDF5) : null,
+      shape: unread
+          ? RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+              side: const BorderSide(color: Color(0xFFFFC857)))
+          : null,
       child: ListTile(
         contentPadding: const EdgeInsets.all(12),
-        leading: SizedBox(
-          width: 58,
-          height: 58,
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(12),
-            child:
-                ProductPhoto(product: {'imageUrl': image}, fit: BoxFit.cover),
-          ),
+        leading: Icon(
+          '${m['type']}'.contains('refund')
+              ? Icons.currency_exchange_rounded
+              : '${m['type']}'.contains('return')
+                  ? Icons.assignment_return_outlined
+                  : Icons.notifications_active_outlined,
+          color: navy,
         ),
-        title: Text(
-          'New order ${o['orderNo'] ?? ''}',
-          style: const TextStyle(fontWeight: FontWeight.w800, color: navy),
+        title: Text('${m['title'] ?? 'Update'}',
+            style: const TextStyle(fontWeight: FontWeight.w800, color: navy)),
+        subtitle: Padding(
+          padding: const EdgeInsets.only(top: 4),
+          child: Text(
+              '${m['body'] ?? ''}${amount != null && amount is int && amount > 0 ? '\n${_moneyFmt(amount)}' : ''}',
+              style: const TextStyle(height: 1.35)),
         ),
-        subtitle: Text('$name$more • ${o['status'] ?? 'pending'}'),
+        isThreeLine: true,
         trailing: Text(
-          _money(o['totalPaise'] ?? 0),
-          style: const TextStyle(fontWeight: FontWeight.w800, color: navy),
-        ),
+            _dateTimeLabel(m['createdAt']) ,
+            style: const TextStyle(fontSize: 11, color: Colors.black38)),
+        onTap: () => unawaited(_open(m)),
       ),
     );
   }

@@ -10,21 +10,29 @@ async function api(path,options={}){const r=await fetch(API+path,{...options,hea
 function esc(value){return String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function statusLabel(s){return (s||'pending').replace('_',' ')}
 function returnWindow(o){if(o.status!=='delivered')return null;const delivered=new Date(o.deliveredAt||o.updatedAt||o.createdAt||Date.now());const age=Date.now()-delivered.getTime();return{delivered,age,open:age<=7*864e5,daysLeft:Math.max(0,7-Math.floor(age/864e5))}}
-function returnPanel(o){
+function returnTimeline(o){
   const rr=o.returnRequest||{};
-  if(rr.status&&rr.status!=='none')return `<div class="return-line">Return: <b>${esc(String(rr.status).replace(/_/g,' '))}</b>${rr.refundMethod?` · Refund: ${esc(rr.refundMethod)}`:''}</div>`;
+  if(!rr.status||rr.status==='none')return '';
+  const online=rr.refundMethod==='online'||rr.refundMethod==='upi';
+  const steps=online?[['requested','Return Requested'],['accepted','Return Approved'],['picked_up','Product Picked Up'],['received','Product Received'],['refund_pending','Refund Initiated'],['refunded','Refund Successful']]:[['requested','Return Requested'],['accepted','Return Approved'],['picked_up','Product Picked Up'],['received','Product Received'],['paid','Cash Refund Completed']];
+  const pos=steps.findIndex(([k])=>k===rr.status);
+  return `<div class="return-timeline">${steps.map(([key,label],i)=>`<div class="tl-step ${rr.status==='rejected'?'rejected':i<pos?'done':i===pos?'current':''}"><span class="tl-dot">${i<pos||i===pos?'✓':''}</span><span class="tl-label">${label}</span></div>`).join('')}</div><div class="return-line">Refund amount: <b>${money(rr.refundAmountPaise||o.totalPaise)}</b> · Method: <b>${online?'Original payment method (automatic)':'Cash'}</b>${rr.refundReference?` · Ref: <b>${esc(rr.refundReference)}</b>`:''} · Status: <b>${esc(String(rr.status).replace(/_/g,' '))}</b></div>${rr.status==='refund_pending'?'<div class="return-line">Your refund is being processed to your original payment method. Bank credit time may vary.</div>':''}`;
+}
+function returnPanel(o){
+  const timeline=returnTimeline(o);
+  if(timeline)return timeline;
   if(o.status!=='delivered')return '';
   if((o.items||[]).some(x=>x.nonRefundable===true))return `<div class="return-line nr">This order contains non-refundable items. Return and refund are not available for this order.</div>`;
   const w=returnWindow(o);
   if(!w)return '';
   if(!w.open)return `<div class="return-line">The 7-day return window has expired. Return and cancel options are no longer available.</div>`;
-  return `<div class="return-line ok"><span>Return window: ${w.daysLeft} day${w.daysLeft===1?'':'s'} left (until ${new Date(w.delivered.getTime()+7*864e5).toLocaleDateString('en-IN')})</span><button class="btn btn-outline" data-return-order="${esc(String(idOf(o)))}">Return item</button></div>`;
+  return `<div class="return-line ok"><span>Return window: ${w.daysLeft} day${w.daysLeft===1?'':'s'} left (until ${new Date(w.delivered.getTime()+7*864e5).toLocaleDateString('en-IN')})</span><button class="btn btn-outline" data-return-order="${esc(String(idOf(o)))}" data-return-order-info="${esc(JSON.stringify({totalPaise:o.totalPaise,paymentMethod:o.paymentMethod}))}">Return item</button></div>`;
 }
 function orderCard(o){return `<article class="order-card"><div><h3>${esc(o.orderNo||'Order')} <span class="status ${esc(o.status||'')}">${esc(statusLabel(o.status))}</span></h3><p>${(o.items||[]).map(x=>`${esc(x.quantity)} × ${esc(x.name)}${x.nonRefundable===true?' <em class="nr-item">(non-refundable)</em>':''}`).join(', ')}</p><small>${new Date(o.createdAt||Date.now()).toLocaleDateString('en-IN')} · ${o.paymentMethod==='upi'?'Cashfree UPI':'Cash on delivery'}</small>${returnPanel(o)}</div><strong>${money(o.totalPaise)}</strong></article>`}
 function nav(){document.querySelectorAll('[data-page-link]').forEach(a=>a.classList.toggle('active',a.dataset.pageLink===document.body.dataset.page));}
 function shell(title,eyebrow){$('#page-title').textContent=title;$('#page-eyebrow').textContent=eyebrow;nav();$('#account-user').textContent=user?.name?`Hi, ${user.name.split(' ')[0]}`:'Your account'}
 function supportCard(){return `<div class="profile-card support-card"><h3>Customer support</h3><p>Need help with an order? Call us directly or send an email. Support hours: 9 AM - 7 PM.</p><div class="account-actions"><a class="btn btn-primary" href="${telHref(support.phone)}">Call ${esc(support.phone)}</a>${support.email?`<a class="btn btn-outline" href="mailto:${esc(support.email)}">${esc(support.email)}</a>`:''}</div></div>`}
-function bindReturnButtons(scope=document){scope.querySelectorAll('[data-return-order]').forEach(b=>b.onclick=()=>openReturnModal(b.dataset.returnOrder))}
+function bindReturnButtons(scope=document){scope.querySelectorAll('[data-return-order]').forEach(b=>b.onclick=()=>{let order=null;try{order=JSON.parse(b.dataset.returnOrderInfo||'null')}catch{}openReturnModal(b.dataset.returnOrder,order)})}
 async function ordersPage(){shell('My orders','Order history');const d=await api('/orders');const rows=Array.isArray(d)?d:(d.orders||d.items||[]);$('#page-content').innerHTML=`<div class="page-intro"><h3>Your fresh orders</h3><p>Track every order and payment from this separate orders page. Returns are available for 7 days after delivery.</p></div><div class="order-list">${rows.map(orderCard).join('')||'<div class="empty-state">No orders yet. Your next crunch is one click away.</div>'}</div>${supportCard()}`;bindReturnButtons()}
 async function accountPage(){shell('Account details','Your profile');const deletion=user?.deletionRequest;const canRequestDeletion=['retailer','customer','delivery'].includes(user?.role);const deletionSection=!canRequestDeletion?'':(deletion&&['pending','processing'].includes(deletion.status)
   ?`<div class="profile-card"><h3>Account deletion</h3><p>Deletion request ${esc(deletion.status)} on ${new Date(deletion.requestedAt||Date.now()).toLocaleDateString('en-IN')}. Admin will review it and your account will be deleted after approval.</p></div>`
@@ -37,23 +45,20 @@ const deletionBtn=$('#request-deletion');if(deletionBtn)deletionBtn.onclick=asyn
 }
 async function couponsPage(){shell('My coupons','Savings & rewards');const d=await api('/coupons/available');const coupons=d.coupons||[];$('#page-content').innerHTML=`<div class="page-intro"><h3>Coupons & rewards</h3><p>These coupons are available on your account. Copy a code and use it at checkout.</p></div><div class="coupon-list">${coupons.map(c=>`<article class="coupon-card"><div><b>${esc(c.code)}</b><span>${esc(c.name||'Special offer')}</span><small>${money(c.discountPaise)} off${c.minOrderPaise?` · Min order ${money(c.minOrderPaise)}`:''}</small></div><button class="btn btn-outline" data-copy="${esc(c.code)}">Copy code</button></article>`).join('')||'<div class="empty-state">No active coupons right now. New rewards will appear here.</div>'}</div>${supportCard()}`;document.querySelectorAll('[data-copy]').forEach(b=>b.onclick=async()=>{try{await navigator.clipboard.writeText(b.dataset.copy);b.textContent='Copied'}catch{b.textContent=b.dataset.copy}})}
 function closeReturnModal(){document.getElementById('return-modal')?.remove()}
-function openReturnModal(orderId){
+function openReturnModal(orderId,order){
   closeReturnModal();
+  const refundAmount=order?money(order.totalPaise):'the paid amount';
   const wrap=document.createElement('div');
   wrap.className='modal-backdrop open';wrap.id='return-modal';
-  wrap.innerHTML=`<div class="modal checkout-modal"><button class="close-btn" data-close-return>×</button><span class="eyebrow">Return request</span><h2>Return this order?</h2><p class="muted">The return window is open for 7 days after delivery. Admin will review your request.</p><label>Reason<textarea id="return-reason" rows="3" placeholder="Why are you returning this order?"></textarea></label><label>Refund method<select id="return-method"><option value="cash">Cash</option><option value="upi">Online / UPI</option></select></label><label id="return-upi-row" class="hidden">UPI ID<input id="return-upi" placeholder="yourname@upi"></label><button class="btn btn-primary full" id="return-submit">Send return request</button></div>`;
+  wrap.innerHTML=`<div class="modal checkout-modal"><button class="close-btn" data-close-return>×</button><span class="eyebrow">Return request</span><h2>Return this order?</h2><p class="muted">The return window is open for 7 days after delivery. Admin will review your request.</p><div class="refund-note">Eligible refund amount: <b>${refundAmount}</b></div><div class="refund-note muted">Your refund will automatically be credited to your original payment method after we receive and verify your returned product.</div><label>Reason<textarea id="return-reason" rows="3" placeholder="Why are you returning this order?"></textarea></label><button class="btn btn-primary full" id="return-submit">Send return request</button></div>`;
   document.body.append(wrap);
   wrap.querySelector('[data-close-return]').onclick=closeReturnModal;
   wrap.addEventListener('click',e=>{if(e.target===wrap)closeReturnModal()});
-  wrap.querySelector('#return-method').onchange=e=>wrap.querySelector('#return-upi-row').classList.toggle('hidden',e.target.value!=='upi');
   wrap.querySelector('#return-submit').onclick=async()=>{
     const reason=wrap.querySelector('#return-reason').value.trim();
-    const method=wrap.querySelector('#return-method').value;
-    const upiId=wrap.querySelector('#return-upi').value.trim();
     if(reason.length<3)return alert('Please enter a return reason (min 3 characters).');
-    if(method==='upi'&&!upiId)return alert('UPI ID is required for an online refund.');
     try{
-      await api(`/orders/${encodeURIComponent(orderId)}/return`,{method:'POST',body:JSON.stringify({reason,refundMethod:method,upiId:method==='upi'?upiId:undefined})});
+      await api(`/orders/${encodeURIComponent(orderId)}/return`,{method:'POST',body:JSON.stringify({reason})});
       closeReturnModal();alert('Return request sent to admin');ordersPage();
     }catch(e){alert(e.message)}
   };

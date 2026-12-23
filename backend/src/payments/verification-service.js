@@ -3,6 +3,7 @@ import { PaymentTransaction, recordPaymentAudit } from './models.js';
 import { createCashfreeClient, CashfreeError } from './cashfree-client.js';
 import { createScratchCouponForOrder } from '../scratch-coupon-creation.js';
 import { notifyAdminsOfNewOrder } from '../notifications.js';
+import { recordFinancialEvent } from '../finance.js';
 import { randomBytes } from 'node:crypto';
 
 // Centralized payment verification and confirmation service. Every payment
@@ -214,6 +215,15 @@ export async function confirmOnlinePayment({ orderId, orderNumber, actorId = nul
   );
   await flagDuplicatePayments(order, confirmedPaymentId, client);
   await recordPaymentAudit({ entity: 'payment', entityRef: order.orderNo, action: 'payment_confirmed', from: 'payment_pending', to: 'payment_success', amountPaise: order.totalPaise, source, actorId });
+  // Financial ledger: verified online collection, recorded exactly once.
+  await recordFinancialEvent({
+    transactionId: `fin-pay-${order._id}-${confirmedPaymentId || 'gateway'}`,
+    idempotencyKey: `online_payment_received:${order._id}:${confirmedPaymentId || 'gateway'}`,
+    transactionType: 'online_payment_received',
+    orderId: order._id, orderNumber: order.orderNo, customerId: order.retailer,
+    paymentMethod: 'upi', amountPaise: order.totalPaise,
+    gatewayReference: confirmedPaymentId, occurredAt: new Date(),
+  }).catch((error) => console.error('Payment ledger entry failed:', error.message));
 
   // Business side effects run exactly once thanks to the atomic guard above
   // and idempotent upserts below. They are failures-tolerant: the payment

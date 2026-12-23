@@ -9,11 +9,11 @@ import { v2 as cloudinary } from 'cloudinary';
 import { createHash, randomBytes } from 'node:crypto';
 import DEFAULT_LOCATIONS from '../data/default-locations.json' with { type: 'json' };
 import { z } from 'zod';
-import { User, Product, Order, OtpChallenge, Coupon, AppSetting, ScratchCoupon } from './models.js';
+import { User, Product, Order, OtpChallenge, Coupon, AppSetting, ScratchCoupon, Notification, FinancialTransaction } from './models.js';
 import { auth, allow, hash, compare, token } from './auth.js';
 import { config } from './config.js';
 import { cashfreeCredentialsPresent } from './cashfree-config.js';
-import { notifyAdminsOfNewOrder, notifyAdminsOfOrderUpdate, notifyAdminsOfReturnUpdate, notifyDeliveryAgent, notifyPickupAgentOfReturn, notifyRetailerOfOrderUpdate, registerDevice, unregisterDevice } from './notifications.js';
+import { notifyAdminsOfNewOrder, notifyAdminsOfOrderUpdate, notifyAdminsOfReturnUpdate, notifyDeliveryAgent, notifyPickupAgentOfReturn, notifyRetailerOfOrderUpdate, notifyCustomerOfReturnUpdate, notifyAdminsOfRefundEvent, registerDevice, unregisterDevice } from './notifications.js';
 import { createOrderNumber } from './order-number.js';
 import { scratchOfferForPayment } from './scratch-offers.js';
 import { createOtpSendHandler } from './otp-send-handler.js';
@@ -26,6 +26,9 @@ import { requestGatewayRefund, refreshRefundStatus } from './payments/refunds.js
 import { cashfreeWebhookRouter } from './payments/webhook.js';
 import { reconciliationState } from './payments/reconciliation.js';
 import { CashfreeError } from './payments/cashfree-client.js';
+import { detectRefundMethod, eligibleRefundPaise, initiateOnlineRefundForReturn, confirmCashRefund, refundCancelledOrder, isOnlineRefund } from './payments/return-service.js';
+import { financeSummary, recordFinancialEvent, presetRange, customRange, istDayStart, istMonthStart } from './finance.js';
+import { toCsv, toExcelXml, toPdfSummary, inrPaise } from './report-export.js';
 
 export const app = express();
 export const SAMASTIPUR_SERVICE_AREAS = Object.freeze([
@@ -287,6 +290,53 @@ app.delete('/api/notifications/token', auth, allow('admin', 'retailer', 'custome
     res.status(400).json({ error: error.message });
   }
 });
+
+// ---------------------------------------------------------------------------
+// Persistent in-app notifications (website + Android) with read/unread state.
+// ---------------------------------------------------------------------------
+app.get('/api/notifications', auth, async (req, res) => {
+  try {
+    const pagination = parsePagination(req);
+    if (pagination?.error) return res.status(400).json({ error: pagination.error });
+    const unread = `${req.query.unread || ''}`.trim().toLowerCase() === '1';
+    const filter = { recipient: req.user.sub };
+    if (unread) filter.readAt = null;
+    const query = Notification.find(pagination ? withCursorFilter(filter, pagination) : filter).sort({ createdAt: -1, _id: -1 });
+    if (!pagination) {
+      const rows = await query.limit(50).lean();
+      return res.json({ items: rows, nextCursor: null, hasMore: false, unreadCount: await Notification.countDocuments({ recipient: req.user.sub, readAt: null }) });
+    }
+    const rows = await query.limit(pagination.limit + 1).lean();
+    const page = pageFromRows(rows, pagination);
+    res.json({ ...page, unreadCount: await Notification.countDocuments({ recipient: req.user.sub, readAt: null }) });
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+app.get('/api/notifications/unread-count', auth, async (req, res) => {
+  try {
+    res.json({ unreadCount: await Notification.countDocuments({ recipient: req.user.sub, readAt: null }) });
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+app.patch('/api/notifications/:id/read', auth, async (req, res) => {
+  const updated = await Notification.findOneAndUpdate(
+    { _id: req.params.id, recipient: req.user.sub, readAt: null },
+    { $set: { readAt: new Date() } },
+    { returnDocument: 'after' },
+  );
+  if (!updated) return res.status(404).json({ error: 'Notification not found' });
+  res.json(updated);
+});
+
+app.post('/api/notifications/read-all', auth, async (req, res) => {
+  await Notification.updateMany({ recipient: req.user.sub, readAt: null }, { $set: { readAt: new Date() } });
+  res.json({ ok: true });
+});
+
 app.get('/api/users/me', auth, (req, res) => res.json(profile(req.account)));
 app.post('/api/users/deletion-request', auth, allow('retailer', 'customer', 'delivery'), async (req, res) => {
   const existing = req.account.deletionRequest;
@@ -831,21 +881,63 @@ app.get('/api/admin/dashboard-summary', auth, allow('admin'), async (_, res) => 
   res.json({ productCount, stockUnits: stock[0]?.stockUnits || 0, orderCount });
 });
 
-app.get('/api/admin/finance-summary', auth, allow('admin'), async (_, res) => {
-  const rows = await Order.aggregate([
-    { $match: { status: { $ne: 'payment_pending' } } },
-    { $group: {
-      _id: null,
-      deliveredCount: { $sum: { $cond: [{ $eq: ['$status', 'delivered'] }, 1, 0] } },
-      deliveredPaise: { $sum: { $cond: [{ $eq: ['$status', 'delivered'] }, { $ifNull: ['$totalPaise', 0] }, 0] } },
-      deliveredPieces: { $sum: { $cond: [{ $eq: ['$status', 'delivered'] }, { $reduce: { input: { $ifNull: ['$items', []] }, initialValue: 0, in: { $add: ['$$value', { $multiply: [{ $ifNull: ['$$this.quantity', 0] }, { $ifNull: ['$$this.conversionUnits', 1] }] }] } } }, 0] } },
-      cancelledCount: { $sum: { $cond: [{ $eq: ['$status', 'cancelled'] }, 1, 0] } },
-      cancelledPaise: { $sum: { $cond: [{ $eq: ['$status', 'cancelled'] }, { $ifNull: ['$totalPaise', 0] }, 0] } },
-      pendingCount: { $sum: { $cond: [{ $in: ['$status', ['delivered', 'cancelled']] }, 0, 1] } },
-      pendingPaise: { $sum: { $cond: [{ $in: ['$status', ['delivered', 'cancelled']] }, 0, { $ifNull: ['$totalPaise', 0] }] } },
-    } },
-  ]);
-  res.json(rows[0] || { deliveredCount: 0, deliveredPaise: 0, deliveredPieces: 0, cancelledCount: 0, cancelledPaise: 0, pendingCount: 0, pendingPaise: 0 });
+// ---------------------------------------------------------------------------
+// Finance Management. Verified online collections and actually-collected COD
+// payments are the only collected revenue; completed refunds are
+// gateway-confirmed online refunds plus admin-confirmed cash refunds.
+//   Net Collected = (online collected + cash collected) - completed refunds
+// Pending refunds are shown separately and never netted into completed
+// figures; net collection is never labelled as business profit.
+// ---------------------------------------------------------------------------
+app.get('/api/admin/finance-summary', auth, allow('admin'), async (req, res) => {
+  try {
+    const range = presetRange(req.query.range) || customRange(req.query.from, req.query.to) || istDayRange(req.query.date);
+    const summary = await financeSummary({ range });
+    const [legacy] = await Order.aggregate([
+      { $match: { status: { $ne: 'payment_pending' }, ...(range ? { createdAt: range } : {}) } },
+      { $group: {
+        _id: null,
+        deliveredCount: { $sum: { $cond: [{ $eq: ['$status', 'delivered'] }, 1, 0] } },
+        deliveredPieces: { $sum: { $cond: [{ $eq: ['$status', 'delivered'] }, { $reduce: { input: { $ifNull: ['$items', []] }, initialValue: 0, in: { $add: ['$$value', { $multiply: [{ $ifNull: ['$$this.quantity', 0] }, { $ifNull: ['$$this.conversionUnits', 1] }] }] } } }, 0] } },
+        pendingCount: { $sum: { $cond: [{ $in: ['$status', ['delivered', 'cancelled']] }, 0, 1] } },
+        pendingPaise: { $sum: { $cond: [{ $in: ['$status', ['delivered', 'cancelled']] }, 0, { $ifNull: ['$totalPaise', 0] }] } },
+      } },
+    ]);
+    res.json({
+      ...summary,
+      deliveredCount: legacy?.deliveredCount || 0,
+      deliveredPaise: summary.cashCollectedPaise + summary.onlineCollectedPaise,
+      deliveredPieces: legacy?.deliveredPieces || 0,
+      cancelledPaise: 0,
+      cancelledCount: summary.cancelledOrders || 0,
+      pendingCount: legacy?.pendingCount || 0,
+      pendingPaise: legacy?.pendingPaise || 0,
+    });
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// Financial transaction ledger with date filters (Asia/Kolkata).
+app.get('/api/admin/finance/ledger', auth, allow('admin'), async (req, res) => {
+  try {
+    const pagination = parsePagination(req);
+    if (pagination?.error) return res.status(400).json({ error: pagination.error });
+    const filter = {};
+    const type = `${req.query.type || ''}`.trim();
+    if (type) filter.transactionType = type;
+    const orderNumber = `${req.query.orderNumber || ''}`.trim();
+    if (orderNumber) filter.orderNumber = { $regex: orderNumber, $options: 'i' };
+    const range = presetRange(req.query.range) || customRange(req.query.from, req.query.to);
+    if (range) filter.occurredAt = range;
+    const query = FinancialTransaction.find(pagination ? withCursorFilter(filter, pagination) : filter)
+      .sort({ occurredAt: -1, _id: -1 });
+    if (!pagination) return res.json(await query.limit(100).lean());
+    const rows = await query.limit(pagination.limit + 1).lean();
+    res.json(pageFromRows(rows, pagination));
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -991,6 +1083,200 @@ app.post('/api/admin/refunds/:id/refresh', auth, allow('admin'), async (req, res
     res.json({ ok: true, result: result.status, refund: await RefundTransaction.findById(req.params.id) });
   } catch (error) {
     res.status(400).json({ error: error.message || 'Unable to refresh refund' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Refund Management dashboard. Unified view across online (Cashfree) refunds
+// and manual cash refunds, with Asia/Kolkata date filters and server-side
+// pagination. Mobile numbers are masked; no banking details are exposed.
+// ---------------------------------------------------------------------------
+const REFUND_TAB_FILTERS = Object.freeze({
+  all: {},
+  pending: { 'returnRequest.status': { $in: ['requested', 'accepted', 'picked_up', 'received', 'refund_pending'] } },
+  online: { 'returnRequest.refundMethod': { $in: ['online', 'upi'] } },
+  cash: { 'returnRequest.refundMethod': 'cash' },
+  successful: { 'returnRequest.status': { $in: ['refunded', 'paid'] } },
+  failed: { 'returnRequest.status': 'rejected' },
+  awaiting_receipt: { 'returnRequest.status': { $in: ['accepted', 'picked_up'] } },
+  awaiting_cash: { 'returnRequest.status': 'received', 'returnRequest.refundMethod': 'cash' },
+  manual_review: { 'returnRequest.status': { $in: ['refund_pending', 'received'] } },
+  history: { 'returnRequest.status': { $in: ['refunded', 'paid', 'rejected'] } },
+});
+
+function maskPhone(phone) {
+  const raw = String(phone || '').replace(/[^0-9]/g, '');
+  if (raw.length < 4) return '••••';
+  return `••••••${raw.slice(-4)}`;
+}
+
+function refundDateField(dateBasis) {
+  switch (String(dateBasis || '').toLowerCase()) {
+    case 'initiated': return 'returnRequest.refundInitiatedAt';
+    case 'completed': return 'returnRequest.refundedAt';
+    case 'requested':
+    default: return 'returnRequest.requestedAt';
+  }
+}
+
+function refundRecordPublic(order) {
+  const rr = order.returnRequest || {};
+  return {
+    orderId: order._id,
+    orderNumber: order.orderNo,
+    customerName: order.retailer?.name || '',
+    customerPhoneMasked: maskPhone(order.retailer?.phone),
+    originalOrderAmountPaise: order.totalPaise || 0,
+    paidAmountPaise: rr.refundAmountPaise || order.totalPaise || 0,
+    refundAmountPaise: rr.refundAmountPaise || order.totalPaise || 0,
+    originalPaymentMethod: order.paymentMethod === 'upi' ? 'Online (Cashfree)' : 'Cash on Delivery',
+    refundMethod: isOnlineRefund(rr.refundMethod) ? 'online' : (rr.refundMethod || ''),
+    returnReason: rr.reason || '',
+    returnRequestedAt: rr.requestedAt || null,
+    productReceivedAt: rr.receivedAt || null,
+    refundInitiatedAt: rr.refundInitiatedAt || null,
+    refundCompletedAt: rr.refundedAt || null,
+    status: rr.status || 'none',
+    refundReference: rr.refundReference || '',
+    cashfreeRefundReference: isOnlineRefund(rr.refundMethod) ? (rr.refundReference || '') : '',
+    processedByAdmin: rr.processedBy ? { id: rr.processedBy, name: rr.processedBy?.name || '' } : null,
+    deliveryPartner: rr.pickupAgent ? { id: rr.pickupAgent, name: rr.pickupAgent?.name || '' } : null,
+    adminNote: rr.adminNote || '',
+    statusEvents: (rr.events || []).map((e) => ({ status: e.status, note: e.note, at: e.at })),
+    orderStatus: order.status,
+    createdAt: order.createdAt,
+  };
+}
+
+function buildRefundFilter(req) {
+  const filter = { 'returnRequest.status': { $ne: 'none' }, status: { $ne: 'payment_pending' } };
+  const tab = REFUND_TAB_FILTERS[`${req.query.tab || 'all'}`.toLowerCase()];
+  Object.assign(filter, tab ?? {});
+  const search = `${req.query.search || ''}`.trim();
+  if (search) filter.$or = [
+    { orderNo: { $regex: search, $options: 'i' } },
+    { 'returnRequest.refundReference': { $regex: search, $options: 'i' } },
+  ];
+  const orderNumber = `${req.query.orderNumber || ''}`.trim();
+  if (orderNumber) filter.orderNo = { $regex: orderNumber, $options: 'i' };
+  const refundReference = `${req.query.refundReference || ''}`.trim();
+  if (refundReference) filter['returnRequest.refundReference'] = { $regex: refundReference, $options: 'i' };
+  const paymentMethod = `${req.query.paymentMethod || ''}`.trim().toLowerCase();
+  if (paymentMethod) filter.paymentMethod = paymentMethod;
+  const refundMethod = `${req.query.refundMethod || ''}`.trim().toLowerCase();
+  if (refundMethod === 'online') filter['returnRequest.refundMethod'] = { $in: ['online', 'upi'] };
+  else if (refundMethod) filter['returnRequest.refundMethod'] = refundMethod;
+  const status = `${req.query.status || ''}`.trim().toLowerCase();
+  if (status) filter['returnRequest.status'] = status;
+  const customer = `${req.query.customer || ''}`.trim();
+  const mobile = `${req.query.mobile || ''}`.replace(/[^0-9]/g, '');
+  if (customer || mobile) {
+    const userQuery = {};
+    if (customer) userQuery.name = { $regex: customer, $options: 'i' };
+    if (mobile) userQuery.phone = { $regex: mobile };
+    // Admin filters by customer name/mobile — resolved through the users
+    // collection so the order query stays indexed.
+    return User.find(userQuery).select('_id').limit(200).lean()
+      .then((users) => ({ ...filter, retailer: { $in: users.map((u) => u._id) } }));
+  }
+  return Promise.resolve(filter);
+}
+
+app.get('/api/admin/refunds/records', auth, allow('admin'), async (req, res) => {
+  try {
+    const pagination = parsePagination(req);
+    if (pagination?.error) return res.status(400).json({ error: pagination.error });
+    let filter = await buildRefundFilter(req);
+    const range = presetRange(req.query.range) || customRange(req.query.from, req.query.to);
+    if (range) filter[refundDateField(req.query.dateBasis)] = range;
+    if (pagination) filter = withCursorFilter(filter, pagination);
+    const query = Order.find(filter).sort({ createdAt: -1, _id: -1 })
+      .populate('retailer', 'name phone')
+      .populate('returnRequest.pickupAgent', 'name')
+      .populate('returnRequest.processedBy', 'name');
+    if (!pagination) {
+      const rows = await query.limit(100).lean();
+      return res.json({ items: rows.map(refundRecordPublic), nextCursor: null, hasMore: false });
+    }
+    const rows = await query.limit(pagination.limit + 1).lean();
+    const page = pageFromRows(rows, pagination);
+    res.json({ ...page, items: page.items.map(refundRecordPublic) });
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+app.get('/api/admin/refunds/:orderId/details', auth, allow('admin'), async (req, res) => {
+  try {
+    const order = await Order.findOne({ _id: req.params.orderId, 'returnRequest.status': { $ne: 'none' } })
+      .populate('retailer', 'name phone address area')
+      .populate('returnRequest.pickupAgent', 'name phone')
+      .populate('returnRequest.processedBy', 'name')
+      .lean();
+    if (!order) return res.status(404).json({ error: 'Refund record not found' });
+    const gatewayRefunds = await RefundTransaction.find({ orderId: order._id }).sort({ createdAt: -1 }).limit(10).lean();
+    res.json({
+      record: refundRecordPublic(order),
+      gatewayRefunds: gatewayRefunds.map((r) => ({
+        internalRefundId: r.internalRefundId, cashfreeRefundId: r.cashfreeRefundId,
+        amountPaise: r.amountPaise, status: r.status, reason: r.reason,
+        requestedAt: r.requestedAt, completedAt: r.completedAt, failureReason: r.failureReason,
+      })),
+    });
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+app.get('/api/admin/refunds/summary', auth, allow('admin'), async (req, res) => {
+  try {
+    const now = new Date();
+    const todayRange = { $gte: istDayStart(now), $lt: now };
+    const monthRange = { $gte: istMonthStart(now), $lt: now };
+    const base = { 'returnRequest.status': { $ne: 'none' }, status: { $ne: 'payment_pending' } };
+    const [all, today, month, gateway] = await Promise.all([
+      Order.aggregate([{ $match: base }, { $group: {
+        _id: null,
+        totalRefundPaise: { $sum: { $cond: [{ $in: ['$returnRequest.status', ['refunded', 'paid']] }, { $ifNull: ['$returnRequest.refundAmountPaise', '$totalPaise'] }, 0] } },
+        pendingPaise: { $sum: { $cond: [{ $in: ['$returnRequest.status', ['requested', 'accepted', 'picked_up', 'received', 'refund_pending']] }, { $ifNull: ['$returnRequest.refundAmountPaise', '$totalPaise'] }, 0] } },
+        successfulPaise: { $sum: { $cond: [{ $in: ['$returnRequest.status', ['refunded']] }, { $ifNull: ['$returnRequest.refundAmountPaise', '$totalPaise'] }, 0] } },
+        cashPaise: { $sum: { $cond: [{ $eq: ['$returnRequest.status', 'paid'] }, { $ifNull: ['$returnRequest.refundAmountPaise', '$totalPaise'] }, 0] } },
+        onlinePaise: { $sum: { $cond: [{ $and: [{ $in: ['$returnRequest.refundMethod', ['online', 'upi']] }, { $eq: ['$returnRequest.status', 'refunded'] }] }, { $ifNull: ['$returnRequest.refundAmountPaise', '$totalPaise'] }, 0] } },
+        totalReturns: { $sum: 1 },
+        awaitingReceipt: { $sum: { $cond: [{ $in: ['$returnRequest.status', ['accepted', 'picked_up']] }, 1, 0] } },
+        awaitingCash: { $sum: { $cond: [{ $and: [{ $eq: ['$returnRequest.status', 'received'] }, { $eq: ['$returnRequest.refundMethod', 'cash'] }] }, 1, 0] } },
+        underReview: { $sum: { $cond: [{ $in: ['$returnRequest.status', ['refund_pending', 'received']] }, 1, 0] } },
+      } }]),
+      Order.aggregate([{ $match: { ...base, 'returnRequest.requestedAt': todayRange } }, { $group: {
+        _id: null,
+        refundPaise: { $sum: { $cond: [{ $in: ['$returnRequest.status', ['refunded', 'paid']] }, { $ifNull: ['$returnRequest.refundAmountPaise', '$totalPaise'] }, 0] } },
+      } }]),
+      Order.aggregate([{ $match: { ...base, 'returnRequest.requestedAt': monthRange } }, { $group: {
+        _id: null,
+        refundPaise: { $sum: { $cond: [{ $in: ['$returnRequest.status', ['refunded', 'paid']] }, { $ifNull: ['$returnRequest.refundAmountPaise', '$totalPaise'] }, 0] } },
+      } }]),
+      RefundTransaction.aggregate([{ $group: {
+        _id: null,
+        failedPaise: { $sum: { $cond: [{ $in: ['$status', ['failed', 'manual_review']] }, '$amountPaise', 0] } },
+      } }]),
+    ]);
+    const a = all[0] || {};
+    res.json({
+      totalRefundPaise: a.totalRefundPaise || 0,
+      todayRefundPaise: today[0]?.refundPaise || 0,
+      monthRefundPaise: month[0]?.refundPaise || 0,
+      pendingRefundPaise: a.pendingPaise || 0,
+      successfulRefundPaise: (a.successfulPaise || 0) + (a.cashPaise || 0),
+      failedRefundPaise: gateway[0]?.failedPaise || 0,
+      onlineRefundPaise: a.onlinePaise || 0,
+      cashRefundPaise: a.cashPaise || 0,
+      totalReturnRequests: a.totalReturns || 0,
+      awaitingProductReceipt: a.awaitingReceipt || 0,
+      awaitingCashRefund: a.awaitingCash || 0,
+      refundsUnderReview: a.underReview || 0,
+    });
+  } catch (error) {
+    res.status(400).json({ error: error.message });
   }
 });
 
@@ -1265,16 +1551,48 @@ app.patch('/api/orders/:id/status', auth, allow('admin', 'delivery'), approvedDe
       : { _id: req.params.id };
     if (status === 'cancelled') query.status = { $ne: 'cancelled' };
     if (req.user.role === 'admin' && ['assigned', 'dispatched'].includes(status)) return res.status(400).json({ error: 'Choose a delivery partner using Dispatch order.' });
+    // Capture the pre-update status so cancellation refunds apply only to
+    // paid orders that were never dispatched or delivered.
+    const before = await Order.findById(req.params.id);
+    const priorStatus = before?.status;
     const update = { $set: { status, ...(req.user.role === 'delivery' ? { deliveryAgent: req.user.sub } : {}) }, $push: { statusHistory: { status, note, changedBy: req.user.sub, at: new Date() } } };
-    const order = await Order.findOneAndUpdate(query, update, { returnDocument: 'after', runValidators: true }).populate('retailer', 'name address area');
+    const order = await Order.findOneAndUpdate(query, update, { returnDocument: 'after', runValidators: true }).populate('retailer', 'name address area phone');
     if (!order) return res.status(404).json({ error: 'Order not found, already cancelled, or not assigned to this delivery user' });
     if (status === 'delivered') { order.deliveredAt = new Date(); await order.save(); }
     if (status === 'delivered' && order.deliveryAgent) await User.updateOne({ _id: order.deliveryAgent }, { $inc: { 'deliveryStats.ordersDelivered': 1 } });
+    if (status === 'delivered' && order.paymentMethod === 'cod') {
+      // COD cash actually collected: financial ledger entry (idempotent).
+      await recordFinancialEvent({
+        transactionId: `fin-cod-${order._id}`,
+        idempotencyKey: `cod_payment_collected:${order._id}`,
+        transactionType: 'cod_payment_collected',
+        orderId: order._id, orderNumber: order.orderNo, customerId: order.retailer,
+        paymentMethod: 'cod', amountPaise: order.totalPaise, processedBy: req.user.sub,
+        occurredAt: order.deliveredAt || new Date(),
+      }).catch((e) => console.error('COD ledger entry failed:', e.message));
+    }
     if (status === 'cancelled') {
       await Promise.all(order.items.map((item) => Product.updateOne(
         { _id: item.product },
         { $inc: { stockUnits: item.conversionUnits * item.quantity } },
       )));
+      // Restore coupon eligibility exactly once for orders that used a coupon.
+      if (order.couponCode?.startsWith('SCRATCH-')) {
+        await ScratchCoupon.updateOne({ code: order.couponCode, usedAt: { $ne: null } }, { $set: { usedAt: null, reservedOrder: null } }).catch(() => {});
+      } else if (order.couponCode) {
+        await ScratchCoupon.updateOne({ reservedOrder: order._id, usedAt: null }, { $set: { reservedOrder: null } }).catch(() => {});
+      }
+      // Pre-delivery cancellation of a paid online order: the refund is
+      // initiated automatically to the original payment source. Unpaid COD
+      // cancellations produce no financial refund.
+      if (req.user.role === 'admin' && priorStatus && ['confirmed', 'packed', 'assigned'].includes(priorStatus)) {
+        try {
+          const refundResult = await refundCancelledOrder({ order, actorId: req.user.sub, reason: 'Order cancelled before dispatch' });
+          if (refundResult.status === 'error') console.error('Cancellation refund failed:', refundResult.reason);
+        } catch (refundError) {
+          console.error('Cancellation refund failed:', refundError.message);
+        }
+      }
     }
     const pushes = [notifyRetailerOfOrderUpdate(order, status)
       .then((result) => { if (!result.sent && result.reason) console.warn(`Retailer order-status push not sent: ${result.reason}`); })
@@ -1293,26 +1611,258 @@ app.patch('/api/orders/:id/status', auth, allow('admin', 'delivery'), approvedDe
 
 
 
-const returnReq = z.object({reason:z.string().trim().min(3).max(500),refundMethod:z.enum(['cash','upi']),upiId:z.string().trim().max(100).optional()}).superRefine((v,c)=>{if(v.refundMethod==='upi'&&!v.upiId)c.addIssue({code:'custom',message:'UPI ID is required for online refund',path:['upiId']});});
-app.post('/api/orders/:id/return', auth, allow('retailer', 'customer'), async(req,res)=>{ try { const b=returnReq.parse(req.body); const order=await Order.findOne({_id:req.params.id,retailer:req.user.sub,status:'delivered'}); if(!order)return res.status(404).json({error:'Delivered order not found'}); if((order.items||[]).some((item)=>item&&item.nonRefundable===true))return res.status(403).json({error:'This order contains non-refundable items and cannot be returned'}); const delivered=order.deliveredAt||order.updatedAt; if(Date.now()-new Date(delivered).getTime()>7*24*60*60*1000)return res.status(410).json({error:'Return window has expired'}); if(order.returnRequest?.status&&order.returnRequest.status!=='none')return res.status(409).json({error:'Return request already exists'}); order.returnRequest={status:'requested',requestedAt:new Date(),reason:b.reason,refundMethod:b.refundMethod,upiId:b.refundMethod==='upi'?b.upiId:''}; await order.save(); notifyAdminsOfReturnUpdate(order,'New return request needs review').catch((e)=>console.error('Return request notification failed:',e.message)); res.status(201).json(order); }catch(e){res.status(400).json({error:e.message});} });
-app.patch('/api/orders/:id/return/review', auth, allow('admin'), async(req,res)=>{ const decision=z.enum(['accepted','rejected']).safeParse(req.body?.status); if(!decision.success)return res.status(400).json({error:'status must be accepted or rejected'}); const o=await Order.findOneAndUpdate({_id:req.params.id,'returnRequest.status':'requested'},{$set:{'returnRequest.status':decision.data,'returnRequest.adminNote':String(req.body?.note||'').slice(0,300)}},{returnDocument:'after'}); if(!o)return res.status(404).json({error:'Pending return request not found'}); res.json(o); });
-app.patch('/api/orders/:id/return/assign', auth, allow('admin'), async(req,res)=>{ const id=z.string().regex(/^[a-f\d]{24}$/i).safeParse(req.body?.deliveryAgentId); if(!id.success)return res.status(400).json({error:'Invalid delivery partner ID'}); const agent=await User.findOne({_id:id.data,role:'delivery',approvalStatus:'approved',accountStatus:'active'}); if(!agent)return res.status(409).json({error:'Selected delivery partner is not approved or active'}); const o=await Order.findOneAndUpdate({_id:req.params.id,'returnRequest.status':'accepted'},{$set:{'returnRequest.pickupAgent':agent._id}},{returnDocument:'after'}).populate('retailer','name phone address area'); if(!o)return res.status(409).json({error:'Return must be accepted before pickup assignment'}); notifyPickupAgentOfReturn(agent._id,o,o.retailer?.name,o.retailer?.address).then((result)=>{if(!result.sent&&result.reason)console.warn(`Return pickup push not sent: ${result.reason}`);}).catch((e)=>console.error('Return assignment notification failed:',e.message)); res.json(o); });
-app.patch('/api/orders/:id/return/status', auth, allow('admin','delivery'), async(req,res)=>{ const action=z.enum(['picked_up','received','paid']).safeParse(req.body?.status); if(!action.success)return res.status(400).json({error:'Invalid return status'}); const query={_id:req.params.id}; if(req.user.role==='delivery'){query['returnRequest.pickupAgent']=req.user.sub;if(action.data!=='picked_up')return res.status(403).json({error:'Delivery staff can only mark the return as picked up. Only admin can mark it received.'});} const o=await Order.findOne(query); if(!o)return res.status(404).json({error:'Return order not found'}); const allowed={picked_up:['accepted'],received:['picked_up'],paid:['received','refund_pending']}[action.data]; if(!allowed.includes(o.returnRequest?.status))return res.status(409).json({error:'Return steps must be completed in sequence'}); if(action.data==='paid'&&o.returnRequest.refundMethod!=='cash')return res.status(409).json({error:'Online refunds are issued by the payment gateway after item receipt'}); o.returnRequest.status=action.data; if(action.data==='picked_up')o.returnRequest.pickupAt=new Date();if(action.data==='received')o.returnRequest.receivedAt=new Date();if(action.data==='paid')o.returnRequest.refundedAt=new Date();await o.save();
- if(req.user.role==='delivery'&&action.data==='picked_up'){notifyAdminsOfReturnUpdate(o,'Return picked up, waiting to be marked received').catch((e)=>console.error('Return pickup notification failed:',e.message));}
- if(action.data==='received' && o.returnRequest.refundMethod==='upi' && o.paymentMethod==='upi'){
-    if(!cashfreeConfigured()) return res.status(503).json({error:'Cashfree refund credentials do not match the configured environment; refund remains pending', order:o});
-    // Gateway refunds go through the dedicated RefundTransaction lifecycle:
-    // idempotent, capped at the captured payment, and only marked successful
-    // after gateway confirmation (webhook or reconciliation).
-    const refundId=`RET${String(o._id).replace(/[^a-zA-Z0-9]/g,'').slice(-20)}`;
-    const refund=await requestGatewayRefund({order:o,actorId:req.user.sub,reason:'Return received',internalRefundId:refundId});
-    if(refund.status==='error')return res.status(502).json({error:refund.reason||'Cashfree refund request failed; item is received and refund must be reconciled',order:o});
-    o.returnRequest.status='refund_pending';o.returnRequest.refundReference=refund.refund?.cashfreeRefundId||refund.refund?.internalRefundId||refundId;await o.save();
+// ---------------------------------------------------------------------------
+// Returns and refunds. Customers only supply a return reason; the refund
+// method is always derived on the backend from the original verified payment
+// (verified online payment -> original-source Cashfree refund, COD -> cash).
+// Legacy refundMethod/upiId fields from older installed app versions are
+// accepted but ignored.
+// ---------------------------------------------------------------------------
+const returnRequestSchema = z.object({ reason: z.string().trim().min(3).max(500) });
+
+app.post('/api/orders/:id/return', auth, allow('retailer', 'customer'), async (req, res) => {
+  try {
+    const b = returnRequestSchema.parse(req.body);
+    const order = await Order.findOne({ _id: req.params.id, retailer: req.user.sub, status: 'delivered' });
+    if (!order) return res.status(404).json({ error: 'Delivered order not found' });
+    if ((order.items || []).some((item) => item && item.nonRefundable === true)) return res.status(403).json({ error: 'This order contains non-refundable items and cannot be returned' });
+    const delivered = order.deliveredAt || order.updatedAt;
+    if (Date.now() - new Date(delivered).getTime() > 7 * 24 * 60 * 60 * 1000) return res.status(410).json({ error: 'Return window has expired' });
+    if (order.returnRequest?.status && order.returnRequest.status !== 'none') return res.status(409).json({ error: 'Return request already exists' });
+    const refundMethod = await detectRefundMethod(order);
+    const refundAmountPaise = eligibleRefundPaise(order);
+    order.returnRequest = {
+      status: 'requested', requestedAt: new Date(), reason: b.reason,
+      refundMethod, refundAmountPaise,
+      events: [{ status: 'requested', note: b.reason, by: req.user.sub, at: new Date() }],
+    };
+    await order.save();
+    notifyAdminsOfReturnUpdate(order, 'New return request needs review')
+      .catch((e) => console.error('Return request notification failed:', e.message));
+    notifyCustomerOfReturnUpdate(order, {
+      title: 'Return requested',
+      body: `Your return request for order #${order.orderNo} has been submitted.`,
+      type: 'return_requested', dedupeKey: `return_requested:${order._id}`,
+    }).catch((e) => console.error('Return request customer notification failed:', e.message));
+    res.status(201).json(order);
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+
+app.patch('/api/orders/:id/return/review', auth, allow('admin'), async (req, res) => {
+  const decision = z.enum(['accepted', 'rejected']).safeParse(req.body?.status);
+  if (!decision.success) return res.status(400).json({ error: 'status must be accepted or rejected' });
+  const note = String(req.body?.note || '').slice(0, 300);
+  const o = await Order.findOneAndUpdate(
+    { _id: req.params.id, 'returnRequest.status': 'requested' },
+    { $set: { 'returnRequest.status': decision.data, 'returnRequest.adminNote': note }, $push: { 'returnRequest.events': { status: decision.data, note, by: req.user.sub, at: new Date() } } },
+    { returnDocument: 'after' },
+  );
+  if (!o) return res.status(404).json({ error: 'Pending return request not found' });
+  notifyCustomerOfReturnUpdate(o, {
+    title: decision.data === 'accepted' ? 'Return approved' : 'Return rejected',
+    body: decision.data === 'accepted'
+      ? `Your return request for order #${o.orderNo} has been approved.`
+      : `Your return request for order #${o.orderNo} was rejected.${note ? ` Note: ${note}` : ''}`,
+    type: `return_${decision.data}`, dedupeKey: `return_${decision.data}:${o._id}`,
+  }).catch((e) => console.error('Return review customer notification failed:', e.message));
+  res.json(o);
+});
+
+app.patch('/api/orders/:id/return/assign', auth, allow('admin'), async (req, res) => {
+  const id = z.string().regex(/^[a-f\d]{24}$/i).safeParse(req.body?.deliveryAgentId);
+  if (!id.success) return res.status(400).json({ error: 'Invalid delivery partner ID' });
+  const agent = await User.findOne({ _id: id.data, role: 'delivery', approvalStatus: 'approved', accountStatus: 'active' });
+  if (!agent) return res.status(409).json({ error: 'Selected delivery partner is not approved or active' });
+  const o = await Order.findOneAndUpdate(
+    { _id: req.params.id, 'returnRequest.status': 'accepted' },
+    { $set: { 'returnRequest.pickupAgent': agent._id }, $push: { 'returnRequest.events': { status: 'pickup_assigned', note: `Pickup assigned to ${agent.name}`, by: req.user.sub, at: new Date() } } },
+    { returnDocument: 'after' },
+  ).populate('retailer', 'name phone address area');
+  if (!o) return res.status(409).json({ error: 'Return must be accepted before pickup assignment' });
+  notifyPickupAgentOfReturn(agent._id, o, o.retailer?.name, o.retailer?.address)
+    .then((result) => { if (!result.sent && result.reason) console.warn(`Return pickup push not sent: ${result.reason}`); })
+    .catch((e) => console.error('Return assignment notification failed:', e.message));
+  notifyCustomerOfReturnUpdate(o, {
+    title: 'Pickup assigned',
+    body: `A delivery partner will pick up your return for order #${o.orderNo}.`,
+    type: 'pickup_assigned', dedupeKey: `pickup_assigned:${o._id}:${agent._id}`,
+  }).catch((e) => console.error('Pickup assignment customer notification failed:', e.message));
+  res.json(o);
+});
+
+app.patch('/api/orders/:id/return/status', auth, allow('admin', 'delivery'), async (req, res) => {
+  const action = z.enum(['picked_up', 'received', 'paid']).safeParse(req.body?.status);
+  if (!action.success) return res.status(400).json({ error: 'Invalid return status' });
+  const query = { _id: req.params.id };
+  if (req.user.role === 'delivery') {
+    query['returnRequest.pickupAgent'] = req.user.sub;
+    if (action.data !== 'picked_up') return res.status(403).json({ error: 'Delivery staff can only mark the return as picked up. Only admin can mark it received.' });
   }
- res.json(o); });
+  const o = await Order.findOne(query);
+  if (!o) return res.status(404).json({ error: 'Return order not found' });
+  const allowed = { picked_up: ['accepted'], received: ['picked_up'], paid: ['received', 'refund_pending'] }[action.data];
+  if (!allowed.includes(o.returnRequest?.status)) return res.status(409).json({ error: 'Return steps must be completed in sequence' });
+  const refundMethod = await detectRefundMethod(o);
+
+  if (action.data === 'picked_up') {
+    o.returnRequest.status = 'picked_up';
+    o.returnRequest.pickupAt = new Date();
+    o.returnRequest.events.push({ status: 'picked_up', note: 'Product picked up by delivery partner', by: req.user.sub, at: new Date() });
+    await o.save();
+    notifyAdminsOfReturnUpdate(o, 'Return picked up, waiting to be marked received').catch((e) => console.error('Return pickup notification failed:', e.message));
+    notifyCustomerOfReturnUpdate(o, {
+      title: 'Product picked up', body: `Your return for order #${o.orderNo} has been picked up.`,
+      type: 'return_picked_up', dedupeKey: `return_picked_up:${o._id}`,
+    }).catch(() => {});
+    return res.json(o);
+  }
+
+  if (action.data === 'received') {
+    // Only authorised admins confirm product receipt; the refund method is
+    // re-derived from the verified payment, never from client input.
+    o.returnRequest.status = 'received';
+    o.returnRequest.receivedAt = new Date();
+    o.returnRequest.refundMethod = refundMethod;
+    o.returnRequest.refundAmountPaise = eligibleRefundPaise(o);
+    o.returnRequest.events.push({ status: 'received', note: 'Product received and verified by admin', by: req.user.sub, at: new Date() });
+    await o.save();
+    notifyCustomerOfReturnUpdate(o, {
+      title: 'Product received', body: `We have received your returned product for order #${o.orderNo}.`,
+      type: 'return_received', dedupeKey: `return_received:${o._id}`,
+    }).catch((e) => console.error('Return received customer notification failed:', e.message));
+    if (refundMethod === 'online') {
+      if (!cashfreeConfigured()) return res.status(503).json({ error: 'Cashfree refund credentials do not match the configured environment; refund remains pending', order: o });
+      const result = await initiateOnlineRefundForReturn({ order: o, actorId: req.user.sub, reason: 'Return received' });
+      if (result.status === 'error') return res.status(502).json({ error: result.reason || 'Cashfree refund request failed; item is received and refund must be reconciled', order: o });
+      return res.json(result.order || o);
+    }
+    notifyAdminsOfRefundEvent(o, {
+      title: 'Cash refund pending', body: `Product received. Cash refund of ₹${(o.returnRequest.refundAmountPaise / 100).toFixed(2)} is pending.`,
+      type: 'cash_refund_pending', amountPaise: o.returnRequest.refundAmountPaise,
+      dedupeKey: `cash_refund_pending:${o._id}`,
+    }).catch((e) => console.error('Cash refund pending admin notification failed:', e.message));
+    return res.json(o);
+  }
+
+  // action === 'paid': legacy cash-refund confirmation from older admin apps.
+  // Same guarded path as the dedicated cash-confirm endpoint below.
+  if (refundMethod === 'online' || isOnlineRefund(o.returnRequest.refundMethod)) {
+    return res.status(409).json({ error: 'Online refunds are issued by the payment gateway after item receipt' });
+  }
+  const result = await confirmCashRefund({ order: o, adminId: req.user.sub, note: String(req.body?.note || '').slice(0, 300) });
+  if (result.status !== 'success') return res.status(409).json({ error: result.reason });
+  res.json(result.order);
+});
+
+// Dedicated cash-refund confirmation. Requires an explicit confirmation; the
+// server records the administrator, amount, timestamp, optional note and a
+// unique refund reference, and duplicate confirmations are impossible.
+app.post('/api/orders/:id/return/cash-confirm', auth, allow('admin'), async (req, res) => {
+  try {
+    const confirmed = z.boolean().safeParse(req.body?.confirmed);
+    if (!confirmed.success || confirmed.data !== true) return res.status(400).json({ error: 'Cash refund confirmation is required' });
+    const note = z.string().trim().max(300).optional().parse(req.body?.note) || '';
+    const o = await Order.findOne({ _id: req.params.id });
+    if (!o) return res.status(404).json({ error: 'Return order not found' });
+    if (!['received', 'refund_pending'].includes(o.returnRequest?.status)) return res.status(409).json({ error: 'Product must be received before a cash refund can be confirmed' });
+    const refundMethod = await detectRefundMethod(o);
+    if (refundMethod === 'online') return res.status(409).json({ error: 'This order was paid online; the refund is issued to the original payment source automatically' });
+    const result = await confirmCashRefund({ order: o, adminId: req.user.sub, note });
+    if (result.status !== 'success') return res.status(409).json({ error: result.reason });
+    res.json(result.order);
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
 app.get('/api/admin/reports/routes', auth, allow('admin'), async (_, res) => {
   const rows = await Order.aggregate([{ $match: { status: { $ne: 'payment_pending' } } }, { $lookup: { from: 'users', localField: 'retailer', foreignField: '_id', as: 'retailer' } }, { $unwind: { path: '$retailer', preserveNullAndEmptyArrays: true } }, { $group: { _id: { area: { $ifNull: ['$retailer.area', 'Unknown'] }, status: '$status' }, orders: { $sum: 1 }, valuePaise: { $sum: '$totalPaise' } } }, { $sort: { '_id.area': 1, '_id.status': 1 } }]);
   res.json({ routes: rows.map((r) => ({ area: r._id.area, status: r._id.status, orders: r.orders, valuePaise: r.valuePaise })) });
+});
+
+// ---------------------------------------------------------------------------
+// Authorized financial report exports (CSV / Excel / PDF). Every export is
+// logged and cells are sanitised against spreadsheet formula injection.
+// ---------------------------------------------------------------------------
+const EXPORT_HEADERS = Object.freeze([
+  { label: 'Refund reference', value: (r) => r.refundReference || '—' },
+  { label: 'Order number', value: (r) => r.orderNumber },
+  { label: 'Customer name', value: (r) => r.customerName },
+  { label: 'Customer mobile', value: (r) => r.customerPhoneMasked },
+  { label: 'Order amount', value: (r) => inrPaise(r.originalOrderAmountPaise) },
+  { label: 'Refund amount', value: (r) => inrPaise(r.refundAmountPaise) },
+  { label: 'Payment method', value: (r) => r.originalPaymentMethod },
+  { label: 'Refund method', value: (r) => r.refundMethod === 'online' ? 'Online (original source)' : 'Cash' },
+  { label: 'Return reason', value: (r) => r.returnReason },
+  { label: 'Requested at', value: (r) => r.returnRequestedAt ? new Date(r.returnRequestedAt).toISOString() : '' },
+  { label: 'Received at', value: (r) => r.productReceivedAt ? new Date(r.productReceivedAt).toISOString() : '' },
+  { label: 'Initiated at', value: (r) => r.refundInitiatedAt ? new Date(r.refundInitiatedAt).toISOString() : '' },
+  { label: 'Completed at', value: (r) => r.refundCompletedAt ? new Date(r.refundCompletedAt).toISOString() : '' },
+  { label: 'Status', value: (r) => r.status },
+  { label: 'Processed by', value: (r) => r.processedByAdmin?.name || '—' },
+]);
+
+app.get('/api/admin/reports/export', auth, allow('admin'), async (req, res) => {
+  try {
+    const format = z.enum(['csv', 'xls', 'pdf']).parse(`${req.query.format || 'csv'}`.toLowerCase());
+    const type = z.enum(['refunds', 'collections', 'net-collection', 'pending-refunds', 'completed-refunds']).parse(`${req.query.type || 'refunds'}`.toLowerCase());
+    const range = presetRange(req.query.range) || customRange(req.query.from, req.query.to);
+    let rows = [];
+    let headers = EXPORT_HEADERS;
+    let summaryLines = [];
+    if (type === 'refunds' || type === 'pending-refunds' || type === 'completed-refunds') {
+      const filter = { 'returnRequest.status': { $ne: 'none' }, status: { $ne: 'payment_pending' } };
+      if (type === 'pending-refunds') filter['returnRequest.status'] = { $in: ['requested', 'accepted', 'picked_up', 'received', 'refund_pending'] };
+      if (type === 'completed-refunds') filter['returnRequest.status'] = { $in: ['refunded', 'paid'] };
+      if (range) filter['returnRequest.requestedAt'] = range;
+      const orders = await Order.find(filter).sort({ createdAt: -1 }).limit(5000)
+        .populate('retailer', 'name phone')
+        .populate('returnRequest.processedBy', 'name').lean();
+      rows = orders.map(refundRecordPublic);
+    } else {
+      const summary = await financeSummary({ range });
+      headers = [
+        { label: 'Metric', value: (r) => r.label },
+        { label: 'Value', value: (r) => r.value },
+      ];
+      rows = [
+        { label: 'Online collected', value: inrPaise(summary.onlineCollectedPaise) },
+        { label: 'COD collected (cash)', value: inrPaise(summary.cashCollectedPaise) },
+        { label: 'Total collected', value: inrPaise(summary.totalCollectedPaise) },
+        { label: 'Successful online refunds', value: inrPaise(summary.successfulOnlineRefundPaise) },
+        { label: 'Completed cash refunds', value: inrPaise(summary.completedCashRefundPaise) },
+        { label: 'Total completed refunds', value: inrPaise(summary.totalCompletedRefundsPaise) },
+        { label: 'Pending refund liability', value: inrPaise(summary.pendingRefundPaise) },
+        { label: 'COD outstanding', value: inrPaise(summary.codOutstandingPaise) },
+        { label: 'Net collected revenue', value: inrPaise(summary.netCollectedPaise) },
+      ];
+      summaryLines = rows.map((r) => ({ label: r.label, value: r.value }));
+    }
+    const generatedAt = new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' });
+    const stamp = new Date().toISOString().slice(0, 10);
+    await recordPaymentAudit({
+      entity: 'refund', entityRef: `export:${type}`, action: 'report_export',
+      source: 'admin', actorId: req.user.sub,
+      details: `type ${type}, format ${format}, rows ${rows.length}${range ? ', range-filtered' : ''}`,
+    }).catch(() => {});
+    if (format === 'csv') {
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="shiv-special-${type}-${stamp}.csv"`);
+      return res.send(toCsv(rows, headers));
+    }
+    if (format === 'xls') {
+      res.setHeader('Content-Type', 'application/vnd.ms-excel');
+      res.setHeader('Content-Disposition', `attachment; filename="shiv-special-${type}-${stamp}.xls"`);
+      return res.send(toExcelXml(rows, headers, type));
+    }
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="shiv-special-${type}-${stamp}.pdf"`);
+    res.send(toPdfSummary({
+      title: type === 'refunds' ? 'Refund Report' : type === 'net-collection' ? 'Net Collection Report' : 'Collection Report',
+      subtitle: 'Financial summary — Asia/Kolkata business reporting',
+      generatedAt,
+      lines: summaryLines.length ? summaryLines : rows.slice(0, 30).map((r) => ({ label: `${r.orderNumber} · ${r.customerName} · ${r.status}`, value: inrPaise(r.refundAmountPaise) })),
+    }));
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
 });
 
 app.use((error, _, res, next) => {

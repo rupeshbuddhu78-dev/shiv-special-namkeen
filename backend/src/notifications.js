@@ -1,6 +1,6 @@
 import { applicationDefault, cert, getApps, initializeApp } from 'firebase-admin/app';
 import { getMessaging } from 'firebase-admin/messaging';
-import { User } from './models.js';
+import { User, Notification } from './models.js';
 import { config } from './config.js';
 
 let firebaseInitialized = false;
@@ -142,4 +142,66 @@ export async function notifyAdminsOfReturnUpdate(order, label) {
     title: 'Return update',
     body: `Order ${order.orderNo}: ${label}.`,
   }, { type: 'return_status', orderId: order._id, orderNo: order.orderNo, status: label });
+}
+
+// ---------------------------------------------------------------------------
+// Persistent in-app notifications. Every record is durable in MongoDB (the
+// web and Android apps render them with read/unread state) while FCM push is
+// best-effort — notification failures can never interrupt financial flows.
+// ---------------------------------------------------------------------------
+async function persistNotification({ userId, audience, title, body, type, order, amountPaise = 0, refundReference = '', dedupeKey = null }) {
+  try {
+    await Notification.create({
+      recipient: userId,
+      audience,
+      title: String(title).slice(0, 120),
+      body: String(body).slice(0, 300),
+      type: String(type || 'general'),
+      orderId: order?._id || null,
+      orderNo: String(order?.orderNo || ''),
+      refundReference: String(refundReference || ''),
+      amountPaise: Math.max(0, Math.round(Number(amountPaise || 0))),
+      ...(dedupeKey ? { dedupeKey: `${dedupeKey}:${userId}` } : {}),
+    });
+  } catch (error) {
+    if (error?.code === 11000) return; // duplicate suppressed
+    console.error('In-app notification write failed:', error.message);
+  }
+}
+
+/** Sends FCM push + persists an in-app notification for a single user. */
+export async function notifyUser(userId, { title, body, type = 'general', order = null, amountPaise = 0, refundReference = '', dedupeKey = null }) {
+  const [user] = await User.find({ _id: userId, 'fcmTokens.0': { $exists: true } }).select('_id fcmTokens').lean().catch(() => []);
+  const push = user
+    ? sendToUsers([user], { title: String(title).slice(0, 120), body: String(body).slice(0, 300) }, { type, orderId: order?._id, orderNo: order?.orderNo })
+    : Promise.resolve({ sent: 0, reason: 'no-device-registered' });
+  await Promise.all([
+    push,
+    persistNotification({ userId, audience: 'customer', title, body, type, order, amountPaise, refundReference, dedupeKey }),
+  ]);
+  return push;
+}
+
+/** Sends FCM push + persists in-app notifications for every admin. */
+export async function notifyAdmins({ title, body, type = 'general', order = null, amountPaise = 0, refundReference = '', dedupeKey = null }) {
+  const admins = await User.find({ role: 'admin' }).select('_id fcmTokens').lean().catch(() => []);
+  await Promise.all(admins.map((admin) =>
+    persistNotification({ userId: admin._id, audience: 'admin', title, body, type, order, amountPaise, refundReference, dedupeKey }),
+  ));
+  return notifyRole('admin', {
+    title: String(title).slice(0, 120),
+    body: String(body).slice(0, 300),
+  }, { type, orderId: order?._id, orderNo: order?.orderNo });
+}
+
+/** Customer-facing return/refund notification (retailer or customer role). */
+export async function notifyCustomerOfReturnUpdate(order, { title, body, type = 'return_status', amountPaise = 0, refundReference = '', dedupeKey = null }) {
+  const customerId = order?.retailer?._id ?? order?.retailer;
+  if (!customerId) return { sent: 0, reason: 'customer-not-found' };
+  return notifyUser(customerId, { title, body, type, order, amountPaise, refundReference, dedupeKey });
+}
+
+/** Admin-facing refund lifecycle notification. */
+export async function notifyAdminsOfRefundEvent(order, { title, body, type = 'refund_status', amountPaise = 0, refundReference = '', dedupeKey = null }) {
+  return notifyAdmins({ title, body, type, order, amountPaise, refundReference, dedupeKey });
 }

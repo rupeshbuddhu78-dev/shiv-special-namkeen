@@ -3,6 +3,7 @@ import mongoose from 'mongoose';
 const scratchOfferSchema = new mongoose.Schema({ enabled: { type: Boolean, default: false }, minQuantity: { type: Number, min: 0, default: 0 }, minSpendPaise: { type: Number, min: 0, default: 0 }, rewardPaise: { type: Number, min: 0, default: 0 } }, { _id: false });
 const packagingSchema = new mongoose.Schema({ name: { type: String, required: true }, units: { type: Number, min: 1, required: true }, pricePaise: { type: Number, min: 0, required: true }, enabled: { type: Boolean, default: true }, onlineScratchOffer: { type: scratchOfferSchema, default: () => ({}) }, codScratchOffer: { type: scratchOfferSchema, default: () => ({}) } }, { _id: false });
 const deliveryStatsSchema = new mongoose.Schema({ ordersDelivered: { type: Number, min: 0, default: 0 } }, { _id: false });
+const returnEventSchema = new mongoose.Schema({ status: { type: String, required: true }, note: { type: String, default: '' }, by: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null }, at: { type: Date, default: Date.now } }, { _id: false });
 const deletionRequestSchema = new mongoose.Schema({ status: { type: String, enum: ['pending', 'processing', 'completed', 'rejected'], default: 'pending' }, requestedAt: { type: Date, required: true } }, { _id: false });
 
 export const User = mongoose.model('User', new mongoose.Schema({
@@ -15,7 +16,7 @@ export const User = mongoose.model('User', new mongoose.Schema({
 
 export const Product = mongoose.model('Product', new mongoose.Schema({ name: { type: String, required: true }, category: String, description: { type: String, default: '' }, imageUrl: String, imageUrls: { type: [String], default: [] }, audience: { type: String, enum: ['retailer', 'customer', 'both'], default: 'retailer', index: true }, nonRefundable: { type: Boolean, default: false }, scratchOffer: { type: scratchOfferSchema, default: () => ({}) }, mrpPaise: Number, wholesalePricePaise: { type: Number, min: 0, default: 0 }, stockUnits: { type: Number, default: 0 }, inStock: { type: Boolean, default: true }, packaging: [packagingSchema], active: { type: Boolean, default: true } }, { timestamps: true }));
 const orderEventSchema = new mongoose.Schema({ status: { type: String, required: true }, note: { type: String, default: '' }, changedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null }, at: { type: Date, default: Date.now } }, { _id: false });
-export const Order = mongoose.model('Order', new mongoose.Schema({ orderNo: { type: String, unique: true }, retailer: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }, deliveryAgent: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },   items: [{ product: { type: mongoose.Schema.Types.ObjectId, ref: 'Product' }, name: String, imageUrl: String, imageUrls: { type: [String], default: [] }, packaging: String, quantity: Number, unitPricePaise: Number, conversionUnits: Number, nonRefundable: { type: Boolean, default: false }, scratchOffer: { enabled: Boolean, minQuantity: Number, minSpendPaise: Number, rewardPaise: Number } }], totalPaise: Number, discountPaise: { type: Number, default: 0 }, couponCode: { type: String, default: '' }, status: { type: String, default: 'pending', enum: ['payment_pending', 'pending', 'confirmed', 'packed', 'assigned', 'dispatched', 'delivered', 'cancelled'] }, statusHistory: { type: [orderEventSchema], default: [] }, paymentMethod: String, deliveredAt: Date, returnRequest: { status: { type: String, enum: ['none', 'requested', 'accepted', 'rejected', 'picked_up', 'received', 'refund_pending', 'refunded', 'paid'], default: 'none' }, requestedAt: Date, reason: String, refundMethod: { type: String, enum: ['cash', 'upi'] }, upiId: String, pickupAgent: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null }, pickupAt: Date, receivedAt: Date, refundedAt: Date, refundReference: String, adminNote: String } }, { timestamps: true }));
+export const Order = mongoose.model('Order', new mongoose.Schema({ orderNo: { type: String, unique: true }, retailer: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }, deliveryAgent: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },   items: [{ product: { type: mongoose.Schema.Types.ObjectId, ref: 'Product' }, name: String, imageUrl: String, imageUrls: { type: [String], default: [] }, packaging: String, quantity: Number, unitPricePaise: Number, conversionUnits: Number, nonRefundable: { type: Boolean, default: false }, scratchOffer: { enabled: Boolean, minQuantity: Number, minSpendPaise: Number, rewardPaise: Number } }], totalPaise: Number, discountPaise: { type: Number, default: 0 }, couponCode: { type: String, default: '' }, status: { type: String, default: 'pending', enum: ['payment_pending', 'pending', 'confirmed', 'packed', 'assigned', 'dispatched', 'delivered', 'cancelled'] }, statusHistory: { type: [orderEventSchema], default: [] }, paymentMethod: String, deliveredAt: Date, returnRequest: { status: { type: String, enum: ['none', 'requested', 'accepted', 'rejected', 'picked_up', 'received', 'refund_pending', 'refunded', 'paid'], default: 'none' }, requestedAt: Date, reason: String, refundMethod: { type: String, enum: ['cash', 'online', 'upi'] }, upiId: { type: String, default: '' }, refundAmountPaise: { type: Number, min: 0, default: 0 }, pickupAgent: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null }, pickupAt: Date, receivedAt: Date, refundInitiatedAt: Date, refundedAt: Date, refundReference: String, processedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null }, adminNote: String, events: { type: [returnEventSchema], default: [] } } }, { timestamps: true }));
 
 // Cursor pagination uses compound tie-breaker sorts to avoid duplicates when timestamps match.
 User.schema.index({ role: 1, createdAt: -1, _id: -1 });
@@ -26,6 +27,55 @@ Order.schema.index({ retailer: 1, createdAt: -1, _id: -1 });
 Order.schema.index({ deliveryAgent: 1, createdAt: -1, _id: -1 });
 Order.schema.index({ status: 1, createdAt: -1, _id: -1 });
 Order.schema.index({ 'returnRequest.pickupAgent': 1, 'returnRequest.status': 1, createdAt: -1, _id: -1 });
+Order.schema.index({ 'returnRequest.status': 1, 'returnRequest.requestedAt': -1, _id: -1 });
+Order.schema.index({ 'returnRequest.refundReference': 1 }, { sparse: true });
+
+// Durable financial ledger. Money is always integer paise; each event carries a
+// unique idempotencyKey so the same financial event can never be recorded twice.
+const FINANCIAL_EVENT_TYPES = Object.freeze([
+  'online_payment_received', 'cod_payment_collected', 'online_refund_initiated',
+  'online_refund_completed', 'cash_refund_completed', 'payment_adjustment',
+  'refund_adjustment', 'settlement_received', 'gateway_fee_recorded',
+]);
+export const FinancialTransaction = mongoose.model('FinancialTransaction', new mongoose.Schema({
+  transactionId: { type: String, required: true, unique: true },
+  orderId: { type: mongoose.Schema.Types.ObjectId, ref: 'Order', index: true },
+  orderNumber: { type: String, default: '', index: true },
+  customerId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  transactionType: { type: String, enum: FINANCIAL_EVENT_TYPES, required: true, index: true },
+  paymentMethod: { type: String, default: '' },
+  refundMethod: { type: String, default: '' },
+  amountPaise: { type: Number, required: true, min: 0 },
+  currency: { type: String, default: 'INR' },
+  transactionStatus: { type: String, default: 'completed' },
+  gatewayReference: { type: String, default: '' },
+  refundReference: { type: String, default: '', index: true },
+  processedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  occurredAt: { type: Date, default: () => new Date(), index: true },
+  idempotencyKey: { type: String, required: true, unique: true },
+  auditReference: { type: String, default: '' },
+}, { timestamps: true }));
+FinancialTransaction.schema.index({ transactionType: 1, occurredAt: -1 });
+
+// Persistent in-app notifications for website and Android. FCM push is
+// best-effort; these records are the durable source of truth. dedupeKey
+// (sparse unique) prevents duplicate notifications for the same event.
+export const Notification = mongoose.model('Notification', new mongoose.Schema({
+  recipient: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+  audience: { type: String, enum: ['customer', 'admin'], default: 'customer' },
+  title: { type: String, required: true },
+  body: { type: String, required: true },
+  type: { type: String, default: 'general', index: true },
+  orderId: { type: mongoose.Schema.Types.ObjectId, ref: 'Order', default: null },
+  orderNo: { type: String, default: '' },
+  refundReference: { type: String, default: '' },
+  amountPaise: { type: Number, min: 0, default: 0 },
+  dedupeKey: { type: String, default: null },
+  readAt: { type: Date, default: null },
+  createdAt: { type: Date, default: () => new Date(), index: true },
+}));
+Notification.schema.index({ dedupeKey: 1 }, { unique: true, sparse: true });
+Notification.schema.index({ recipient: 1, readAt: 1, createdAt: -1 });
 
 export const OtpChallenge = mongoose.model('OtpChallenge', new mongoose.Schema({
   requestId: { type: String, unique: true, index: true },

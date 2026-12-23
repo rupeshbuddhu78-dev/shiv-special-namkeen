@@ -2,6 +2,8 @@ import { Order } from '../models.js';
 import { PaymentTransaction, RefundTransaction, recordPaymentAudit } from './models.js';
 import { createCashfreeClient, CashfreeError } from './cashfree-client.js';
 import { rupeesString } from './verification-service.js';
+import { recordFinancialEvent } from '../finance.js';
+import { notifyCustomerOfReturnUpdate, notifyAdminsOfRefundEvent } from '../notifications.js';
 
 // Cashfree refund lifecycle. A refund is only marked successful after the
 // gateway confirms it; submissions that time out stay pending and are
@@ -107,16 +109,60 @@ export async function refreshRefundStatus({ refundId, client = createCashfreeCli
     const lastCheckedAt = new Date();
     if (status === 'SUCCESS') {
       const updated = await setRefund({ _id: refund._id }, { status: 'success', completedAt: new Date(), lastCheckedAt, failureReason: '' });
-      await Order.updateOne(
-        { _id: refund.orderId, 'returnRequest.status': { $in: ['refund_pending', 'received'] }, 'returnRequest.refundMethod': 'upi' },
-        { $set: { 'returnRequest.status': 'refunded', 'returnRequest.refundedAt': new Date(), 'returnRequest.refundReference': refund.cashfreeRefundId || refund.internalRefundId } },
+      const completedOrder = await Order.findOneAndUpdate(
+        { _id: refund.orderId, 'returnRequest.status': { $in: ['refund_pending', 'received'] }, 'returnRequest.refundMethod': { $in: ['online', 'upi'] } },
+        { $set: { 'returnRequest.status': 'refunded', 'returnRequest.refundedAt': new Date(), 'returnRequest.refundReference': refund.cashfreeRefundId || refund.internalRefundId, 'returnRequest.refundAmountPaise': refund.amountPaise } },
+        { returnDocument: 'after' },
       );
       await recordPaymentAudit({ entity: 'refund', entityRef: refund.internalRefundId, action: 'refund_completed', from: 'refund_pending', to: 'success', amountPaise: refund.amountPaise, source: 'reconciliation' });
+      // Financial ledger entry — idempotent so webhook + reconciliation never double-count.
+      await recordFinancialEvent({
+        transactionId: `fin-${refund.internalRefundId}-success`,
+        idempotencyKey: `online_refund_completed:${refund.internalRefundId}`,
+        transactionType: 'online_refund_completed',
+        orderId: refund.orderId, orderNumber: refund.orderNumber,
+        paymentMethod: 'upi', refundMethod: 'online',
+        amountPaise: refund.amountPaise,
+        gatewayReference: String(refund.cashfreeRefundId || ''),
+        refundReference: String(refund.cashfreeRefundId || refund.internalRefundId),
+        occurredAt: new Date(),
+      }).catch(() => {});
+      if (completedOrder) {
+        await notifyCustomerOfReturnUpdate(completedOrder, {
+          title: 'Refund successful',
+          body: `Your refund of ₹${(refund.amountPaise / 100).toFixed(2)} for order ${completedOrder.orderNo} has been successfully processed. Bank credit time may vary.`,
+          type: 'refund_successful', amountPaise: refund.amountPaise,
+          refundReference: refund.cashfreeRefundId || refund.internalRefundId,
+          dedupeKey: `refund_success:${refund.internalRefundId}`,
+        }).catch((e) => console.error('Refund success customer notification failed:', e.message));
+        await notifyAdminsOfRefundEvent(completedOrder, {
+          title: 'Refund successful',
+          body: `Cashfree confirmed a successful refund of ₹${(refund.amountPaise / 100).toFixed(2)} for order ${completedOrder.orderNo}.`,
+          type: 'refund_successful', amountPaise: refund.amountPaise,
+          refundReference: refund.cashfreeRefundId || refund.internalRefundId,
+          dedupeKey: `refund_success:${refund.internalRefundId}`,
+        }).catch((e) => console.error('Refund success admin notification failed:', e.message));
+      }
       return { status: 'success', refund: updated };
     }
     if (['FAILED', 'CANCELLED'].includes(status)) {
       const updated = await setRefund({ _id: refund._id }, { status: 'failed', failureReason: `gateway ${status.toLowerCase()}`, lastCheckedAt });
       await recordPaymentAudit({ entity: 'refund', entityRef: refund.internalRefundId, action: 'refund_failed', from: 'refund_pending', to: 'failed', amountPaise: refund.amountPaise, source: 'reconciliation' });
+      const failedOrder = await Order.findOne({ _id: refund.orderId }).catch(() => null);
+      if (failedOrder) {
+        await notifyAdminsOfRefundEvent(failedOrder, {
+          title: 'Refund attention required',
+          body: `Refund for order ${failedOrder.orderNo} requires reconciliation.`,
+          type: 'refund_attention', amountPaise: refund.amountPaise,
+          dedupeKey: `refund_failed:${refund.internalRefundId}`,
+        }).catch(() => {});
+        await notifyCustomerOfReturnUpdate(failedOrder, {
+          title: 'Refund under review',
+          body: 'Your refund is under review. Our team will update you shortly.',
+          type: 'refund_pending', amountPaise: refund.amountPaise,
+          dedupeKey: `refund_failed:${refund.internalRefundId}`,
+        }).catch(() => {});
+      }
       return { status: 'failed', refund: updated };
     }
     const updated = await setRefund({ _id: refund._id }, { lastCheckedAt, nextCheckAt: new Date(Date.now() + 10 * 60_000) });
