@@ -715,6 +715,7 @@ test('a COD cash refund requires verified cash collection; legacy ledgered order
 
     // Unverified: neither a collection confirmation nor a ledger entry.
     const blocked = await confirmCashRefund({ order: { ...codOrder }, adminId: ADMIN_ID });
+    assert.equal(blocked.code, 'COD_COLLECTION_UNVERIFIED');
     assert.equal(blocked.status, 'conflict');
     assert.match(blocked.reason, /cash collection/i);
 

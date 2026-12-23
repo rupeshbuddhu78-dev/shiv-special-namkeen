@@ -1298,7 +1298,7 @@ app.get('/api/orders', auth, approvedDelivery, async (req, res) => {
       : { $or: [{ deliveryAgent: req.user.sub, status: { $in: ['confirmed', 'packed', 'assigned', 'dispatched', 'delivered'] } }, { 'returnRequest.pickupAgent': req.user.sub, 'returnRequest.status': { $in: ['accepted', 'picked_up'] } }] };
   } else if (scope === 'returns') {
     // Admin returns section: every order with an active return request (these are delivered orders).
-    query = { 'returnRequest.status': { $ne: 'none' }, status: { $ne: 'payment_pending' } };
+    query = { 'returnRequest.status': { $in: ['requested','accepted','rejected','picked_up','received','refund_pending','paid','refunded'] }, status: { $ne: 'payment_pending' } };
   } else if (scope === 'all' || date) {
     // Admin history view: all statuses, optionally bounded to one day (Asia/Kolkata).
     query = { status: { $ne: 'payment_pending' } };
@@ -1351,7 +1351,15 @@ app.get('/api/orders/summary', auth, approvedDelivery, async (req, res) => {
     { $match: filter },
     { $group: { _id: null, totalCount: { $sum: 1 }, activeCount: { $sum: { $cond: [{ $in: ['$status', ['pending', 'confirmed', 'packed', 'assigned']] }, 1, 0] } }, dispatchedCount: { $sum: { $cond: [{ $eq: ['$status', 'dispatched'] }, 1, 0] } }, deliveredCount: { $sum: { $cond: [{ $eq: ['$status', 'delivered'] }, 1, 0] } }, cancelledCount: { $sum: { $cond: [{ $eq: ['$status', 'cancelled'] }, 1, 0] } }, returnsCount: { $sum: { $cond: [{ $ne: [{ $ifNull: ['$returnRequest.status', 'none'] }, 'none'] }, 1, 0] } } } },
   ]);
-  res.json(rows[0] || { totalCount: 0, activeCount: 0, dispatchedCount: 0, deliveredCount: 0, cancelledCount: 0, returnsCount: 0 });
+  const summary = rows[0] || { totalCount: 0, activeCount: 0, dispatchedCount: 0, deliveredCount: 0, cancelledCount: 0, returnsCount: 0 };
+  if (req.user.role === 'admin') {
+    // The Returns tab is independent of the Orders date filter.
+    summary.openReturnsCount = await Order.countDocuments({
+      status: 'delivered',
+      'returnRequest.status': { $in: ['requested', 'accepted', 'picked_up', 'received', 'refund_pending'] },
+    });
+  }
+  res.json(summary);
 });
 
 const orderRequestSchema = z.object({
@@ -1877,6 +1885,9 @@ app.post('/api/orders/:id/return/cash-confirm', auth, allow('admin'), async (req
     if (refundMethod === 'online') return res.status(409).json({ error: 'This order was paid online; the refund is issued to the original payment source automatically' });
     if (refundMethod === 'manual_review') return res.status(409).json({ error: 'Payment verification is missing for this online order; the refund requires manual financial review and cannot be confirmed as cash' });
     const result = await confirmCashRefund({ order: o, adminId: req.user.sub, note });
+    if (result.code === 'COD_COLLECTION_UNVERIFIED') {
+      return res.status(409).json({ error: result.reason, code: result.code, totalPaise: o.totalPaise });
+    }
     if (result.status !== 'success') return res.status(409).json({ error: result.reason });
     res.json(result.order);
   } catch (e) { res.status(400).json({ error: e.message }); }

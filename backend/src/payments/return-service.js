@@ -138,7 +138,7 @@ export async function confirmCashRefund({ order, adminId, note = '', ledger = re
       to: 'manual_review', amountPaise: order.returnRequest?.refundAmountPaise || order.totalPaise,
       source: 'refund', actorId: adminId, details: 'Cash refund blocked: COD cash collection was never confirmed',
     }).catch(() => {});
-    return { status: 'conflict', reason: 'COD cash collection has not been confirmed for this order. Confirm the cash collection before refunding.' };
+    return { status: 'conflict', code: 'COD_COLLECTION_UNVERIFIED', reason: 'COD cash collection has not been confirmed for this order. Confirm the cash collection before refunding.' };
   }
   const reference = order.returnRequest?.refundReference || generateRefundReference('CRN');
   const amountPaise = order.returnRequest?.refundAmountPaise || order.totalPaise;

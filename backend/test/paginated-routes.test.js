@@ -181,3 +181,20 @@ test('dispatch edits check the prior partner and notify only the replacement del
     assert.deepEqual(targets,[String(next._id)]);
   });
 });
+
+test('admin return badge includes pending requests across dates and excludes closed returns', async t => {
+  const user = { _id:new mongoose.Types.ObjectId(), role:'admin', sessionVersion:0, accountStatus:'active' };
+  t.mock.method(User, 'findById', async () => user);
+  t.mock.method(Order, 'aggregate', async () => [{ returnsCount: 4 }]);
+  t.mock.method(Order, 'countDocuments', async filter => {
+    assert.deepEqual(filter, { status:'delivered', 'returnRequest.status': {
+      $in:['requested','accepted','picked_up','received','refund_pending'],
+    } });
+    return 1;
+  });
+  await withServer(async base => {
+    const res = await fetch(base+'/api/orders/summary?date=2026-12-23',{headers:{Authorization:'Bearer '+token(user)}});
+    assert.equal(res.status,200);
+    assert.equal((await res.json()).openReturnsCount,1);
+  });
+});
