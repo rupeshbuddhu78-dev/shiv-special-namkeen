@@ -43,18 +43,18 @@ jobs:
       - name: Rename outputs
         run: |
           mv build/app/outputs/flutter-apk/app-release.apk \
-             build/app/outputs/flutter-apk/shiv-special-namkeen-1.0.1+5.apk
+             build/app/outputs/flutter-apk/shiv-special-namkeen-1.0.2+6.apk
           mv build/app/outputs/bundle/release/app-release.aab \
-             build/app/outputs/bundle/release/shiv-special-namkeen-1.0.1+5.aab
+             build/app/outputs/bundle/release/shiv-special-namkeen-1.0.2+6.aab
 
       - uses: actions/upload-artifact@v4
         with:
           name: shiv-special-namkeen-apk
-          path: mobile_app/build/app/outputs/flutter-apk/shiv-special-namkeen-1.0.1+5.apk
+          path: mobile_app/build/app/outputs/flutter-apk/shiv-special-namkeen-1.0.2+6.apk
           retention-days: 7
 
       - uses: actions/upload-artifact@v4
         with:
           name: shiv-special-namkeen-aab
-          path: mobile_app/build/app/outputs/bundle/release/shiv-special-namkeen-1.0.1+5.aab
+          path: mobile_app/build/app/outputs/bundle/release/shiv-special-namkeen-1.0.2+6.aab
           retention-days: 7

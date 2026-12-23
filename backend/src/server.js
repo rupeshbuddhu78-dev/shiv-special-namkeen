@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { app } from './app.js';
 import { config } from './config.js';
 import { Product } from './models.js';
+import { startPaymentReconciliationWorker } from './payments/reconciliation.js';
 
 async function removeLegacyProductSku() {
   const collections = await mongoose.connection.db.listCollections(
@@ -19,6 +20,9 @@ if (config.mongoUri) {
   mongoose.connect(config.mongoUri)
     .then(async () => {
       await removeLegacyProductSku();
+      // Background payment reconciliation: recovers payments whose outcome
+      // was never reported back (app closed, UPI app switch, restarts).
+      startPaymentReconciliationWorker({ intervalMs: config.payments.reconciliationIntervalMs });
       app.listen(config.port, () => console.log(`API listening on ${config.port}`));
     })
     .catch((error) => { console.error(error); process.exit(1); });

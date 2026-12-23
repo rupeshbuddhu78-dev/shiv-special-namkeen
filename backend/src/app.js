@@ -12,13 +12,20 @@ import { z } from 'zod';
 import { User, Product, Order, OtpChallenge, Coupon, AppSetting, ScratchCoupon } from './models.js';
 import { auth, allow, hash, compare, token } from './auth.js';
 import { config } from './config.js';
-import { cashfreeBaseUrl as cashfreeUrlForEnvironment, cashfreeCredentialsPresent } from './cashfree-config.js';
+import { cashfreeCredentialsPresent } from './cashfree-config.js';
 import { notifyAdminsOfNewOrder, notifyAdminsOfOrderUpdate, notifyAdminsOfReturnUpdate, notifyDeliveryAgent, notifyPickupAgentOfReturn, notifyRetailerOfOrderUpdate, registerDevice, unregisterDevice } from './notifications.js';
 import { createOrderNumber } from './order-number.js';
-import { qualifyingScratchReward, scratchOfferForPayment } from './scratch-offers.js';
+import { scratchOfferForPayment } from './scratch-offers.js';
 import { createOtpSendHandler } from './otp-send-handler.js';
 import { createTwoFactorSmsSender } from './twofactor-sms.js';
 import { parsePagination, pageFromRows, withCursorFilter } from './pagination.js';
+import { createScratchCouponForOrder } from './scratch-coupon-creation.js';
+import { PaymentTransaction, RefundTransaction, WebhookEvent, recordPaymentAudit } from './payments/models.js';
+import { ensurePaymentSession, confirmOnlinePayment, verifyAndReleasePending, releasePendingOrder, rupeesString } from './payments/verification-service.js';
+import { requestGatewayRefund, refreshRefundStatus } from './payments/refunds.js';
+import { cashfreeWebhookRouter } from './payments/webhook.js';
+import { reconciliationState } from './payments/reconciliation.js';
+import { CashfreeError } from './payments/cashfree-client.js';
 
 export const app = express();
 export const SAMASTIPUR_SERVICE_AREAS = Object.freeze([
@@ -49,6 +56,9 @@ app.use(helmet({
   },
 }));
 app.use(cors({ origin: config.corsOrigin === '*' ? true : config.corsOrigin }));
+// Cashfree webhooks must receive the original raw body for HMAC signature
+// verification, so the webhook router is mounted BEFORE the global JSON parser.
+app.use('/api/webhooks', cashfreeWebhookRouter);
 app.use(express.json({ limit: '8mb' }));
 app.use(rateLimit({ windowMs: 60_000, limit: 120 }));
 
@@ -73,8 +83,7 @@ const cloudinaryUrl = z.string().url().refine(
 app.get('/delete-account', (_, res) => res.sendFile(path.join(webRoot, 'account-deletion.html')));
 app.get('/', (_, res) => res.sendFile(path.join(webRoot, 'index.html')));
 const cashfreeConfigured = () => cashfreeCredentialsPresent(config.cashfree.environment, config.cashfree.appId, config.cashfree.secretKey);
-const cashfreeBaseUrl = cashfreeUrlForEnvironment(config.cashfree.environment);
-app.get('/health', (_, res) => res.json({ ok: true, name: 'Shiv Special API', version: '1.2.0', imageStorage: cloudinaryConfigured() ? 'cloudinary' : 'not-configured', cashfree: cashfreeConfigured() ? `${config.cashfree.environment}-configured` : 'not-configured', otp: twoFactorConfigured() ? '2factor-configured' : 'not-configured' }));
+app.get('/health', (_, res) => res.json({ ok: true, name: 'Shiv Special API', version: '1.3.0', imageStorage: cloudinaryConfigured() ? 'cloudinary' : 'not-configured', cashfree: cashfreeConfigured() ? `${config.cashfree.environment}-configured` : 'not-configured', payments: { webhook: config.payments.webhookSecret ? 'webhook-configured' : 'webhook-not-configured', worker: reconciliationState() }, otp: twoFactorConfigured() ? '2factor-configured' : 'not-configured' }));
 app.get('/api/payments/config', auth, allow('retailer', 'customer'), (_, res) => res.json({ enabled: cashfreeConfigured(), environment: config.cashfree.environment }));
 
 const profile = (user) => ({
@@ -839,6 +848,152 @@ app.get('/api/admin/finance-summary', auth, allow('admin'), async (_, res) => {
   res.json(rows[0] || { deliveredCount: 0, deliveredPaise: 0, deliveredPieces: 0, cancelledCount: 0, cancelledPaise: 0, pendingCount: 0, pendingPaise: 0 });
 });
 
+// ---------------------------------------------------------------------------
+// Admin payment management. Collected revenue is calculated from verified
+// PaymentTransaction records (never from order status alone) so payments,
+// refunds and multiple attempts are never double-counted.
+// ---------------------------------------------------------------------------
+const istDayRange = (date) => {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(date || '').trim());
+  if (!match) return null;
+  return { $gte: new Date(`${match[0]}T00:00:00+05:30`), $lte: new Date(`${match[0]}T23:59:59.999+05:30`) };
+};
+
+app.get('/api/admin/payments/summary', auth, allow('admin'), async (req, res) => {
+  const range = istDayRange(req.query.date);
+  const txnMatch = range ? { createdAt: range } : {};
+  const [payments, refunds, reviewQueue, webhookFailures] = await Promise.all([
+    PaymentTransaction.aggregate([
+      { $match: txnMatch },
+      { $group: {
+        _id: null,
+        totalCount: { $sum: 1 },
+        successCount: { $sum: { $cond: [{ $eq: ['$paymentStatus', 'payment_success'] }, 1, 0] } },
+        successPaise: { $sum: { $cond: [{ $eq: ['$paymentStatus', 'payment_success'] }, '$amountPaise', 0] } },
+        pendingCount: { $sum: { $cond: [{ $in: ['$paymentStatus', ['payment_pending', 'payment_processing']] }, 1, 0] } },
+        failedCount: { $sum: { $cond: [{ $in: ['$paymentStatus', ['payment_failed', 'payment_cancelled']] }, 1, 0] } },
+        expiredCount: { $sum: { $cond: [{ $eq: ['$paymentStatus', 'payment_expired'] }, 1, 0] } },
+        manualReviewCount: { $sum: { $cond: [{ $eq: ['$reconciliationStatus', 'manual_review'] }, 1, 0] } },
+      } },
+    ]),
+    RefundTransaction.aggregate([
+      { $match: txnMatch },
+      { $group: {
+        _id: null,
+        refundPendingCount: { $sum: { $cond: [{ $in: ['$status', ['requested', 'refund_pending']] }, 1, 0] } },
+        refundPendingPaise: { $sum: { $cond: [{ $in: ['$status', ['requested', 'refund_pending']] }, '$amountPaise', 0] } },
+        refundSuccessCount: { $sum: { $cond: [{ $eq: ['$status', 'success'] }, 1, 0] } },
+        refundSuccessPaise: { $sum: { $cond: [{ $eq: ['$status', 'success'] }, '$amountPaise', 0] } },
+        refundFailedCount: { $sum: { $cond: [{ $in: ['$status', ['failed', 'manual_review']] }, 1, 0] } },
+      } },
+    ]),
+    PaymentTransaction.countDocuments({ ...txnMatch, paymentStatus: { $in: ['payment_pending', 'payment_processing'] }, reconciliationStatus: 'manual_review' }),
+    WebhookEvent.countDocuments({ processingError: { $ne: '' } }),
+  ]);
+  const cod = await Order.aggregate([
+    { $match: { paymentMethod: 'cod', status: { $nin: ['payment_pending', 'cancelled'] }, ...(range ? { createdAt: range } : {}) } },
+    { $group: {
+      _id: null,
+      codOrdersCount: { $sum: 1 },
+      codOutstandingPaise: { $sum: { $cond: [{ $ne: ['$status', 'delivered'] }, { $ifNull: ['$totalPaise', 0] }, 0] } },
+      codCollectedPaise: { $sum: { $cond: [{ $eq: ['$status', 'delivered'] }, { $ifNull: ['$totalPaise', 0] }, 0] } },
+    } },
+  ]);
+  const p = payments[0] || {};
+  const r = refunds[0] || {};
+  const c = cod[0] || {};
+  res.json({
+    totalCount: p.totalCount || 0,
+    successCount: p.successCount || 0,
+    successPaise: p.successPaise || 0,
+    pendingCount: p.pendingCount || 0,
+    failedCount: p.failedCount || 0,
+    expiredCount: p.expiredCount || 0,
+    manualReviewCount: reviewQueue,
+    webhookIssueCount: webhookFailures,
+    refundPendingCount: r.refundPendingCount || 0,
+    refundPendingPaise: r.refundPendingPaise || 0,
+    refundSuccessCount: r.refundSuccessCount || 0,
+    refundSuccessPaise: r.refundSuccessPaise || 0,
+    refundFailedCount: r.refundFailedCount || 0,
+    codOrdersCount: c.codOrdersCount || 0,
+    codOutstandingPaise: c.codOutstandingPaise || 0,
+    codCollectedPaise: c.codCollectedPaise || 0,
+    // Net collected = verified gateway captures minus gateway-confirmed refunds.
+    netCollectedPaise: (p.successPaise || 0) - (r.refundSuccessPaise || 0),
+    ...(range ? { date: String(req.query.date).trim() } : {}),
+  });
+});
+
+app.get('/api/admin/payments', auth, allow('admin'), async (req, res) => {
+  const pagination = parsePagination(req);
+  if (pagination?.error) return res.status(400).json({ error: pagination.error });
+  const filter = {};
+  const search = `${req.query.search || ''}`.trim();
+  if (search) filter.$or = [
+    { orderNumber: { $regex: search, $options: 'i' } },
+    { cashfreeOrderId: { $regex: search, $options: 'i' } },
+    { cashfreePaymentId: { $regex: search, $options: 'i' } },
+  ];
+  const status = `${req.query.paymentStatus || ''}`.trim();
+  if (status) filter.paymentStatus = status;
+  const range = istDayRange(req.query.date);
+  if (range) filter.createdAt = range;
+  const query = PaymentTransaction.find(pagination ? withCursorFilter(filter, pagination) : filter).sort({ createdAt: -1, _id: -1 });
+  if (!pagination) return res.json(await query.lean());
+  const rows = await query.limit(pagination.limit + 1).lean();
+  res.json(pageFromRows(rows, pagination));
+});
+
+app.get('/api/admin/refunds', auth, allow('admin'), async (req, res) => {
+  const pagination = parsePagination(req);
+  if (pagination?.error) return res.status(400).json({ error: pagination.error });
+  const filter = {};
+  const search = `${req.query.search || ''}`.trim();
+  if (search) filter.$or = [
+    { orderNumber: { $regex: search, $options: 'i' } },
+    { internalRefundId: { $regex: search, $options: 'i' } },
+    { cashfreeRefundId: { $regex: search, $options: 'i' } },
+  ];
+  const range = istDayRange(req.query.date);
+  if (range) filter.createdAt = range;
+  const query = RefundTransaction.find(pagination ? withCursorFilter(filter, pagination) : filter).sort({ createdAt: -1, _id: -1 });
+  if (!pagination) return res.json(await query.lean());
+  const rows = await query.limit(pagination.limit + 1).lean();
+  res.json(pageFromRows(rows, pagination));
+});
+
+// Admin can refresh/reconcile a payment, but can never manually mark an
+// unverified online payment as successful — only the gateway decides.
+app.post('/api/admin/payments/:id/refresh', auth, allow('admin'), async (req, res) => {
+  try {
+    const txn = await PaymentTransaction.findById(req.params.id);
+    if (!txn) return res.status(404).json({ error: 'Payment transaction not found' });
+    const result = await confirmOnlinePayment({ orderId: txn.internalOrderId, actorId: req.user.sub, source: 'admin' });
+    if (['failed', 'expired', 'cancelled'].includes(result.status)) {
+      const order = await Order.findOne({ _id: txn.internalOrderId, status: 'payment_pending', paymentMethod: 'upi' });
+      if (order) await releasePendingOrder({ order, terminalStatus: result.status, source: 'admin', actorId: req.user.sub });
+    }
+    await recordPaymentAudit({ entity: 'payment', entityRef: txn.orderNumber, action: 'admin_refresh', amountPaise: txn.amountPaise, source: 'admin', actorId: req.user.sub, details: `result ${result.status}` });
+    const refreshed = await PaymentTransaction.findById(req.params.id);
+    res.json({ ok: true, result: result.status, transaction: refreshed });
+  } catch (error) {
+    res.status(400).json({ error: error.message || 'Unable to refresh payment' });
+  }
+});
+
+app.post('/api/admin/refunds/:id/refresh', auth, allow('admin'), async (req, res) => {
+  try {
+    const refund = await RefundTransaction.findById(req.params.id);
+    if (!refund) return res.status(404).json({ error: 'Refund transaction not found' });
+    const result = await refreshRefundStatus({ refundId: refund });
+    await recordPaymentAudit({ entity: 'refund', entityRef: refund.internalRefundId, action: 'admin_refresh', amountPaise: refund.amountPaise, source: 'admin', actorId: req.user.sub, details: `result ${result.status}` });
+    res.json({ ok: true, result: result.status, refund: await RefundTransaction.findById(req.params.id) });
+  } catch (error) {
+    res.status(400).json({ error: error.message || 'Unable to refresh refund' });
+  }
+});
+
 app.get('/api/orders', auth, approvedDelivery, async (req, res) => {
   const pagination = parsePagination(req);
   if (pagination?.error) return res.status(400).json({ error: pagination.error });
@@ -904,19 +1059,6 @@ const orderRequestSchema = z.object({
   paymentMethod: z.enum(['cod', 'upi']).default('cod'),
   couponCode: z.string().trim().max(40).optional(),
 });
-async function createScratchCouponForOrder(order) {
-  const productRewardPaise = qualifyingScratchReward(order.items);
-  const legacyRule = productRewardPaise > 0 ? null : await AppSetting.findOne({ key: 'scratch_coupon_rule', enabled: true }).lean();
-  const rewardPaise = productRewardPaise || (legacyRule && order.totalPaise >= legacyRule.minOrderPaise ? legacyRule.discountPaise : 0);
-  if (!rewardPaise) return null;
-  const code = `SCRATCH-${order.orderNo}`;
-  await ScratchCoupon.updateOne(
-    { sourceOrder: order._id },
-    { $setOnInsert: { code, retailer: order.retailer, sourceOrder: order._id, discountPaise: rewardPaise, minOrderPaise: 0 } },
-    { upsert: true },
-  );
-  return { code, discountPaise: rewardPaise };
-}
 
 app.post('/api/orders', auth, allow('retailer', 'customer'), async (req, res) => {
   const decremented = [];
@@ -960,6 +1102,9 @@ app.post('/api/orders', auth, allow('retailer', 'customer'), async (req, res) =>
       if (totalPaise < min) throw Object.assign(new Error(`Minimum order for this coupon is ₹${min / 100}`), { statusCode: 400 });
       discountPaise = Math.min(coupon?.discountPaise ?? appliedScratchCoupon.discountPaise, totalPaise); couponCode = code; totalPaise -= discountPaise;
     }
+    // Server-side maximum order amount guard (paise, integer arithmetic only).
+    if (!Number.isSafeInteger(totalPaise) || totalPaise <= 0) throw Object.assign(new Error('Order amount is invalid'), { statusCode: 400 });
+    if (totalPaise > config.payments.maxOrderPaise) throw Object.assign(new Error(`Maximum order amount is ₹${Math.floor(config.payments.maxOrderPaise / 100)}. Please split large orders or contact support.`), { statusCode: 400 });
     const orderNo = createOrderNumber();
     const initialStatus = body.paymentMethod === 'upi' ? 'payment_pending' : 'confirmed';
     const order = await Order.create({ orderNo, retailer: req.user.sub, items: snapshots, totalPaise, discountPaise, couponCode, paymentMethod: body.paymentMethod, status: initialStatus, statusHistory: [{ status: initialStatus, note: initialStatus === 'confirmed' ? 'Order placed and auto-confirmed' : 'Payment started', changedBy: req.user.sub }] });
@@ -1007,111 +1152,104 @@ app.patch('/api/orders/:id/dispatch', auth, allow('admin'), async (req, res) => 
     res.status(400).json({ error: error.message });
   }
 });
-app.post('/api/payments/cashfree/session', auth, allow('retailer', 'customer'), async (req, res) => {
+// Payment-specific rate limits: per-user/per-IP guards against checkout
+// spam, double-clicks and scripted retries.
+const paymentActionLimiter = rateLimit({ windowMs: 60_000, limit: 20, standardHeaders: 'draft-7', legacyHeaders: false, message: { error: 'Too many payment requests. Please wait a moment and try again.' } });
+
+// Return URLs are generated server-side. Client-supplied destinations are
+// accepted only when https and on a trusted storefront origin, and a
+// configured CASHFREE_RETURN_URL always overrides them.
+const allowedReturnHosts = new Set(['shivspecialnamkeen.tech', 'www.shivspecialnamkeen.tech', 'api.shivspecialnamkeen.tech']);
+if (config.corsOrigin && config.corsOrigin !== '*') {
+  String(config.corsOrigin).split(',').forEach((origin) => {
+    try { allowedReturnHosts.add(new URL(origin.trim()).host); } catch {}
+  });
+}
+function safeReturnUrl(clientUrl) {
+  if (config.payments.returnUrl) return config.payments.returnUrl;
+  if (!clientUrl || typeof clientUrl !== 'string') return undefined;
+  try {
+    const url = new URL(clientUrl);
+    return url.protocol === 'https:' && allowedReturnHosts.has(url.host) ? url.toString() : undefined;
+  } catch { return undefined; }
+}
+
+app.post('/api/payments/cashfree/session', paymentActionLimiter, auth, allow('retailer', 'customer'), async (req, res) => {
   try {
     if (!cashfreeConfigured()) return res.status(503).json({ error: 'Cashfree credentials do not match the configured payment environment.' });
     const orderId = z.string().regex(/^[a-f\d]{24}$/i).parse(req.body?.orderId);
     const order = await Order.findOne({ _id: orderId, retailer: req.user.sub, paymentMethod: 'upi', status: 'payment_pending' });
     if (!order) return res.status(404).json({ error: 'Online payment order not found or already processed' });
-    const response = await fetch(`${cashfreeBaseUrl}/orders`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-api-version': '2023-08-01', 'x-client-id': config.cashfree.appId, 'x-client-secret': config.cashfree.secretKey },
-      body: JSON.stringify({ order_id: order.orderNo, order_amount: Number((order.totalPaise / 100).toFixed(2)), order_currency: 'INR', customer_details: { customer_id: req.user.sub, customer_name: req.account.name, customer_phone: req.account.phone }, order_meta: req.body?.returnUrl ? { return_url: req.body.returnUrl } : undefined }),
+    // Reuses a still-valid session instead of creating a new gateway order,
+    // then records the attempt as a durable PaymentTransaction.
+    const session = await ensurePaymentSession({
+      order,
+      customerId: req.user.sub,
+      customerName: req.account.name,
+      customerPhone: req.account.phone,
+      returnUrl: safeReturnUrl(req.body?.returnUrl),
     });
-    const data = await response.json();
-    if (!response.ok || !data.payment_session_id) {
-      if ([401, 403].includes(response.status)) {
-        console.error('Cashfree session authentication rejected by provider', { environment: config.cashfree.environment, status: response.status });
+    res.json({ paymentSessionId: session.paymentSessionId, orderId: order.orderNo, environment: config.cashfree.environment, reused: session.reused });
+  } catch (error) {
+    if (error instanceof CashfreeError) {
+      if (error.kind === 'auth') {
+        console.error('Cashfree session authentication rejected by provider', { environment: config.cashfree.environment, status: error.status });
         return res.status(502).json({ error: `Cashfree ${config.cashfree.environment} credentials were rejected. Check the matching App ID and Secret Key in the server environment.` });
       }
-      return res.status(502).json({ error: data.message || 'Cashfree could not create a payment session' });
+      return res.status(502).json({ error: error.message || 'Cashfree could not create a payment session' });
     }
-    res.json({ paymentSessionId: data.payment_session_id, orderId: order.orderNo, environment: config.cashfree.environment });
-  } catch (error) {
     res.status(400).json({ error: error.message || 'Unable to create Cashfree session' });
   }
 });
 
-app.post('/api/payments/cashfree/verify', auth, allow('retailer', 'customer'), async (req, res) => {
+app.post('/api/payments/cashfree/verify', paymentActionLimiter, auth, allow('retailer', 'customer'), async (req, res) => {
   try {
     if (!cashfreeConfigured()) return res.status(503).json({ error: 'Cashfree credentials do not match the configured payment environment.' });
     const orderId = z.string().regex(/^[a-f\d]{24}$/i).parse(req.body?.orderId);
-    const order = await Order.findOne({ _id: orderId, retailer: req.user.sub, paymentMethod: 'upi', status: 'payment_pending' });
-    if (!order) {
-      const alreadyPaid = await Order.findOne({ _id: orderId, retailer: req.user.sub, paymentMethod: 'upi', status: { $nin: ['payment_pending', 'cancelled'] } });
-      if (alreadyPaid) return res.json({ paid: true, order: alreadyPaid, orderNo: alreadyPaid.orderNo });
-      return res.status(404).json({ error: 'Payment order not found or already processed' });
+    // Ownership is verified before the shared confirmation service runs.
+    const owned = await Order.findOne({ _id: orderId, retailer: req.user.sub, paymentMethod: 'upi' });
+    if (!owned) return res.status(404).json({ error: 'Payment order not found or already processed' });
+    const result = await confirmOnlinePayment({ orderId, actorId: req.user.sub, source: 'verify' });
+    if (result.status === 'confirmed' || result.status === 'already_confirmed') {
+      if (result.order?.status === 'cancelled') return res.status(404).json({ error: 'Payment order not found or already processed' });
+      return res.json({ paid: true, order: result.order, orderNo: result.orderNo, scratchCoupon: result.scratchCoupon ?? null });
     }
-    const response = await fetch(`${cashfreeBaseUrl}/orders/${encodeURIComponent(order.orderNo)}`, {
-      headers: { 'x-api-version': '2023-08-01', 'x-client-id': config.cashfree.appId, 'x-client-secret': config.cashfree.secretKey },
-    });
-    const data = await response.json();
-    if (!response.ok) {
-      if ([401, 403].includes(response.status)) {
-        console.error('Cashfree verification authentication rejected by provider', { environment: config.cashfree.environment, status: response.status });
-        return res.status(502).json({ error: `Cashfree ${config.cashfree.environment} credentials were rejected. Check the matching App ID and Secret Key in the server environment.` });
-      }
-      return res.status(502).json({ error: data.message || 'Unable to verify Cashfree payment' });
+    if (result.status === 'not_paid') {
+      return res.status(409).json({ error: `Payment is not completed yet (${result.paymentStatus}).`, paymentStatus: result.paymentStatus });
     }
-    if (data.order_status !== 'PAID') return res.status(409).json({ error: `Payment is not completed yet (${data.order_status || 'unknown'}).`, paymentStatus: data.order_status || 'UNKNOWN' });
-    const providerAmount = Number(data.order_amount);
-    if (!Number.isFinite(providerAmount) || Math.round(providerAmount * 100) !== order.totalPaise || data.order_currency !== 'INR') {
-      console.error('Cashfree payment amount mismatch', { orderNo: order.orderNo, currency: data.order_currency });
+    if (result.status === 'uncertain') {
+      return res.status(503).json({ error: 'Payment is still being verified (pending). Please do not pay again.', paymentStatus: 'PENDING' });
+    }
+    if (result.status === 'mismatch') {
       return res.status(409).json({ error: 'Payment amount or currency does not match this order.' });
     }
-    const paidOrder = await Order.findOneAndUpdate(
-      { _id: order._id, retailer: req.user.sub, paymentMethod: 'upi', status: 'payment_pending' },
-      { $set: { status: 'confirmed' }, $push: { statusHistory: { status: 'confirmed', note: 'Payment verified and order auto-confirmed', changedBy: req.user.sub, at: new Date() } } },
-      { returnDocument: 'after' },
-    );
-    if (!paidOrder) return res.status(409).json({ error: 'Payment was already processed.' });
-    const scratchCoupon = await createScratchCouponForOrder(paidOrder);
-    if (paidOrder.couponCode?.startsWith('SCRATCH-')) await ScratchCoupon.updateOne({ code: paidOrder.couponCode, reservedOrder: paidOrder._id, usedAt: null }, { $set: { usedAt: new Date(), reservedOrder: null } });
-    await notifyAdminsOfNewOrder(paidOrder, req.account.name).then((result) => {
-      if (!result.sent && result.reason) console.warn(`Order push not sent: ${result.reason}`);
-    }).catch((error) => console.error('Order push failed:', error.message));
-    res.json({ paid: true, order: paidOrder, orderNo: paidOrder.orderNo, scratchCoupon });
+    // Definitive unsuccessful outcome: release the placeholder exactly once
+    // so reserved stock and coupons return and the customer can reorder.
+    const release = await releasePendingOrder({ order: owned, terminalStatus: result.status, source: 'verify', actorId: req.user.sub });
+    return res.status(409).json({ error: release.released ? 'Payment was not completed. You can place the order again.' : 'Payment was not completed.', paymentStatus: result.paymentStatus });
   } catch (error) {
     res.status(400).json({ error: error.message || 'Unable to verify payment' });
   }
 });
 
-app.post('/api/payments/cashfree/cancel', auth, allow('retailer', 'customer'), async (req, res) => {
+app.post('/api/payments/cashfree/cancel', paymentActionLimiter, auth, allow('retailer', 'customer'), async (req, res) => {
   try {
     const orderId = z.string().regex(/^[a-f\d]{24}$/i).parse(req.body?.orderId);
     await ScratchCoupon.updateOne({ retailer: req.user.sub, reservedOrder: orderId, usedAt: null }, { $set: { reservedOrder: null } });
-    // A checkout that never reaches PAID is not a real order. Delete the
-    // payment placeholder and release its reserved stock instead of exposing
-    // a cancelled order in retailer history or the admin queue.
     const pending = await Order.findOne({ _id: orderId, retailer: req.user.sub, paymentMethod: 'upi', status: 'payment_pending' });
     if (!pending) return res.json({ ok: true });
-    // Never delete a payment placeholder while Cashfree is still processing:
-    // the customer's bank may already have debited them. Keep it hidden from
-    // admin until PAID, but return it to the retailer as verification_pending.
-    if (cashfreeConfigured()) {
-      const response = await fetch(`${cashfreeBaseUrl}/orders/${encodeURIComponent(pending.orderNo)}`, {
-        headers: { 'x-api-version': '2023-08-01', 'x-client-id': config.cashfree.appId, 'x-client-secret': config.cashfree.secretKey },
-      });
-      if (!response.ok && response.status !== 404) return res.json({ ok: false, paymentPending: true, message: 'Payment is still being verified. Please do not pay again.' });
-      if (response.status !== 404) {
-        const data = await response.json();
-        if (data.order_status === 'PAID') {
-          const paidOrder = await Order.findOneAndUpdate(
-            { _id: pending._id, retailer: req.user.sub, status: 'payment_pending' },
-          { $set: { status: 'confirmed' }, $push: { statusHistory: { status: 'confirmed', note: 'Payment verified and order auto-confirmed', changedBy: req.user.sub, at: new Date() } } }, { returnDocument: 'after' },
-          );
-          if (paidOrder) await notifyAdminsOfNewOrder(paidOrder, req.account.name).catch((error) => console.error('Order push failed:', error.message));
-          return res.json({ ok: true, paid: true, order: paidOrder });
-        }
-        if (!['FAILED', 'EXPIRED', 'CANCELLED'].includes(data.order_status)) {
-          return res.json({ ok: false, paymentPending: true, message: `Payment is still being verified (${data.order_status || 'pending'}). Please do not pay again.` });
-        }
-      }
+    // Never delete a payment placeholder on an uncertain outcome: the bank
+    // may already have debited the customer. Confirm if PAID, keep pending
+    // when processing, release only on definitive terminal status.
+    if (!cashfreeConfigured()) return res.json({ ok: false, paymentPending: true, message: 'Payment is still being verified. Please do not pay again.' });
+    const result = await verifyAndReleasePending({ order: pending, source: 'cancel', actorId: req.user.sub });
+    if (result.status === 'confirmed' || result.status === 'already_confirmed') {
+      return res.json({ ok: true, paid: true, order: result.order });
     }
-    const order = await Order.findOneAndDelete({ _id: pending._id, retailer: req.user.sub, paymentMethod: 'upi', status: 'payment_pending' });
-    if (!order) return res.json({ ok: true });
-    await Promise.all(order.items.map((item) => Product.updateOne({ _id: item.product }, { $inc: { stockUnits: item.conversionUnits * item.quantity } })));
-    res.json({ ok: true });
+    if (['failed', 'expired', 'cancelled'].includes(result.status)) {
+      return res.json({ ok: true, paymentStatus: result.status });
+    }
+    return res.json({ ok: false, paymentPending: true, message: `Payment is still being verified (${result.paymentStatus || 'pending'}). Please do not pay again.` });
   } catch (error) {
     res.status(400).json({ error: error.message || 'Unable to cancel payment' });
   }
@@ -1162,11 +1300,15 @@ app.patch('/api/orders/:id/return/assign', auth, allow('admin'), async(req,res)=
 app.patch('/api/orders/:id/return/status', auth, allow('admin','delivery'), async(req,res)=>{ const action=z.enum(['picked_up','received','paid']).safeParse(req.body?.status); if(!action.success)return res.status(400).json({error:'Invalid return status'}); const query={_id:req.params.id}; if(req.user.role==='delivery'){query['returnRequest.pickupAgent']=req.user.sub;if(action.data!=='picked_up')return res.status(403).json({error:'Delivery staff can only mark the return as picked up. Only admin can mark it received.'});} const o=await Order.findOne(query); if(!o)return res.status(404).json({error:'Return order not found'}); const allowed={picked_up:['accepted'],received:['picked_up'],paid:['received','refund_pending']}[action.data]; if(!allowed.includes(o.returnRequest?.status))return res.status(409).json({error:'Return steps must be completed in sequence'}); if(action.data==='paid'&&o.returnRequest.refundMethod!=='cash')return res.status(409).json({error:'Online refunds are issued by the payment gateway after item receipt'}); o.returnRequest.status=action.data; if(action.data==='picked_up')o.returnRequest.pickupAt=new Date();if(action.data==='received')o.returnRequest.receivedAt=new Date();if(action.data==='paid')o.returnRequest.refundedAt=new Date();await o.save();
  if(req.user.role==='delivery'&&action.data==='picked_up'){notifyAdminsOfReturnUpdate(o,'Return picked up, waiting to be marked received').catch((e)=>console.error('Return pickup notification failed:',e.message));}
  if(action.data==='received' && o.returnRequest.refundMethod==='upi' && o.paymentMethod==='upi'){
-   if(!cashfreeConfigured()) return res.status(503).json({error:'Cashfree refund credentials do not match the configured environment; refund remains pending', order:o});
-   const refundId=`RET${String(o._id).replace(/[^a-zA-Z0-9]/g,'').slice(-20)}`;
-   const response=await fetch(`${cashfreeBaseUrl}/orders/${encodeURIComponent(o.orderNo)}/refunds`,{method:'POST',headers:{'Content-Type':'application/json','x-api-version':'2023-08-01','x-client-id':config.cashfree.appId,'x-client-secret':config.cashfree.secretKey},body:JSON.stringify({refund_amount:Number((o.totalPaise/100).toFixed(2)),refund_id:refundId,refund_note:'Return received'})});
-   const data=await response.json();if(!response.ok)return res.status(502).json({error:data.message||'Cashfree refund request failed; item is received and refund must be reconciled',order:o});o.returnRequest.status='refund_pending';o.returnRequest.refundReference=data.cf_refund_id||refundId;await o.save();
- }
+    if(!cashfreeConfigured()) return res.status(503).json({error:'Cashfree refund credentials do not match the configured environment; refund remains pending', order:o});
+    // Gateway refunds go through the dedicated RefundTransaction lifecycle:
+    // idempotent, capped at the captured payment, and only marked successful
+    // after gateway confirmation (webhook or reconciliation).
+    const refundId=`RET${String(o._id).replace(/[^a-zA-Z0-9]/g,'').slice(-20)}`;
+    const refund=await requestGatewayRefund({order:o,actorId:req.user.sub,reason:'Return received',internalRefundId:refundId});
+    if(refund.status==='error')return res.status(502).json({error:refund.reason||'Cashfree refund request failed; item is received and refund must be reconciled',order:o});
+    o.returnRequest.status='refund_pending';o.returnRequest.refundReference=refund.refund?.cashfreeRefundId||refund.refund?.internalRefundId||refundId;await o.save();
+  }
  res.json(o); });
 app.get('/api/admin/reports/routes', auth, allow('admin'), async (_, res) => {
   const rows = await Order.aggregate([{ $match: { status: { $ne: 'payment_pending' } } }, { $lookup: { from: 'users', localField: 'retailer', foreignField: '_id', as: 'retailer' } }, { $unwind: { path: '$retailer', preserveNullAndEmptyArrays: true } }, { $group: { _id: { area: { $ifNull: ['$retailer.area', 'Unknown'] }, status: '$status' }, orders: { $sum: 1 }, valuePaise: { $sum: '$totalPaise' } } }, { $sort: { '_id.area': 1, '_id.status': 1 } }]);

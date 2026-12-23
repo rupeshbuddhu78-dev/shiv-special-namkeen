@@ -18,6 +18,18 @@ export const config = {
     environment: cashfreeEnvironment,
   },
   firebaseServiceAccountJson: process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '',
+  payments: {
+    // Cashfree webhook signing secret from the merchant dashboard.
+    webhookSecret: (process.env.CASHFREE_WEBHOOK_SECRET || '').trim(),
+    // Optional server-controlled return URL (https). When set it always
+    // overrides client-supplied redirect destinations.
+    returnUrl: (process.env.CASHFREE_RETURN_URL || '').trim(),
+    webhookMaxAgeMs: Number(process.env.PAYMENT_WEBHOOK_MAX_AGE_MS || 10 * 60_000),
+    reconciliationIntervalMs: Number(process.env.PAYMENT_RECONCILIATION_INTERVAL_MS || 5 * 60_000),
+    reconciliationBatch: Number(process.env.PAYMENT_RECONCILIATION_BATCH || 50),
+    // Server-side maximum order amount (paise). Default ₹1,00,000.
+    maxOrderPaise: Number(process.env.PAYMENT_MAX_ORDER_PAISE || 10_000_000),
+  },
   twoFactor: {
     apiKey: (process.env.TWO_FACTOR_API_KEY || '').trim(),
     otpTemplate: (process.env.TWO_FACTOR_OTP_TEMPLATE || APPROVED_OTP_TEMPLATE).trim() || APPROVED_OTP_TEMPLATE,

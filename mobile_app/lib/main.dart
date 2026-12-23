@@ -3767,6 +3767,7 @@ class _OrdersPageState extends State<OrdersPage> {
   int _tab = 0; // 0 = orders / deliveries, 1 = returns
   String? _dateFilter; // admin day view (yyyy-MM-dd); null = active work list
   Map<String, dynamic>? _daySummary;
+  String? _checkingPaymentFor; // manual payment status check in progress
 
   @override
   void initState() {
@@ -4035,7 +4036,8 @@ class _OrdersPageState extends State<OrdersPage> {
         },
         child: Padding(
           padding: const EdgeInsets.all(12),
-          child: Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
             outerImage,
             const SizedBox(width: 12),
             Expanded(
@@ -4105,9 +4107,49 @@ class _OrdersPageState extends State<OrdersPage> {
               const Icon(Icons.chevron_right_rounded, color: blue)
             ])
           ]),
+          // Manual payment status check for online orders still verifying.
+          if (status == 'payment_pending' &&
+              '${o['paymentMethod'] ?? ''}' == 'upi' &&
+              !widget.adminMode &&
+              !widget.deliveryMode)
+            Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                        onPressed: _checkingPaymentFor == orderId
+                            ? null
+                            : () => _checkPaymentNow(orderId),
+                        icon: const Icon(Icons.refresh, size: 18),
+                        label: Text(
+                            _checkingPaymentFor == orderId
+                                ? 'Verifying payment…'
+                                : 'Check payment status',
+                            style: const TextStyle(fontSize: 12))))),
+        ]),
         ),
       ),
     );
+  }
+
+  Future<void> _checkPaymentNow(String orderId) async {
+    setState(() => _checkingPaymentFor = orderId);
+    try {
+      final result = await Api.verifyCashfreePayment(orderId);
+      if (result['paid'] == true) {
+        if (mounted) _snack(context, 'Payment confirmed for ${result['orderNo'] ?? 'your order'}');
+        await refresh();
+      }
+    } catch (e) {
+      if (mounted) {
+        final message = '$e';
+        _snack(context, message.contains('not completed') || message.contains('pending') || message.contains('verified')
+            ? 'Payment is still being verified. If money was deducted, please do not pay again.'
+            : message);
+      }
+    } finally {
+      if (mounted) setState(() => _checkingPaymentFor = null);
+    }
   }
 
   Widget _statusTimeline(Map o) {
