@@ -62,7 +62,7 @@ FinancialTransaction.schema.index({ transactionType: 1, occurredAt: -1 });
 // (sparse unique) prevents duplicate notifications for the same event.
 export const Notification = mongoose.model('Notification', new mongoose.Schema({
   recipient: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
-  audience: { type: String, enum: ['customer', 'admin'], default: 'customer' },
+  audience: { type: String, enum: ['customer', 'admin', 'delivery'], default: 'customer' },
   title: { type: String, required: true },
   body: { type: String, required: true },
   type: { type: String, default: 'general', index: true },
@@ -70,7 +70,7 @@ export const Notification = mongoose.model('Notification', new mongoose.Schema({
   orderNo: { type: String, default: '' },
   refundReference: { type: String, default: '' },
   amountPaise: { type: Number, min: 0, default: 0 },
-  dedupeKey: { type: String, default: null },
+  dedupeKey: { type: String },
   readAt: { type: Date, default: null },
   createdAt: { type: Date, default: () => new Date(), index: true },
 }));

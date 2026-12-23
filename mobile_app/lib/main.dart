@@ -626,13 +626,8 @@ class Api {
     final v = d is Map ? d['items'] : d;
     return v is List ? v : <dynamic>[];
   }
-  static Future<List<dynamic>> notifications({int limit = 30}) async {
-    final uri = Uri.parse('$apiRoot/notifications')
-        .replace(queryParameters: {'limit': '$limit'});
-    final d = _decode(await http.get(uri, headers: headers));
-    final v = d is Map ? d['items'] : d;
-    return v is List ? v : <dynamic>[];
-  }
+  static Future<PagedResponse> notifications([String? cursor]) =>
+      _fetchPage('$apiRoot/notifications', cursor, query: {'limit': '30'});
   static Future<int> unreadNotificationCount() async {
     final d = _decode(await http
         .get(Uri.parse('$apiRoot/notifications/unread-count'), headers: headers));
@@ -796,15 +791,32 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
 }
 
 final deliveryChanges = ValueNotifier<int>(0);
+final inboxChanges = ValueNotifier<int>(0);
+final unreadUpdates = ValueNotifier<int>(0);
+
 class AppPushNotifications {
+  static VoidCallback? openInbox;
+  static bool registered = false;
+
+  static Future<void> _register(String token) async {
+    if (Api.token == null || openInbox == null) return;
+    _deviceToken = token;
+    registered = false;
+    try {
+      await Api.registerPushToken(token).timeout(const Duration(seconds: 12));
+      if (_deviceToken == token) registered = true;
+    } catch (_) { debugPrint('Device registration failed. Will retry.'); }
+  }
   static bool _initialized = false;
   static String? _deviceToken;
 
   static Future<void> initialize() async {
-    if (!Platform.isAndroid) return;
+    if (!Platform.isAndroid || registered || openInbox == null) return;
     try {
       if (!_initialized) {
         FirebaseMessaging.onMessage.listen((message) {
+          if (Api.token == null || openInbox == null) return;
+          inboxChanges.value++;
           if (['delivery_assigned', 'return_assigned'].contains(message.data['type'])) {
             deliveryChanges.value++;
           }
@@ -812,17 +824,19 @@ class AppPushNotifications {
           if (notification == null) return;
           appScaffoldMessengerKey.currentState?.showSnackBar(SnackBar(
             content: Text(
-              '${notification.title ?? 'New order placed'}\n${notification.body ?? 'A seller placed a new order.'}',
+              '${notification.title ?? 'Order update'}\n${notification.body ?? ''}',
             ),
-            duration: const Duration(seconds: 8),
+            action: SnackBarAction(label: 'View', onPressed: () => openInbox?.call()),
+            duration: const Duration(seconds: 6),
             backgroundColor: navy,
           ));
         });
         FirebaseMessaging.instance.onTokenRefresh.listen((freshToken) {
-          _deviceToken = freshToken;
-          unawaited(Api.registerPushToken(freshToken).catchError((_) {}));
+          unawaited(_register(freshToken));
         });
+        FirebaseMessaging.onMessageOpenedApp.listen((_) => openInbox?.call());
         _initialized = true;
+        if (await FirebaseMessaging.instance.getInitialMessage() != null) openInbox?.call();
       }
       await FirebaseMessaging.instance.requestPermission(
         alert: true,
@@ -831,8 +845,7 @@ class AppPushNotifications {
       );
       final deviceToken = await FirebaseMessaging.instance.getToken();
       if (deviceToken != null) {
-        _deviceToken = deviceToken;
-        await Api.registerPushToken(deviceToken);
+        await _register(deviceToken);
       }
     } catch (error) {
       debugPrint('Push notification setup failed: $error');
@@ -840,11 +853,18 @@ class AppPushNotifications {
   }
 
   static Future<void> unregister() async {
+    openInbox = null;
+    final token = _deviceToken;
+    _deviceToken = null;
+    registered = false;
+    unreadUpdates.value = 0;
+    appScaffoldMessengerKey.currentState?.clearSnackBars();
     if (!Platform.isAndroid) return;
     try {
-      final deviceToken =
-          _deviceToken ?? await FirebaseMessaging.instance.getToken();
-      if (deviceToken != null) await Api.removePushToken(deviceToken);
+      if (token != null) await Api.removePushToken(token).timeout(const Duration(seconds: 5));
+    } catch (_) {}
+    try {
+      await FirebaseMessaging.instance.deleteToken().timeout(const Duration(seconds: 5));
     } catch (_) {}
   }
 }
@@ -1943,7 +1963,51 @@ class DashboardPage extends StatefulWidget {
   State<DashboardPage> createState() => _DashboardPageState();
 }
 
-class _DashboardPageState extends State<DashboardPage> {
+class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserver {
+  Timer? _inboxTimer;
+  bool _inboxOpen = false;
+  int _request = 0;
+
+  Future<void> _showInbox() async {
+    if (!mounted || _inboxOpen || busy) return;
+    _inboxOpen = true;
+    await Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => const NotificationsPage()));
+    _inboxOpen = false;
+    if (mounted) _syncInbox();
+  }
+
+  void _syncInbox({bool login = false}) async {
+    if (!mounted || busy || Api.token == null) return;
+    final request = ++_request;
+    try {
+      final count = await Api.unreadNotificationCount();
+      if (!mounted || busy || request != _request) return;
+      unreadUpdates.value = count;
+      if (login && count > 0 && !_inboxOpen) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('$count unread updates'),
+          action: SnackBarAction(label: 'View', onPressed: _showInbox),
+        ));
+      }
+    } catch (_) {}
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && !busy) {
+      _syncInbox();
+      unawaited(AppPushNotifications.initialize());
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _inboxTimer?.cancel();
+    inboxChanges.removeListener(_syncInbox);
+    if (AppPushNotifications.openInbox == _showInbox) AppPushNotifications.openInbox = null;
+    super.dispose();
+  }
   late Map<String, dynamic> user = Map<String, dynamic>.from(widget.user);
   int tab = 0;
   int dashboardVersion = 0;
@@ -1966,6 +2030,16 @@ class _DashboardPageState extends State<DashboardPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    AppPushNotifications.openInbox = _showInbox;
+    inboxChanges.addListener(_syncInbox);
+    _inboxTimer = Timer.periodic(const Duration(seconds: 45), (_) {
+      if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed && !busy) {
+        _syncInbox();
+        unawaited(AppPushNotifications.initialize());
+      }
+    });
+    _syncInbox(login: true);
     unawaited(AppPushNotifications.initialize());
     SharedPreferences.getInstance().then((prefs) {
       if (mounted) setState(() => newCouponCount = prefs.getInt('new_coupon_count') ?? 0);
@@ -2018,7 +2092,7 @@ class _DashboardPageState extends State<DashboardPage> {
                 delivery: false,
                 onProducts: () => setState(() => tab = 1),
                 onOrders: () => setState(() => tab = 2),
-                onNotifications: () => openPage(const NotificationsPage()),
+                onNotifications: _showInbox,
                 onFinance: () => openPage(const FinancePage()),
                 onRefunds: () => openPage(const RefundsManagementPage()),
                 onReports: () => openPage(const ReportsPage()),
@@ -2039,7 +2113,7 @@ class _DashboardPageState extends State<DashboardPage> {
                 onProducts: () => setState(() => tab = 1),
                 onOrders: delivery ? () => _openDeliveryQueue() : () => setState(() => tab = 2),
                 onReturns: () => _openDeliveryQueue(returns: true),
-                onNotifications: () => setState(() => tab = 0),
+                onNotifications: _showInbox,
                 onFinance: () => setState(() => tab = 0),
                 onReports: () => setState(() => tab = 0),
                 onSettings: () => setState(() => tab = delivery ? 2 : 4),
@@ -2338,13 +2412,19 @@ class _DashboardHomeState extends State<DashboardHome> with WidgetsBindingObserv
                         fontWeight: FontWeight.w900))),
             _userAvatar('${widget.user['name'] ?? ''}'),
             const SizedBox(width: 8),
-            _headerIcon(Icons.notifications_none_rounded,
-                onPressed: widget.onNotifications),
+            _inboxBell(),
             const SizedBox(width: 4),
             _headerIcon(Icons.logout_rounded, onPressed: widget.onLogout),
           ]),
         ),
       );
+
+  Widget _inboxBell() => ValueListenableBuilder<int>(
+    valueListenable: unreadUpdates,
+    builder: (_, count, __) => _headerIcon(Icons.notifications_none_rounded,
+        badge: count > 0 ? (count > 99 ? '99+' : '$count') : null,
+        onPressed: widget.onNotifications),
+  );
 
   Widget _headerIcon(IconData icon, {String? badge, VoidCallback? onPressed}) =>
       Stack(clipBehavior: Clip.none, children: [
@@ -2877,8 +2957,7 @@ class _DashboardHomeState extends State<DashboardHome> with WidgetsBindingObserv
                               color: Colors.white,
                               fontSize: 23,
                               fontWeight: FontWeight.w900))),
-                  _headerIcon(Icons.notifications_none_rounded,
-                      onPressed: widget.onNotifications),
+                  _inboxBell(),
                   const SizedBox(width: 3),
                   _userAvatar(name),
                 ]),
@@ -3029,6 +3108,7 @@ class _DashboardHomeState extends State<DashboardHome> with WidgetsBindingObserv
                                     color: Colors.white,
                                     fontSize: 24,
                                     fontWeight: FontWeight.w900))),
+                        _inboxBell(),
                         _headerIcon(Icons.logout_rounded,
                             onPressed: widget.onLogout),
                       ]),
@@ -5586,27 +5666,37 @@ class _NotificationsPageState extends State<NotificationsPage> {
   List<dynamic> items = [];
   bool loading = true;
   String? error;
+  String? next;
+  int _version = 0;
 
   @override
   void initState() {
     super.initState();
+    inboxChanges.addListener(refresh);
     unawaited(refresh());
   }
 
-  Future<void> refresh() async {
-    setState(() {
-      loading = true;
-      error = null;
-    });
+  @override
+  void dispose() {
+    inboxChanges.removeListener(refresh);
+    super.dispose();
+  }
+
+  Future<void> refresh({bool more = false}) async {
+    if (!mounted) return;
+    final version = ++_version;
+    setState(() { loading = true; error = null; });
     try {
-      final list = await Api.notifications();
-      if (!mounted) return;
+      final page = await Api.notifications(more ? next : null);
+      if (!mounted || version != _version) return;
       setState(() {
-        items = list;
+        items = more ? [...items, ...page.items] : page.items;
+        next = page.hasMore ? page.nextCursor : null;
         loading = false;
       });
+      unreadUpdates.value = page.metadata['unreadCount'] ?? 0;
     } catch (e) {
-      if (mounted) setState(() { error = '$e'; loading = false; });
+      if (mounted && version == _version) setState(() { error = '$e'; loading = false; });
     }
   }
 
@@ -5663,9 +5753,11 @@ class _NotificationsPageState extends State<NotificationsPage> {
                         style: const TextStyle(color: Colors.redAccent))),
               if (!loading && error == null && items.isEmpty)
                 _state('All caught up',
-                    'New return and refund notifications will appear here.',
+                    'Order, payment, return and refund updates will appear here.',
                     icon: Icons.notifications_none_rounded),
               ...items.whereType<Map>().map(_notificationTile).cast<Widget>(),
+              if (next != null && !loading)
+                TextButton(onPressed: () => refresh(more: true), child: const Text('Load older updates')),
             ]),
       ));
 
@@ -5696,13 +5788,11 @@ class _NotificationsPageState extends State<NotificationsPage> {
         subtitle: Padding(
           padding: const EdgeInsets.only(top: 4),
           child: Text(
-              '${m['body'] ?? ''}${amount != null && amount is int && amount > 0 ? '\n${_moneyFmt(amount)}' : ''}',
+              '${m['body'] ?? ''}${amount != null && amount is int && amount > 0 ? '\n${_moneyFmt(amount)}' : ''}\n${_dateTimeLabel(m['createdAt'])}',
               style: const TextStyle(height: 1.35)),
         ),
         isThreeLine: true,
-        trailing: Text(
-            _dateTimeLabel(m['createdAt']) ,
-            style: const TextStyle(fontSize: 11, color: Colors.black38)),
+        trailing: unread ? const Icon(Icons.circle, size: 10, color: blue) : null,
         onTap: () => unawaited(_open(m)),
       ),
     );

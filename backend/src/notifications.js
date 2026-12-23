@@ -27,11 +27,14 @@ function messagingClient() {
 }
 
 export async function registerDevice(userId, token) {
-  await User.updateOne({ _id: userId, role: { $in: ['admin', 'retailer', 'delivery'] } }, { $addToSet: { fcmTokens: token } });
+  // A shared phone must stop receiving updates for its previous account.
+  await User.updateMany({ _id: { $ne: userId }, fcmTokens: token }, { $pull: { fcmTokens: token } });
+  const result = await User.updateOne({ _id: userId, role: { $in: ['admin', 'retailer', 'customer', 'delivery'] } }, { $addToSet: { fcmTokens: token } });
+  if (!result.matchedCount) throw new Error('Device account unavailable');
 }
 
 export async function unregisterDevice(userId, token) {
-  await User.updateOne({ _id: userId, role: { $in: ['admin', 'retailer', 'delivery'] } }, { $pull: { fcmTokens: token } });
+  await User.updateOne({ _id: userId, role: { $in: ['admin', 'retailer', 'customer', 'delivery'] } }, { $pull: { fcmTokens: token } });
 }
 
 const statusLabels = Object.freeze({
@@ -53,7 +56,10 @@ async function sendToUsers(users, notification, data) {
   if (!devices.length) return { sent: 0, reason: 'no-device-registered' };
 
   const messaging = messagingClient();
-  if (!messaging) return { sent: 0, reason: 'firebase-admin-credentials-not-configured' };
+  if (!messaging) {
+    console.warn('Push unavailable: check Firebase Admin credentials');
+    return { sent: 0, reason: 'firebase-admin-credentials-not-configured' };
+  }
 
   let sent = 0;
   for (let i = 0; i < devices.length; i += 500) {
@@ -64,7 +70,7 @@ async function sendToUsers(users, notification, data) {
         tokens: batch.map(({ token }) => token),
         notification,
         data: Object.fromEntries(Object.entries(data).map(([key, value]) => [key, String(value ?? '')])),
-        android: { priority: 'high', notification: { sound: 'default' } },
+        android: { priority: 'high', notification: { sound: 'default', channelId: 'order_updates' } },
       });
     } catch (error) {
       console.error('Firebase notification send failed:', error.message);
@@ -80,6 +86,8 @@ async function sendToUsers(users, notification, data) {
         staleByUser.set(key, [...(staleByUser.get(key) || []), item.token]);
       }
     });
+    if (result.failureCount) console.warn('FCM failures', result.failureCount,
+      [...new Set(result.responses.filter(r => !r.success).map(r => r.error?.code || 'unknown'))]);
     await Promise.all([...staleByUser].map(([userId, tokens]) =>
       User.updateOne({ _id: userId }, { $pull: { fcmTokens: { $in: tokens } } }),
     ));
@@ -87,61 +95,64 @@ async function sendToUsers(users, notification, data) {
   return { sent };
 }
 
-async function notifyRole(role, notification, data) {
-  const users = await User.find({ role, 'fcmTokens.0': { $exists: true } }).select('_id fcmTokens').lean();
-  return sendToUsers(users, notification, data);
-}
-
 export async function notifyAdminsOfNewOrder(order, retailerName) {
-  return notifyRole('admin', {
-    title: 'New order placed',
-    body: `${retailerName || 'A retailer'} placed order ${order.orderNo}`,
-  }, { type: 'new_order', orderId: order._id, orderNo: order.orderNo });
+  return notifyAdmins({
+    title: 'New order placed', order, type: 'new_order',
+    body: (retailerName || 'A buyer') + ' placed order ' + order.orderNo,
+    dedupeKey: 'new_order:' + order._id,
+  });
 }
 
-export async function notifyDeliveryAgent(agentId, order, retailerName, address) {
-  const agent = await User.findOne({ _id: agentId, role: 'delivery', 'fcmTokens.0': { $exists: true } }).select('_id fcmTokens').lean();
-  if (!agent) return { sent: 0, reason: 'no-delivery-device-registered' };
-  return sendToUsers([agent], {
-    title: 'New delivery assigned',
-    body: `${retailerName || 'Retailer'} order ${order.orderNo} • ${address || 'Open order for address'}`,
-  }, { type: 'delivery_assigned', orderId: order._id, orderNo: order.orderNo });
+function stageKey(order, stage) {
+  return [order._id, stage, order.statusHistory?.length || 0].join(':');
+}
+
+export function notifyDeliveryAgent(agentId, order) {
+  return notifyUser(agentId, {
+    audience: 'delivery', title: 'New delivery assigned', order, type: 'delivery_assigned',
+    body: 'Order ' + order.orderNo + ' is assigned to you. Open Deliveries for details.',
+    dedupeKey: stageKey(order, 'delivery_assigned'),
+  });
+}
+
+export function notifyPickupAgentOfReturn(agentId, order) {
+  return notifyUser(agentId, {
+    audience: 'delivery', title: 'Return pickup assigned', order, type: 'return_assigned',
+    body: 'Open Return Orders for pickup details for ' + order.orderNo + '.',
+    dedupeKey: 'pickup:' + order._id + ':' + (order.returnRequest?.events?.length || 0),
+  });
 }
 
 export async function notifyRetailerOfOrderUpdate(order, status) {
-  const retailerId = order.retailer?._id ?? order.retailer;
-  if (!retailerId) return { sent: 0, reason: 'retailer-not-found' };
-  const retailer = await User.findOne({ _id: retailerId, role: 'retailer', 'fcmTokens.0': { $exists: true } }).select('_id fcmTokens').lean();
-  if (!retailer) return { sent: 0, reason: 'no-retailer-device-registered' };
-  const label = orderStatusLabel(status);
-  return sendToUsers([retailer], {
-    title: label,
-    body: `Order ${order.orderNo} is now ${label.toLowerCase()}.`,
-  }, { type: 'order_status', orderId: order._id, orderNo: order.orderNo, status });
+  const online = status === 'confirmed' && order.paymentMethod === 'upi';
+  const title = online ? 'Payment received • Order confirmed'
+    : status === 'assigned' ? 'Order dispatched' : orderStatusLabel(status);
+  return notifyCustomerOfReturnUpdate(order, {
+    title, type: 'order_status', status, dedupeKey: stageKey(order, status),
+    body: order.orderNo + ' • ' + title + (online ? ' • ₹' + (order.totalPaise / 100).toFixed(2) : ''),
+  });
 }
 
-export async function notifyAdminsOfOrderUpdate(order, status) {
-  const label = orderStatusLabel(status);
-  return notifyRole('admin', {
-    title: 'Delivery update',
-    body: `Order ${order.orderNo} is now ${label.toLowerCase()}.`,
-  }, { type: 'order_status', orderId: order._id, orderNo: order.orderNo, status });
+export async function notifyCashCollected(order) {
+  if (order.paymentMethod !== 'cod' || !order.cashCollection?.confirmed) return;
+  const amount = order.cashCollection.amountPaise;
+  const event = {
+    title: 'Cash payment received', type: 'cash_collected', order,
+    body: '₹' + (amount / 100).toFixed(2) + ' collected for order ' + order.orderNo + '.',
+    dedupeKey: 'cash_collected:' + order._id,
+  };
+  await Promise.all([notifyCustomerOfReturnUpdate(order, event), notifyAdmins(event)]);
 }
 
-export async function notifyPickupAgentOfReturn(agentId, order, retailerName, address) {
-  const agent = await User.findOne({ _id: agentId, role: 'delivery', 'fcmTokens.0': { $exists: true } }).select('_id fcmTokens').lean();
-  if (!agent) return { sent: 0, reason: 'no-delivery-device-registered' };
-  return sendToUsers([agent], {
-    title: 'Return pickup assigned',
-    body: `${retailerName || 'Customer'} • Order ${order.orderNo} • ${address || 'Open order for address'}`,
-  }, { type: 'return_assigned', orderId: order._id, orderNo: order.orderNo });
+export function notifyAdminsOfOrderUpdate(order, status) {
+  return notifyAdmins({ title: 'Delivery update', type: 'order_status', order, status,
+    body: order.orderNo + ' • ' + orderStatusLabel(status),
+    dedupeKey: stageKey(order, status) });
 }
 
-export async function notifyAdminsOfReturnUpdate(order, label) {
-  return notifyRole('admin', {
-    title: 'Return update',
-    body: `Order ${order.orderNo}: ${label}.`,
-  }, { type: 'return_status', orderId: order._id, orderNo: order.orderNo, status: label });
+export function notifyAdminsOfReturnUpdate(order, label) {
+  return notifyAdmins({ title: 'Return update', type: 'return_status', order,
+    body: order.orderNo + ' • ' + label, dedupeKey: 'return:' + order._id + ':' + label });
 }
 
 // ---------------------------------------------------------------------------
@@ -164,41 +175,44 @@ async function persistNotification({ userId, audience, title, body, type, order,
       ...(dedupeKey ? { dedupeKey: `${dedupeKey}:${userId}` } : {}),
     });
   } catch (error) {
-    if (error?.code === 11000) return; // duplicate suppressed
+    if (error?.code === 11000) return false; // duplicate suppressed
     console.error('In-app notification write failed:', error.message);
   }
 }
 
-/** Sends FCM push + persists an in-app notification for a single user. */
-export async function notifyUser(userId, { title, body, type = 'general', order = null, amountPaise = 0, refundReference = '', dedupeKey = null }) {
-  const [user] = await User.find({ _id: userId, 'fcmTokens.0': { $exists: true } }).select('_id fcmTokens').lean().catch(() => []);
-  const push = user
-    ? sendToUsers([user], { title: String(title).slice(0, 120), body: String(body).slice(0, 300) }, { type, orderId: order?._id, orderNo: order?.orderNo })
-    : Promise.resolve({ sent: 0, reason: 'no-device-registered' });
-  await Promise.all([
-    push,
-    persistNotification({ userId, audience: 'customer', title, body, type, order, amountPaise, refundReference, dedupeKey }),
-  ]);
-  return push;
+async function deliver(user, event) {
+  return sendToUsers([user], { title: event.title, body: event.body }, {
+    type: event.type || 'general', orderId: event.order?._id,
+    orderNo: event.order?.orderNo, status: event.status,
+  });
 }
 
-/** Sends FCM push + persists in-app notifications for every admin. */
-export async function notifyAdmins({ title, body, type = 'general', order = null, amountPaise = 0, refundReference = '', dedupeKey = null }) {
-  const admins = await User.find({ role: 'admin' }).select('_id fcmTokens').lean().catch(() => []);
-  await Promise.all(admins.map((admin) =>
-    persistNotification({ userId: admin._id, audience: 'admin', title, body, type, order, amountPaise, refundReference, dedupeKey }),
-  ));
-  return notifyRole('admin', {
-    title: String(title).slice(0, 120),
-    body: String(body).slice(0, 300),
-  }, { type, orderId: order?._id, orderNo: order?.orderNo });
+export async function notifyUser(userId, event) {
+  const audience = event.audience || 'customer';
+  const saved = await persistNotification({ ...event, userId, audience });
+  if (saved === false) return { sent: 0, reason: 'duplicate' };
+  const users = await User.find({ _id: userId, accountStatus: 'active', 'fcmTokens.0': { $exists: true } })
+    .select('_id fcmTokens').lean().catch(() => []);
+  const deviceOwner = users.find(user => String(user._id) === String(userId));
+  return deliver(deviceOwner || { _id: userId }, event);
+}
+
+export async function notifyAdmins(event) {
+  const admins = await User.find({ role: 'admin', accountStatus: 'active' })
+    .select('_id fcmTokens').lean().catch(() => []);
+  const results = await Promise.all(admins.map(async user => {
+    const saved = await persistNotification({ ...event, userId: user._id, audience: 'admin' });
+    if (saved === false) return { sent: 0 };
+    return deliver(user, event);
+  }));
+  return { sent: results.reduce((sum, r) => sum + r.sent, 0) };
 }
 
 /** Customer-facing return/refund notification (retailer or customer role). */
-export async function notifyCustomerOfReturnUpdate(order, { title, body, type = 'return_status', amountPaise = 0, refundReference = '', dedupeKey = null }) {
+export async function notifyCustomerOfReturnUpdate(order, event) {
   const customerId = order?.retailer?._id ?? order?.retailer;
   if (!customerId) return { sent: 0, reason: 'customer-not-found' };
-  return notifyUser(customerId, { title, body, type, order, amountPaise, refundReference, dedupeKey });
+  return notifyUser(customerId, { type: 'return_status', ...event, order });
 }
 
 /** Admin-facing refund lifecycle notification. */

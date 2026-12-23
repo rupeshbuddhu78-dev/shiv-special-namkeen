@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import mongoose from 'mongoose';
 import { app } from '../src/app.js';
-import { User, Order } from '../src/models.js';
+import { User, Order, Notification } from '../src/models.js';
 import { token } from '../src/auth.js';
 
 async function withServer(run) {
@@ -154,12 +154,11 @@ test('dispatch edits check the prior partner and notify only the replacement del
   const prior = id(), order = {_id:id(),orderNo:'TEST',retailer:null};
   const targets = [];
   t.mock.method(User, 'findById', async () => admin);
-  t.mock.method(User, 'findOne', query => {
-    if (query['fcmTokens.0']) {
-      targets.push(String(query._id));
-      return {select(){return this},lean:async()=>null};
-    }
-    return next;
+  t.mock.method(User, 'findOne', () => next);
+  t.mock.method(User, 'find', () => ({select(){return this},lean:async()=>[]}));
+  t.mock.method(Notification, 'create', async record => {
+    assert.equal(record.type, 'delivery_assigned');
+    targets.push(String(record.recipient));
   });
   let current=String(prior);
   t.mock.method(Order, 'findOneAndUpdate', (filter,update) => ({

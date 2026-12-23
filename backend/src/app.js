@@ -14,7 +14,7 @@ import { User, Product, Order, OtpChallenge, Coupon, AppSetting, ScratchCoupon, 
 import { auth, allow, hash, compare, token } from './auth.js';
 import { config } from './config.js';
 import { cashfreeCredentialsPresent } from './cashfree-config.js';
-import { notifyAdminsOfNewOrder, notifyAdminsOfOrderUpdate, notifyAdminsOfReturnUpdate, notifyDeliveryAgent, notifyPickupAgentOfReturn, notifyRetailerOfOrderUpdate, notifyCustomerOfReturnUpdate, notifyAdminsOfRefundEvent, registerDevice, unregisterDevice } from './notifications.js';
+import { notifyCashCollected, notifyAdminsOfNewOrder, notifyAdminsOfOrderUpdate, notifyAdminsOfReturnUpdate, notifyDeliveryAgent, notifyPickupAgentOfReturn, notifyRetailerOfOrderUpdate, notifyCustomerOfReturnUpdate, notifyAdminsOfRefundEvent, registerDevice, unregisterDevice } from './notifications.js';
 import { createOrderNumber } from './order-number.js';
 import { scratchOfferForPayment } from './scratch-offers.js';
 import { createOtpSendHandler } from './otp-send-handler.js';
@@ -270,7 +270,7 @@ const approvedDelivery = (req, res, next) => {
 };
 
 app.post('/api/auth/logout', auth, async (req, res) => {
-  await User.updateOne({ _id: req.user.sub }, { $inc: { sessionVersion: 1 } });
+  await User.updateOne({ _id: req.user.sub }, { $inc: { sessionVersion: 1 }, $set: { fcmTokens: [] } });
   res.json({ ok: true });
 });
 app.put('/api/notifications/token', auth, allow('admin', 'retailer', 'customer', 'delivery'), async (req, res) => {
@@ -1425,6 +1425,7 @@ app.post('/api/orders', auth, allow('retailer', 'customer'), async (req, res) =>
     let scratchCoupon = null;
     if (body.paymentMethod === 'cod') {
       scratchCoupon = await createScratchCouponForOrder(order);
+      notifyRetailerOfOrderUpdate(order, 'confirmed').catch(e => console.error('Confirmation alert failed:', e.message));
       await notifyAdminsOfNewOrder(order, req.account.name).then((result) => {
       if (!result.sent && result.reason) console.warn(`Order push not sent: ${result.reason}`);
       }).catch((error) => console.error('Order push failed:', error.message));
@@ -1657,6 +1658,7 @@ app.patch('/api/orders/:id/status', auth, allow('admin', 'delivery'), approvedDe
         .then((result) => { if (!result.sent && result.reason) console.warn(`Admin delivery-update push not sent: ${result.reason}`); })
         .catch((error) => console.error('Admin delivery-update notification failed:', error.message)));
     }
+    if (status === 'delivered') pushes.push(notifyCashCollected(order).catch(e => console.error('Cash alert failed:', e.message)));
     await Promise.all(pushes);
     res.json(order);
   } catch (error) {
@@ -1699,6 +1701,7 @@ app.patch('/api/orders/:id/cod-collection', auth, allow('admin', 'delivery'), ap
       occurredAt: confirmed.confirmedAt,
     }).catch((e) => console.error('COD ledger entry failed:', e.message));
     await recordPaymentAudit({ entity: 'payment', entityRef: order.orderNo, action: 'cod_collection_confirmed', to: 'payment_success', amountPaise: collectedPaise, source: 'delivery', actorId: req.user.sub, details: 'COD cash collection explicitly confirmed' }).catch(() => {});
+    notifyCashCollected(updated).catch(e => console.error('COD collection alert failed:', e.message));
     res.json({ ok: true, cashCollection: updated.cashCollection });
   } catch (error) {
     res.status(400).json({ error: error.message });
@@ -1778,7 +1781,7 @@ app.patch('/api/orders/:id/return/assign', auth, allow('admin'), async (req, res
   notifyCustomerOfReturnUpdate(o, {
     title: 'Pickup assigned',
     body: `A delivery partner will pick up your return for order #${o.orderNo}.`,
-    type: 'pickup_assigned', dedupeKey: `pickup_assigned:${o._id}:${agent._id}`,
+    type: 'pickup_assigned', dedupeKey: `pickup_assigned:${o._id}:${agent._id}:${o.returnRequest.events.length}`,
   }).catch((e) => console.error('Pickup assignment customer notification failed:', e.message));
   res.json(o);
 });

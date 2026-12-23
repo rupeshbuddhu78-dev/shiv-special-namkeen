@@ -2,7 +2,7 @@ import { Order, Product, ScratchCoupon, User } from '../models.js';
 import { PaymentTransaction, recordPaymentAudit } from './models.js';
 import { createCashfreeClient, CashfreeError } from './cashfree-client.js';
 import { createScratchCouponForOrder } from '../scratch-coupon-creation.js';
-import { notifyAdminsOfNewOrder } from '../notifications.js';
+import { notifyAdminsOfNewOrder, notifyRetailerOfOrderUpdate, notifyCustomerOfReturnUpdate } from '../notifications.js';
 import { recordFinancialEvent } from '../finance.js';
 import { randomBytes } from 'node:crypto';
 
@@ -239,6 +239,7 @@ export async function confirmOnlinePayment({ orderId, orderNumber, actorId = nul
     console.error('Payment side effects failed:', error.message);
   }
   fireAdminNotification(paidOrder);
+  notifyRetailerOfOrderUpdate(paidOrder, 'confirmed').catch(e => console.error('Payment alert failed:', e.message));
 
   return { status: 'confirmed', order: paidOrder, orderNo: paidOrder.orderNo, scratchCoupon, paymentStatus: gatewayStatus };
 }
@@ -263,6 +264,11 @@ export async function releasePendingOrder({ order, terminalStatus, source, actor
     $set: { paymentStatus, reconciliationStatus: 'reconciled', lastCheckedAt: new Date(), failureReason: `order ${terminalStatus}` },
   });
   await recordPaymentAudit({ entity: 'payment', entityRef: deleted.orderNo, action: 'payment_released', from: 'payment_pending', to: paymentStatus, amountPaise: deleted.totalPaise, source, actorId });
+  notifyCustomerOfReturnUpdate(deleted, {
+    type: paymentStatus, title: 'Payment ' + terminalStatus,
+    body: 'Order ' + deleted.orderNo + ' was not confirmed.',
+    dedupeKey: 'payment_released:' + deleted._id,
+  }).catch(e => console.error('Payment status alert failed:', e.message));
   return { released: true, paymentStatus };
 }
 
