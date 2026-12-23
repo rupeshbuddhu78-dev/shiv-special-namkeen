@@ -123,7 +123,7 @@ async function fetchSuccessfulGatewayPayments(orderNo, client) {
 
 async function flagDuplicatePayments(order, detectedPaymentId, client) {
   const payments = await fetchSuccessfulGatewayPayments(order.orderNo, client);
-  const ids = payments.map((p) => String(p?.payment_id || p?.cf_payment_id || '')).filter(Boolean);
+  const ids = payments.map((p) => String(p?.cf_payment_id || p?.payment_id || '')).filter(Boolean);
   if (ids.length <= 1 && !detectedPaymentId) return;
   const knownIds = [...new Set([detectedPaymentId, ...ids].filter(Boolean))];
   if (knownIds.length <= 1) return;
@@ -201,8 +201,9 @@ export async function confirmOnlinePayment({ orderId, orderNumber, actorId = nul
   }
 
   const payments = await fetchSuccessfulGatewayPayments(order.orderNo, client);
-  const confirmedPaymentId = gatewayPaymentId
-    || String(payments.find((p) => String(p.payment_status || p.status).toUpperCase() === 'SUCCESS')?.payment_id || '');
+  const ids = payments.map(p => String(p.cf_payment_id || p.payment_id || '')).filter(Boolean);
+  const confirmedPaymentId = ids.includes(String(gatewayPaymentId)) ? String(gatewayPaymentId)
+    : ids[0] || gatewayPaymentId || '';
   await markTransaction(
     { internalOrderId: order._id, paymentStatus: { $in: ['payment_pending', 'payment_processing'] } },
     {

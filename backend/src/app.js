@@ -1,3 +1,4 @@
+import { partnerReport } from './partner-report.js';
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -97,7 +98,7 @@ const profile = (user) => ({
   avatarUrl: user.avatarUrl || '',
   role: user.role,
   area: user.area || '',
-  state: user.state || '', district: user.district || '', block: user.block || '',
+  city: user.city || '', state: user.state || '', district: user.district || '', block: user.block || '',
   latitude: user.latitude ?? null,
   longitude: user.longitude ?? null,
   locationUpdatedAt: user.locationUpdatedAt || null,
@@ -115,7 +116,7 @@ export const phoneSchema = z.string().transform(normalizePhone)
 const locationSchema = z.object({ latitude: z.number().finite().min(-90).max(90), longitude: z.number().finite().min(-180).max(180) });
 const registrationSchema = z.object({
   name: z.string().trim().min(2), phone: phoneSchema, phoneVerificationToken: z.string().min(32), address: z.string().max(1000).optional(),
-  password: z.string().min(6), avatarUrl: cloudinaryUrl.or(z.literal('')).optional(), area: serviceAreaSchema.optional(), state: z.string().trim().min(2).max(80).optional(), district: z.string().trim().min(2).max(100).optional(), block: z.string().trim().min(2).max(100).optional(),
+  password: z.string().min(6), avatarUrl: cloudinaryUrl.or(z.literal('')).optional(), city:z.string().trim().max(100).optional(), area: serviceAreaSchema.optional(), state: z.string().trim().min(2).max(80).optional(), district: z.string().trim().min(2).max(100).optional(), block: z.string().trim().min(2).max(100).optional(),
   latitude: z.number().finite().min(-90).max(90).optional(), longitude: z.number().finite().min(-90).max(90).optional(),
   location: locationSchema.optional(), role: z.enum(['retailer', 'customer', 'delivery']).default('retailer'),
 }).superRefine((value, ctx) => {
@@ -438,6 +439,7 @@ for (const [action, approvalStatus] of [['approve','approved'],['reject','reject
 }
 app.get('/api/locations', async (_,res)=>{ const s=await AppSetting.findOne({key:'locations'}).lean(); res.json({locations:s?s.locations:DEFAULT_LOCATIONS, source:s?'admin':'lgd', observedOn:'2026-12-08'}); });
 app.put('/api/admin/locations', auth, allow('admin'), async (req,res)=>{ try { const locations=z.array(z.object({state:z.string().trim().min(2),enabled:z.boolean(),districts:z.array(z.object({name:z.string().trim().min(2),enabled:z.boolean(),blocks:z.array(z.object({name:z.string().trim().min(1),enabled:z.boolean()}))}))})).parse(req.body?.locations); const setting=await AppSetting.findOneAndUpdate({key:'locations'},{$set:{locations}},{upsert:true,returnDocument:'after'}); res.json({locations:setting.locations}); } catch(e){res.status(400).json({error:e.message});} });
+app.get('/api/admin/delivery-accounts/:id/history', auth, allow('admin'), partnerReport);
 app.get('/api/admin/delivery-accounts', auth, allow('admin'), async (req, res) => {
   const pagination = parsePagination(req);
   if (pagination?.error) return res.status(400).json({ error: pagination.error });
@@ -490,7 +492,9 @@ app.get('/api/admin/delivery-accounts/:id/details', auth, allow('admin'), async 
 app.patch('/api/admin/delivery-accounts/:id/profile', auth, allow('admin'), async (req, res) => {
   if (!/^[a-f\d]{24}$/i.test(req.params.id)) return res.status(400).json({ error: 'Invalid delivery account ID' });
   try {
-    const body = adminAccountUpdateSchema.parse(req.body);
+    const {city,...rest}=req.body;
+    const body=city===undefined || Object.keys(rest).length ? adminAccountUpdateSchema.parse(rest) : {};
+    if(city!==undefined) body.city=z.string().trim().max(100).parse(city);
     const account = await User.findOne({ _id: req.params.id, role: 'delivery', accountStatus: { $ne: 'deleted' } });
     if (!account) return res.status(404).json({ error: 'Delivery account not found' });
     Object.assign(account, body);
@@ -1423,7 +1427,7 @@ app.patch('/api/orders/:id/dispatch', auth, allow('admin'), async (req, res) => 
     if (!order) return res.status(404).json({ error: 'Order is not ready for dispatch or was already cancelled.' });
     order.deliveryAgent = agent._id;
     order.status = 'assigned';
-    order.statusHistory.push({ status: 'assigned', note: note || `Assigned to ${agent.name} (${agent.area || 'area not set'})`, changedBy: req.user.sub, at: new Date() });
+    order.statusHistory.push({ partner: agent._id, status: 'assigned', note: note || `Assigned to ${agent.name} (${agent.area || 'area not set'})`, changedBy: req.user.sub, at: new Date() });
     await order.save();
     await Promise.all([
       notifyDeliveryAgent(agent._id, order, order.retailer?.name, order.retailer?.address)
@@ -1736,7 +1740,7 @@ app.patch('/api/orders/:id/return/assign', auth, allow('admin'), async (req, res
   if (!agent) return res.status(409).json({ error: 'Selected delivery partner is not approved or active' });
   const o = await Order.findOneAndUpdate(
     { _id: req.params.id, 'returnRequest.status': 'accepted' },
-    { $set: { 'returnRequest.pickupAgent': agent._id }, $push: { 'returnRequest.events': { status: 'pickup_assigned', note: `Pickup assigned to ${agent.name}`, by: req.user.sub, at: new Date() } } },
+    { $set: { 'returnRequest.pickupAgent': agent._id }, $push: { 'returnRequest.events': { partner: agent._id, status: 'pickup_assigned', note: `Pickup assigned to ${agent.name}`, by: req.user.sub, at: new Date() } } },
     { returnDocument: 'after' },
   ).populate('retailer', 'name phone address area');
   if (!o) return res.status(409).json({ error: 'Return must be accepted before pickup assignment' });

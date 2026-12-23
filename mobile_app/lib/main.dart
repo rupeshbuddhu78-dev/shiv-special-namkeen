@@ -1440,6 +1440,7 @@ class _RegistrationPageState extends State<RegistrationPage> {
   final name = TextEditingController(), phone = TextEditingController();
   final address = TextEditingController();
   final password = TextEditingController(), otp = TextEditingController();
+  String partnerCity = '';
   String role = 'retailer', area = '', stateName = '', districtName = '';
   List<dynamic> locationOptions = const [];
   @override
@@ -1690,6 +1691,7 @@ class _RegistrationPageState extends State<RegistrationPage> {
         'role': role,
         if (area.isNotEmpty) 'area': area,
         if (stateName.isNotEmpty) 'state': stateName,
+        if (role == 'delivery') 'city': partnerCity,
         if (districtName.isNotEmpty) 'district': districtName,
         if (area.isNotEmpty) 'block': area,
         if (latitude != null && longitude != null) 'latitude': latitude,
@@ -1850,6 +1852,9 @@ class _RegistrationPageState extends State<RegistrationPage> {
                             area = '';
                           })),
               const SizedBox(height: 12),
+              if (role == 'delivery')
+                TextFormField(maxLength: 100, onChanged: (v) => partnerCity = v.trim(),
+                    decoration: const InputDecoration(labelText: 'City / town (optional)')),
               DropdownButtonFormField<String>(
                   value:
                       _blockOptions.any((e) => e['name'] == area) ? area : null,
@@ -4768,16 +4773,8 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
       _snack(context, 'No approved delivery partner available');
       return;
     }
-    final agent = await showModalBottomSheet<Map>(
-        context: context,
-        builder: (c) => ListView(children: [
-              for (final a in available)
-                ListTile(
-                    title: Text('${a['name']}'),
-                    subtitle: Text('${a['area'] ?? ''}'),
-                    onTap: () => Navigator.pop(c, Map<String, dynamic>.from(a)))
-            ]));
-    if (agent == null) return;
+    final agent = await choosePartner(context, available);
+    if (agent == null || !mounted) return;
     setState(() => busy = true);
     try {
       await Api.assignReturn(orderId, '${agent['id'] ?? agent['_id']}');
@@ -5050,41 +5047,7 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
       _snack(context, 'No approved active delivery partner is available.');
       return;
     }
-    final selected = await showModalBottomSheet<Map>(
-        context: context,
-        showDragHandle: true,
-        builder: (c) => SafeArea(
-                child: ListView(
-                    padding: const EdgeInsets.all(16),
-                    shrinkWrap: true,
-                    children: [
-                  const Text('Assign delivery partner',
-                      style: TextStyle(
-                          color: navy,
-                          fontSize: 20,
-                          fontWeight: FontWeight.w900)),
-                  const SizedBox(height: 5),
-                  const Text(
-                      'Choose who will deliver this order. The selected partner will receive a notification.',
-                      style: TextStyle(color: Colors.black54)),
-                  const SizedBox(height: 12),
-                  for (final a in available)
-                    Card(
-                        child: ListTile(
-                            leading: const CircleAvatar(
-                                backgroundColor: Color(0xFFEAF2FF),
-                                child:
-                                    Icon(Icons.delivery_dining, color: blue)),
-                            title: Text('${a['name'] ?? 'Delivery partner'}',
-                                style: const TextStyle(
-                                    fontWeight: FontWeight.w800)),
-                            subtitle: Text(
-                                '${a['area'] ?? 'Area not set'}\n${a['address'] ?? 'Address not set'}'),
-                            isThreeLine: true,
-                            trailing: const Icon(Icons.chevron_right),
-                            onTap: () =>
-                                Navigator.pop(c, Map<String, dynamic>.from(a))))
-                ])));
+    final selected = await choosePartner(context, available);
     if (selected == null || !mounted) return;
     setState(() => busy = true);
     try {
@@ -8416,6 +8379,7 @@ class _AdminDeliveryDetailPageState extends State<AdminDeliveryDetailPage> {
   final name = TextEditingController(),
       phone = TextEditingController(),
       address = TextEditingController(),
+      city = TextEditingController(),
       area = TextEditingController();
   bool editing = false, saving = false;
   Map<String, dynamic> account = {};
@@ -8426,6 +8390,7 @@ class _AdminDeliveryDetailPageState extends State<AdminDeliveryDetailPage> {
       name.text = '${account['name'] ?? ''}';
       phone.text = '${account['phone'] ?? ''}';
       address.text = '${account['address'] ?? ''}';
+      city.text = (account['city'] ?? '').toString();
       area.text = '${account['area'] ?? ''}';
     }
     return page;
@@ -8442,6 +8407,7 @@ class _AdminDeliveryDetailPageState extends State<AdminDeliveryDetailPage> {
     name.dispose();
     phone.dispose();
     address.dispose();
+    city.dispose();
     area.dispose();
     feed.dispose();
     super.dispose();
@@ -8469,7 +8435,8 @@ class _AdminDeliveryDetailPageState extends State<AdminDeliveryDetailPage> {
         'name': name.text.trim(),
         'phone': phone.text.trim(),
         'address': address.text.trim(),
-        'area': area.text.trim()
+        'city': city.text.trim(),
+        if (area.text.trim() != (account['area'] ?? '')) 'area': area.text.trim()
       });
       if (mounted) {
         setState(() {
@@ -8598,6 +8565,11 @@ class _AdminDeliveryDetailPageState extends State<AdminDeliveryDetailPage> {
                             ]),
                             Text(
                                 '${summary['orderCount'] ?? 0} assignments • ${summary['activeCount'] ?? 0} active • ${summary['deliveredCount'] ?? 0} delivered'),
+                            FilledButton.icon(
+                              icon: const Icon(Icons.history),
+                              label: const Text('Delivery & pickup history'),
+                              onPressed: () => Navigator.push(context, MaterialPageRoute(
+                                  builder: (_) => PartnerHistory(widget.id)))),
                             if (!inactive)
                               Wrap(spacing: 6, children: [
                                 if (account['approvalStatus'] != 'approved')
@@ -8655,6 +8627,8 @@ class _AdminDeliveryDetailPageState extends State<AdminDeliveryDetailPage> {
                                   decoration: const InputDecoration(
                                       labelText: 'Address'),
                                   maxLines: 2),
+                              TextFormField(controller: city, maxLength: 100,
+                                  decoration: const InputDecoration(labelText: 'City / town')),
                               TextFormField(
                                   controller: area,
                                   decoration: const InputDecoration(
@@ -9136,4 +9110,128 @@ class _RetailerOrderCard extends StatelessWidget {
       ],
     ));
   }
+}
+
+Future<Map?> choosePartner(BuildContext context, List<Map> agents) {
+  const fields = ['state', 'district', 'city', 'block'];
+  const labels = ['State', 'District', 'City', 'Block'];
+  final selected = List.filled(4, '');
+  var search = '';
+  String field(Map a, String k) => (a[k] ?? '').toString().trim();
+  String location(Map a) => [...fields, 'area'].map((k) => field(a,k))
+      .where((v) => v.isNotEmpty).toSet().join(' · ');
+  return showModalBottomSheet<Map>(
+    context: context, isScrollControlled: true, useSafeArea: true,
+    builder: (sheet) => StatefulBuilder(builder: (ctx, update) {
+      var rows = agents;
+      final filters = <Widget>[];
+      for (int i = 0; i < fields.length; i++) {
+        final key = fields[i];
+        final values = rows.map((a) => field(a,key)).where((v) => v.isNotEmpty).toSet().toList()..sort();
+        filters.add(SizedBox(width: (MediaQuery.sizeOf(ctx).width.clamp(0, 580) - 48) / 2,
+          child: DropdownButton<String>(
+            value: selected[i], isExpanded: true,
+            items: [for (final v in ['', ...values])
+              DropdownMenuItem(value: v, child: Text(v.isEmpty ? labels[i] + ' (all)' : v,
+                overflow: TextOverflow.ellipsis))],
+            onChanged: (v) => update(() {
+              selected[i] = v ?? '';
+              for (var j = i+1; j < fields.length; j++) { selected[j] = ''; }
+            }))));
+        if (selected[i].isNotEmpty) {
+          rows = rows.where((a) => field(a,key) == selected[i]).toList();
+        }
+      }
+      rows = rows.where((a) => [a['name'], a['phone'], location(a)]
+          .join(' ').toLowerCase().contains(search)).toList();
+      return Padding(padding: EdgeInsets.fromLTRB(16, 8, 16, MediaQuery.viewInsetsOf(ctx).bottom),
+        child: SizedBox(height: MediaQuery.sizeOf(ctx).height * .8,
+          child: ListView(children: [
+            Text('Choose a partner (${rows.length})', style: Theme.of(ctx).textTheme.titleLarge),
+            TextField(decoration: const InputDecoration(labelText: 'Name, mobile or location'),
+              onChanged: (v) => update(() => search = v.trim().toLowerCase())),
+            Wrap(spacing: 8, children: filters),
+            if (rows.isEmpty) const Text('No matching partners. Try clearing a filter.'),
+            for (final a in rows) ListTile(title: Text(field(a,'name')),
+              subtitle: Text([field(a,'phone'),location(a)].join(' · ')),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.pop(sheet, a)),
+          ])));
+    }));
+}
+
+class PartnerHistory extends StatefulWidget {
+  const PartnerHistory(this.id, {super.key});
+  final String id;
+  @override
+  State<PartnerHistory> createState() => _PartnerHistoryState();
+}
+
+class _PartnerHistoryState extends State<PartnerHistory> {
+  DateTimeRange? range;
+  int page = 1;
+  late Future<Map> request;
+  String date(DateTime d) => d.toIso8601String().substring(0,10);
+  String stamp(dynamic v) => DateTime.parse(v.toString()).toUtc()
+      .add(const Duration(minutes:330)).toIso8601String().substring(0,16).replaceFirst('T',' ');
+  String amount(num? p) => '₹${((p ?? 0)/100).toStringAsFixed(2)}';
+  Future<Map> fetch() async {
+    final uri = Uri.parse('$apiRoot/admin/delivery-accounts/${widget.id}/history')
+        .replace(queryParameters: {'page': '$page', if (range != null) ...{
+          'from': date(range!.start), 'to': date(range!.end)}});
+    return Api._decode(await http.get(uri, headers: Api.headers)
+        .timeout(const Duration(seconds: 30))) as Map;
+  }
+  @override
+  void initState() {
+    super.initState();
+    request = fetch();
+  }
+  void load(int n) => setState(() { page = n; request = fetch(); });
+  Future<void> pick() async {
+    final d = await showDateRangePicker(context: context, initialDateRange: range,
+      firstDate: DateTime(2000), lastDate: DateTime(2100));
+    if (mounted && d != null) { range = d; load(1); }
+  }
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Partner history')),
+    body: SafeArea(child: Column(children: [
+      Wrap(children: [
+        TextButton(onPressed: pick, child: Text(range == null ? 'Choose dates (IST)' :
+            '${date(range!.start)} – ${date(range!.end)}')),
+        TextButton(onPressed: () { range = null; load(1); }, child: const Text('All time')),
+      ]),
+      Expanded(child: FutureBuilder<Map>(future: request, builder: (context,snap) {
+        if (snap.connectionState != ConnectionState.done) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        if (snap.hasError) {
+          return Center(child: TextButton(onPressed: () => load(page), child: const Text('Could not load. Retry')));
+        }
+        final data = snap.data!, s = data['summary'] as Map;
+        return ListView(key: ValueKey(request), padding: const EdgeInsets.all(16), children: [
+          Text(data['name'].toString(), style: Theme.of(context).textTheme.titleLarge),
+          Text("Delivered ${s['deliveries']}   •   Picked up ${s['pickups']}   •   Open ${s['pending']}"),
+          Text("COD confirmed by partner   ${amount(s['codPaise'])}"),
+          const Text('Activity in IST. Open counts current tasks assigned in this period.'),
+          if (s['total'] == 0) const Text('No activity.'),
+          for (final r in data['items'] as List)
+            Card(child: ListTile(
+              title: Text("${r['kind']}  #${r['orderNo']}"),
+              subtitle: Text([
+                "${r['status']} · ${r['method']} · Order ${amount(r['amount'])}",
+                if (r['assigned'] != null) "Assigned ${stamp(r['assigned'])}",
+                if (r['done'] != null) "Completed ${stamp(r['done'])}",
+                if (r['end'] != null) "Updated ${stamp(r['end'])}",
+                if (r['codPaise'] > 0) "Collected ${amount(r['codPaise'])}",
+              ].join('\n')))),
+          Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+            TextButton(onPressed: page > 1 ? () => load(page-1) : null, child: const Text('Previous')),
+            Text('$page'),
+            TextButton(onPressed: data['hasMore'] == true ? () => load(page+1) : null, child: const Text('Next')),
+          ]),
+        ]);
+      })),
+    ])));
 }

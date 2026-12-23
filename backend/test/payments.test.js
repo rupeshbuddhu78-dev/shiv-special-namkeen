@@ -132,6 +132,7 @@ test('confirmOnlinePayment verifies amount, currency and confirms exactly once',
     patch(Order, 'findOneAndUpdate', recording(orderUpdates, async () => ({ ...pendingOrder, status: 'confirmed' })));
     patch(PaymentTransaction, 'updateOne', recording(txUpdates));
     const client = stubClient(async () => ({ ...paidGatewayOrder }));
+    client.request = async () => [{cf_payment_id:'12376123',payment_status:'SUCCESS',payment_amount:499,payment_currency:'INR'}];
 
     const result = await confirmOnlinePayment({ orderId: 'order-id-1', source: 'verify', client });
     assert.equal(result.status, 'confirmed');
@@ -139,6 +140,7 @@ test('confirmOnlinePayment verifies amount, currency and confirms exactly once',
     // Exactly one atomic payment_pending -> confirmed transition.
     assert.equal(orderUpdates.length, 1);
     assert.equal(orderUpdates[0][1].$set.status, 'confirmed');
+    assert.ok(txUpdates.some(args=>args[1].$set.cashfreePaymentId==='12376123'));
     // Transaction is marked success with reconciliation closed.
     assert.ok(txUpdates.some((args) => args[1].$set.paymentStatus === 'payment_success' && args[1].$set.reconciliationStatus === 'reconciled'));
   } finally { restoreAll(); }

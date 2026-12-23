@@ -80,7 +80,7 @@ function sanitizePayload(parsed) {
   return {
     type: String(parsed?.type || 'UNKNOWN').slice(0, 60),
     order: { order_id: str(order.order_id), order_status: str(order.order_status), order_amount: str(order.order_amount) },
-    payment: { payment_id: str(payment.payment_id || payment.cf_payment_id), payment_status: str(payment.payment_status || payment.status) },
+    payment: { payment_id: str(payment.cf_payment_id || payment.payment_id), payment_status: str(payment.payment_status || payment.status) },
     refund: {
       refund_id: str(refund.refund_id),
       cf_refund_id: str(refund.cf_refund_id),
@@ -174,7 +174,7 @@ async function processWebhookEvent(parsed, gatewayPaymentId, client) {
     const order = await Order.findOne({ orderNo });
     if (!order) return { handled: true, result: 'order_not_found' };
     if (order.status !== 'payment_pending') return { handled: true, result: 'already_confirmed' };
-    const result = await confirmOnlinePayment({ orderId: order._id, source: 'webhook', gatewayPaymentId, client });
+    const result = await confirmOnlinePayment({ orderId: order._id, source: 'webhook', client });
     if (['failed', 'expired', 'cancelled'].includes(result.status)) {
       await releasePendingOrder({ order, terminalStatus: result.status, source: 'webhook' });
     }
