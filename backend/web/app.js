@@ -137,13 +137,12 @@ function openWebReturnModal(orderId,order){
   const paidOnline=order&&order.paymentMethod==='upi';
   const wrap=document.createElement('div');
   wrap.className='modal-backdrop open';wrap.id='web-return-modal';
-  wrap.innerHTML=`<div class="modal checkout-modal"><button class="close-btn" data-close-web-return>×</button><span class="eyebrow">Return request</span><h2>Return this order?</h2><p class="muted">The return window is open for 7 days after delivery. Admin will review your request.</p><div class="refund-note">Eligible refund amount: <b>${refundAmount}</b></div><div class="refund-note muted">Your refund will automatically be credited to your original payment method after we receive and verify your returned product.</div><label>Reason<textarea id="web-return-reason" rows="3" placeholder="Why are you returning this order?"></textarea></label><button class="btn btn-primary full" id="web-return-submit">Send return request</button></div>`;
+  wrap.innerHTML=`<div class="modal checkout-modal"><button class="close-btn" data-close-web-return>×</button><span class="eyebrow">Return request</span><h2>Return this order?</h2><p class="muted">The return window is open for 7 days after delivery. Admin will review your request.</p><div class="refund-note">Eligible refund amount: <b>${refundAmount}</b></div><div class="refund-note muted">After verification, online refunds go to the original payment method. Cash refunds are confirmed by the admin.</div><label>Reason (optional)<textarea maxlength="500" id="web-return-reason" rows="3" placeholder="Why are you returning this order?"></textarea></label><button class="btn btn-primary full" id="web-return-submit">Send return request</button></div>`;
   document.body.append(wrap);
   wrap.querySelector('[data-close-web-return]').onclick=closeWebReturnModal;
   wrap.addEventListener('click',e=>{if(e.target===wrap)closeWebReturnModal()});
   wrap.querySelector('#web-return-submit').onclick=async()=>{
     const reason=wrap.querySelector('#web-return-reason').value.trim();
-    if(reason.length<3)return toast('Please enter a return reason (min 3 characters).',true);
     try{
       await api(`/orders/${encodeURIComponent(orderId)}/return`,{method:'POST',body:JSON.stringify({reason})});
       closeWebReturnModal();toast('Return request sent to admin');loadDashboard();

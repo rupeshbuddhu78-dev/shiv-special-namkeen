@@ -2758,7 +2758,7 @@ class _DashboardHomeState extends State<DashboardHome> with WidgetsBindingObserv
       height: 152,
       child: ListView.separated(
           scrollDirection: Axis.horizontal,
-          itemCount: widget.admin ? 6 : 2,
+          itemCount: widget.admin ? 7 : 2,
           separatorBuilder: (_, __) => const SizedBox(width: 8),
           itemBuilder: (_, index) {
             final items = widget.admin
@@ -2790,6 +2790,13 @@ class _DashboardHomeState extends State<DashboardHome> with WidgetsBindingObserv
                       Icons.folder_copy_rounded,
                       const Color(0xFFF0E1FF),
                       widget.onReports
+                    ),
+                    (
+                      'Delivery Man',
+                      'Commission',
+                      Icons.local_shipping_rounded,
+                      const Color(0xFFD6EDFF),
+                      () => openDeliveryReport(context)
                     ),
                     (
                       'Coupons',
@@ -4943,15 +4950,15 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
                               fontWeight: FontWeight.w800, color: navy)),
                       const SizedBox(height: 8),
                       const Text(
-                          'Your refund will automatically be credited to your original payment method after we receive and verify your returned product.',
+                          'After verification, online refunds go to the original payment method. Cash refunds are confirmed by the admin.',
                           style:
                               TextStyle(color: Colors.black54, height: 1.4)),
                       const SizedBox(height: 12),
                       TextField(
-                          controller: reason,
+                          controller: reason, maxLength: 500,
                           maxLines: 3,
                           decoration: const InputDecoration(
-                              labelText: 'Reason',
+                              labelText: 'Reason (optional)',
                               hintText:
                                   'Why are you returning this order?')),
                     ])),
@@ -9166,7 +9173,7 @@ class _RetailerOrderCard extends StatelessWidget {
   }
 }
 
-Future<Map?> choosePartner(BuildContext context, List<Map> agents) {
+Future<Map?> choosePartner(BuildContext context, List<Map> agents, {String title = 'Choose a partner'}) {
   const fields = ['state', 'district', 'city', 'block'];
   const labels = ['State', 'District', 'City', 'Block'];
   final selected = List.filled(4, '');
@@ -9201,7 +9208,7 @@ Future<Map?> choosePartner(BuildContext context, List<Map> agents) {
       return Padding(padding: EdgeInsets.fromLTRB(16, 8, 16, MediaQuery.viewInsetsOf(ctx).bottom),
         child: SizedBox(height: MediaQuery.sizeOf(ctx).height * .8,
           child: ListView(children: [
-            Text('Choose a partner (${rows.length})', style: Theme.of(ctx).textTheme.titleLarge),
+            Text('$title (${rows.length})', style: Theme.of(ctx).textTheme.titleLarge),
             TextField(decoration: const InputDecoration(labelText: 'Name, mobile or location'),
               onChanged: (v) => update(() => search = v.trim().toLowerCase())),
             Wrap(spacing: 8, children: filters),
@@ -9215,13 +9222,26 @@ Future<Map?> choosePartner(BuildContext context, List<Map> agents) {
 }
 
 class PartnerHistory extends StatefulWidget {
-  const PartnerHistory(this.id, {super.key});
+  const PartnerHistory(this.id, {super.key, this.profile});
+  final Map? profile;
   final String id;
   @override
   State<PartnerHistory> createState() => _PartnerHistoryState();
 }
 
 class _PartnerHistoryState extends State<PartnerHistory> {
+  final deliveryRate = TextEditingController();
+  final pickupRate = TextEditingController();
+  @override
+  void dispose() {
+    deliveryRate.dispose();
+    pickupRate.dispose();
+    super.dispose();
+  }
+  void period(String unit) {
+    range = commissionPeriod(DateTime.now(), unit);
+    load(1);
+  }
   DateTimeRange? range;
   int page = 1;
   late Future<Map> request;
@@ -9249,9 +9269,11 @@ class _PartnerHistoryState extends State<PartnerHistory> {
   }
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Partner history')),
+    appBar: AppBar(title: const Text('Delivery Man'), actions: [IconButton(onPressed: () => load(1), icon: const Icon(Icons.refresh))]),
     body: SafeArea(child: Column(children: [
       Wrap(children: [
+        for (final unit in ['Today','This week','This month'])
+          TextButton(onPressed: () => period(unit), child: Text(unit)),
         TextButton(onPressed: pick, child: Text(range == null ? 'Choose dates (IST)' :
             '${date(range!.start)} – ${date(range!.end)}')),
         TextButton(onPressed: () { range = null; load(1); }, child: const Text('All time')),
@@ -9266,6 +9288,11 @@ class _PartnerHistoryState extends State<PartnerHistory> {
         final data = snap.data!, s = data['summary'] as Map;
         return ListView(key: ValueKey(request), padding: const EdgeInsets.all(16), children: [
           Text(data['name'].toString(), style: Theme.of(context).textTheme.titleLarge),
+          if (widget.profile != null)
+            Text([for (final key in ['phone','area','block','city','district','state','approvalStatus','accountStatus'])
+              if ('${widget.profile![key] ?? ''}'.trim().isNotEmpty) widget.profile![key]].toSet().join(' · ')),
+          Text(range == null ? 'All time' : '${date(range!.start)} – ${date(range!.end)} IST'),
+          CommissionCard(s, deliveryRate, pickupRate),
           Text("Delivered ${s['deliveries']}   •   Picked up ${s['pickups']}   •   Open ${s['pending']}"),
           Text("COD confirmed by partner   ${amount(s['codPaise'])}"),
           const Text('Activity in IST. Open counts current tasks assigned in this period.'),
@@ -9276,7 +9303,7 @@ class _PartnerHistoryState extends State<PartnerHistory> {
               subtitle: Text([
                 "${r['status']} · ${r['method']} · Order ${amount(r['amount'])}",
                 if (r['assigned'] != null) "Assigned ${stamp(r['assigned'])}",
-                if (r['done'] != null) "Completed ${stamp(r['done'])}",
+                if (r['done'] != null) "Completed ${stamp(r['done'])}${r['completed']==true ? '' : ' (outside period)'}",
                 if (r['end'] != null) "Updated ${stamp(r['end'])}",
                 if (r['codPaise'] > 0) "Collected ${amount(r['codPaise'])}",
               ].join('\n')))),
@@ -9288,4 +9315,109 @@ class _PartnerHistoryState extends State<PartnerHistory> {
         ]);
       })),
     ])));
+}
+Future<void> openDeliveryReport(BuildContext context) async {
+  try {
+    final partners = await Api.adminDeliveryAccounts().timeout(
+      const Duration(seconds: 20),
+    );
+    if (!context.mounted) return;
+    final partner = await choosePartner(
+      context,
+      partners.whereType<Map>().toList(),
+      title: 'Delivery Man',
+    );
+    if (!context.mounted || partner == null) return;
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => PartnerHistory(partnerId(partner)!, profile: partner),
+      ),
+    );
+  } catch (_) {
+    if (context.mounted)
+      _snack(context, 'Could not load delivery partners. Please retry.');
+  }
+}
+
+DateTimeRange commissionPeriod(DateTime instant, String unit) {
+  final ist = instant.toUtc().add(const Duration(minutes: 330));
+  final d = DateTime.utc(ist.year, ist.month, ist.day);
+  final start = switch (unit) {
+    'This week' => d.subtract(Duration(days: d.weekday - 1)),
+    'This month' => DateTime.utc(d.year, d.month),
+    _ => d,
+  };
+  return DateTimeRange(start: start, end: d);
+}
+
+int? commissionPaise(String input) {
+  final text = input.trim();
+  if (text.isEmpty) return 0;
+  if (!RegExp(r'^\d{1,7}(\.\d{1,2})?$').hasMatch(text)) return null;
+  final parts = text.split('.');
+  return int.parse(parts.first) * 100 +
+      (parts.length == 1 ? 0 : int.parse(parts.last.padRight(2, '0')));
+}
+
+class CommissionCard extends StatelessWidget {
+  const CommissionCard(this.summary, this.delivery, this.pickup, {super.key});
+  final Map summary;
+  final TextEditingController delivery, pickup;
+
+  @override
+  Widget build(BuildContext context) => Card(
+    child: Padding(
+      padding: const EdgeInsets.all(14),
+      child: ListenableBuilder(
+        listenable: Listenable.merge([delivery, pickup]),
+        builder: (context, _) {
+          final d = commissionPaise(delivery.text),
+              p = commissionPaise(pickup.text);
+          final n = summary['deliveries'] as int, m = summary['pickups'] as int;
+          String money(int v) => '₹${(v / 100).toStringAsFixed(2)}';
+          Widget rate(
+            String label,
+            TextEditingController controller,
+            int? value,
+          ) => TextField(
+            controller: controller,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: InputDecoration(
+              labelText: label,
+              prefixText: '₹ ',
+              hintText: '0.00',
+              errorText: value == null ? 'Enter 0 to 9999999.99' : null,
+            ),
+          );
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Commission estimate',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              const Text('Only completed work counts. Rates are temporary.'),
+              rate('Per delivery', delivery, d),
+              rate('Per return pickup', pickup, p),
+              const SizedBox(height: 12),
+              if (d != null && p != null) ...[
+                Text('$n deliveries × ${money(d)} = ${money(n * d)}'),
+                Text('$m pickups × ${money(p)} = ${money(m * p)}'),
+                const Divider(),
+                Text(
+                  'Total ${money(n * d + m * p)}',
+                  style: const TextStyle(
+                    fontSize: 20,
+                    color: navy,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ],
+            ],
+          );
+        },
+      ),
+    ),
+  );
 }

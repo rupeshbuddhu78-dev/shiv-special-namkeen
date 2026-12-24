@@ -1722,11 +1722,11 @@ app.patch('/api/orders/:id/cod-collection', auth, allow('admin', 'delivery'), ap
 // Legacy refundMethod/upiId fields from older installed app versions are
 // accepted but ignored.
 // ---------------------------------------------------------------------------
-const returnRequestSchema = z.object({ reason: z.string().trim().min(3).max(500) });
+const returnRequestSchema = z.object({ reason: z.string().trim().max(500).nullish().transform(v => v ?? '') });
 
 app.post('/api/orders/:id/return', auth, allow('retailer', 'customer'), async (req, res) => {
   try {
-    const b = returnRequestSchema.parse(req.body);
+    const b = returnRequestSchema.parse(req.body ?? {});
     const order = await Order.findOne({ _id: req.params.id, retailer: req.user.sub, status: 'delivered' });
     if (!order) return res.status(404).json({ error: 'Delivered order not found' });
     if ((order.items || []).some((item) => item && item.nonRefundable === true)) return res.status(403).json({ error: 'This order contains non-refundable items and cannot be returned' });

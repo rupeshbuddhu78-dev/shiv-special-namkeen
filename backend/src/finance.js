@@ -163,7 +163,7 @@ export async function financeSummary({ range = null, FinancialTransaction: FT = 
       orderCount: { $sum: 1 },
       confirmedSalesPaise: { $sum: { $cond: [{ $in: ['$status', ['confirmed', 'packed', 'assigned', 'dispatched', 'delivered']] }, { $ifNull: ['$totalPaise', 0] }, 0] } },
       cancelledCount: { $sum: { $cond: [{ $eq: ['$status', 'cancelled'] }, 1, 0] } },
-      returnedCount: { $sum: { $cond: [{ $gt: [{ $strLenCP: { $ifNull: ['$returnRequest.reason', ''] } }, 0] }, 1, 0] } },
+      returnedCount: { $sum: { $cond: [{ $ne: [{ $ifNull: ['$returnRequest.status', 'none'] }, 'none'] }, 1, 0] } },
     } },
   ]);
 

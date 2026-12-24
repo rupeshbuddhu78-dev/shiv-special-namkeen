@@ -50,13 +50,12 @@ function openReturnModal(orderId,order){
   const refundAmount=order?money(order.totalPaise):'the paid amount';
   const wrap=document.createElement('div');
   wrap.className='modal-backdrop open';wrap.id='return-modal';
-  wrap.innerHTML=`<div class="modal checkout-modal"><button class="close-btn" data-close-return>×</button><span class="eyebrow">Return request</span><h2>Return this order?</h2><p class="muted">The return window is open for 7 days after delivery. Admin will review your request.</p><div class="refund-note">Eligible refund amount: <b>${refundAmount}</b></div><div class="refund-note muted">Your refund will automatically be credited to your original payment method after we receive and verify your returned product.</div><label>Reason<textarea id="return-reason" rows="3" placeholder="Why are you returning this order?"></textarea></label><button class="btn btn-primary full" id="return-submit">Send return request</button></div>`;
+  wrap.innerHTML=`<div class="modal checkout-modal"><button class="close-btn" data-close-return>×</button><span class="eyebrow">Return request</span><h2>Return this order?</h2><p class="muted">The return window is open for 7 days after delivery. Admin will review your request.</p><div class="refund-note">Eligible refund amount: <b>${refundAmount}</b></div><div class="refund-note muted">After verification, online refunds go to the original payment method. Cash refunds are confirmed by the admin.</div><label>Reason (optional)<textarea maxlength="500" id="return-reason" rows="3" placeholder="Why are you returning this order?"></textarea></label><button class="btn btn-primary full" id="return-submit">Send return request</button></div>`;
   document.body.append(wrap);
   wrap.querySelector('[data-close-return]').onclick=closeReturnModal;
   wrap.addEventListener('click',e=>{if(e.target===wrap)closeReturnModal()});
   wrap.querySelector('#return-submit').onclick=async()=>{
     const reason=wrap.querySelector('#return-reason').value.trim();
-    if(reason.length<3)return alert('Please enter a return reason (min 3 characters).');
     try{
       await api(`/orders/${encodeURIComponent(orderId)}/return`,{method:'POST',body:JSON.stringify({reason})});
       closeReturnModal();alert('Return request sent to admin');ordersPage();
