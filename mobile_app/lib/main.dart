@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show listEquals;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -25,6 +26,7 @@ import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 part 'buyer_report.dart';
+part 'sales.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -516,8 +518,9 @@ class Api {
         if (minPricePaise != null) 'minPricePaise': '$minPricePaise',
         if (maxPricePaise != null) 'maxPricePaise': '$maxPricePaise',
       });
-  static Future<PagedResponse> ordersPage(String? cursor, {String? search, String? scope, String? date}) =>
+  static Future<PagedResponse> ordersPage(String? cursor, {String? search, String? scope, String? date, Map<String,String> filters=const {}}) =>
       _fetchPage('$apiRoot/orders', cursor, query: {
+        ...filters,
         if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
         if (scope != null && scope.trim().isNotEmpty) 'scope': scope.trim(),
         if (date != null && date.trim().isNotEmpty) 'date': date.trim(),
@@ -542,20 +545,22 @@ class Api {
   static Future<Map<String, dynamic>> adminFinanceSummary() async =>
       Map<String, dynamic>.from(_decode(await http
           .get(Uri.parse('$apiRoot/admin/finance-summary'), headers: headers)));
-  static Future<Map<String, dynamic>> ordersSummary({String? date}) async =>
+  static Future<Map<String, dynamic>> ordersSummary({String? date, Map<String,String> filters=const {}}) async =>
       Map<String, dynamic>.from(_decode(await http.get(
           Uri.parse('$apiRoot/orders/summary').replace(queryParameters: {
+            ...filters,
             if (date != null && date.trim().isNotEmpty) 'date': date.trim(),
           }),
           headers: headers)));
 
   static Future<Map<String, dynamic>> createOrder(List<CartLine> lines,
-          {String paymentMethod = 'cod', String? couponCode}) async =>
+          {String paymentMethod = 'cod', String? couponCode,bool quote=false,int? expectedTotalPaise}) async =>
       Map<String, dynamic>.from(
-          _decode(await http.post(Uri.parse('$apiRoot/orders'),
+          _decode(await http.post(Uri.parse(quote?'$apiRoot/orders/quote':'$apiRoot/orders'),
               headers: headers,
               body: jsonEncode({
                 'paymentMethod': paymentMethod,
+                if(expectedTotalPaise!=null)'expectedTotalPaise':expectedTotalPaise,
                 if (couponCode != null && couponCode.isNotEmpty)
                   'couponCode': couponCode,
                 'items': [
@@ -2395,7 +2400,7 @@ class _DashboardHomeState extends State<DashboardHome> with WidgetsBindingObserv
         child: SafeArea(
           bottom: false,
           child: Row(children: [
-            Container(
+            InkWell(onTap:refresh,child:Container(
                 width: 48,
                 height: 48,
                 decoration: BoxDecoration(
@@ -2405,15 +2410,15 @@ class _DashboardHomeState extends State<DashboardHome> with WidgetsBindingObserv
                     borderRadius: BorderRadius.circular(14),
                     child: Image.asset(
                         'assets/images/shiv-special-namkeen-appicon.webp',
-                        fit: BoxFit.cover))),
+                        fit: BoxFit.cover)))),
             const SizedBox(width: 12),
-            const Expanded(
-                child: Text('Home',
+            Expanded(child:InkWell(onTap:refresh,
+                child: const Text('Overview',
                     style: TextStyle(
                         color: Colors.white,
-                        fontSize: 27,
-                        fontWeight: FontWeight.w900))),
-            _userAvatar('${widget.user['name'] ?? ''}'),
+                        fontSize: 20,
+                        fontWeight: FontWeight.w900)))),
+            InkWell(onTap:widget.onSettings,child:_userAvatar('${widget.user['name'] ?? ''}')),
             const SizedBox(width: 8),
             _inboxBell(),
             const SizedBox(width: 4),
@@ -4342,6 +4347,8 @@ class _OrdersPageState extends State<OrdersPage> {
   int _summaryVersion = 0;
   final Set<String> _expandedOrders = <String>{};
   late int _tab = widget.initialReturns ? 1 : 0;
+  Map<String,String> _routeFilters={};
+  String _stage='';
   String? _dateFilter; // admin day view (yyyy-MM-dd); null = active work list
   Map<String, dynamic>? _daySummary;
   String? _checkingPaymentFor; // manual payment status check in progress
@@ -4349,6 +4356,7 @@ class _OrdersPageState extends State<OrdersPage> {
   @override
   void initState() {
     super.initState();
+    if(widget.adminMode) _dateFilter=_dateOnly(DateTime.now().toUtc().add(const Duration(minutes:330)));
     _orderSearchController = TextEditingController();
     _refreshTimer = Timer.periodic(const Duration(seconds: 12), (_) {
       if (!mounted) return;
@@ -4411,7 +4419,7 @@ class _OrdersPageState extends State<OrdersPage> {
     final version = ++_summaryVersion;
     final date = _dateFilter;
     try {
-      final summary = await Api.ordersSummary(date: date);
+      final summary = await Api.ordersSummary(date: date,filters:_routeFilters);
       if (mounted && version == _summaryVersion) setState(() => _daySummary = summary);
     } catch (_) {
       // Summary is informational; ignore transient failures.
@@ -4425,7 +4433,7 @@ class _OrdersPageState extends State<OrdersPage> {
   }
 
   void _setToday() {
-    final today = _dateOnly(DateTime.now());
+    final today = _dateOnly(DateTime.now().toUtc().add(const Duration(minutes:330)));
     if (_dateFilter == today) return;
     _dateFilter = today;
     _applyFilters();
@@ -4433,7 +4441,7 @@ class _OrdersPageState extends State<OrdersPage> {
 
   void _clearDate() {
     if (_dateFilter == null) return;
-    _dateFilter = null;
+    _stage='all';_dateFilter = null;
     _applyFilters();
   }
 
@@ -4458,7 +4466,8 @@ class _OrdersPageState extends State<OrdersPage> {
     final date = widget.adminMode && _tab == 0 ? _dateFilter : null;
     var latest = await Api.ordersPage(cursor,
         search: widget.adminMode && _tab == 0 ? orderSearch : null,
-        scope: scope,
+        scope: widget.adminMode && _tab==0 && _stage!=''?'all':scope,
+        filters:{..._routeFilters,if(_tab==0 && _stage!='' && _stage!='all') (_stage=='active'?'work':'stage'):_stage},
         date: date);
     if (cursor == null && !widget.adminMode && !widget.deliveryMode) {
       final pending = latest.items
@@ -4486,8 +4495,15 @@ class _OrdersPageState extends State<OrdersPage> {
         const SizedBox(width: 8),
         Expanded(child: ChoiceChip(label: Text('Returns (${_daySummary?['openReturnsCount'] ?? _daySummary?['returnsCount'] ?? '…'})'), selected: _tab == 1, onSelected: (_) => _selectTab(1))),
       ])),
+    if(widget.adminMode) SingleChildScrollView(scrollDirection:Axis.horizontal,padding:const EdgeInsets.symmetric(horizontal:12),child:Row(children:[
+      ActionChip(avatar:const Icon(Icons.filter_alt_outlined,size:18),label:Text(_routeFilters.isEmpty?'State / City / Block':_routeFilters.values.join(' · ')),onPressed:() async{
+        final chosen=await _chooseRoute(context,_routeFilters);
+        if(mounted && chosen!=null){_routeFilters=chosen;_applyFilters();}
+      }),
+      if(_routeFilters.isNotEmpty)IconButton(icon:const Icon(Icons.clear),onPressed:(){_routeFilters={};_applyFilters();}),
+      if(_tab==0)_adminDateRow(),
+    ])),
     if (widget.adminMode && _tab == 0) ...[
-      _adminDateRow(),
       if (_daySummary != null) _daySummaryRow(),
       Padding(padding: const EdgeInsets.fromLTRB(16, 4, 16, 6), child: TextField(controller: _orderSearchController, onChanged: _orderSearchChanged, decoration: const InputDecoration(labelText: 'Search orders', hintText: 'Order number or product name', prefixIcon: Icon(Icons.search)))),
     ],
@@ -4497,18 +4513,19 @@ class _OrdersPageState extends State<OrdersPage> {
   Widget _adminDateRow() => Padding(
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
       child: Wrap(spacing: 8, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
-        FilterChip(label: const Text('Aaj'), selected: _dateFilter == _dateOnly(DateTime.now()), onSelected: (_) => _setToday()),
+        FilterChip(label: Text('Today · ${_dateOnly(DateTime.now().toUtc().add(const Duration(minutes:330)))}'), selected: _dateFilter == _dateOnly(DateTime.now().toUtc().add(const Duration(minutes:330))), onSelected: (_) => _setToday()),
         ActionChip(avatar: const Icon(Icons.calendar_month_outlined, size: 18, color: blue), label: const Text('Date chunein'), onPressed: _pickDate),
-        if (_dateFilter != null && _dateFilter != _dateOnly(DateTime.now()))
+        if (_dateFilter != null && _dateFilter != _dateOnly(DateTime.now().toUtc().add(const Duration(minutes:330))))
           InputChip(label: Text(_dateFilter!), onDeleted: _clearDate),
-        if (_dateFilter == null)
-          const Text('Active orders — dispatched/delivered aaj ya date view mein',
-              style: TextStyle(color: Colors.black45, fontSize: 11)),
+        FilterChip(label:const Text('All dates'),selected:_dateFilter==null,onSelected:(_){_dateFilter=null;_stage='all';_applyFilters();}),
       ]));
 
   Widget _daySummaryRow() {
     final s = _daySummary ?? const <String, dynamic>{};
-    Widget statChip(String label, dynamic value, Color color) => Chip(
+    Widget statChip(String label, dynamic value, Color color) => ActionChip(
+        onPressed:(){if(label=='All returns'){_selectTab(1);return;}
+          _stage=label=='Total'?'all':label.toLowerCase();_applyFilters();},
+        avatar:(_stage==label.toLowerCase()||label=='Total' && (_stage=='all'||_stage.isEmpty))?const Icon(Icons.check,color:Colors.white,size:14):null,
         backgroundColor: color,
         label: Text('$label: ${value ?? 0}'),
         labelStyle: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w800),
@@ -4633,6 +4650,7 @@ class _OrdersPageState extends State<OrdersPage> {
                   const SizedBox(height: 3),
                   if (widget.adminMode || widget.deliveryMode)
                     BuyerRoleLabel(o['retailer']),
+                  if(widget.adminMode||widget.deliveryMode) Padding(padding:const EdgeInsets.symmetric(vertical:5),child:Text(_routeText(o['retailer']),style:const TextStyle(fontSize:12,color:navy,fontWeight:FontWeight.w600))),
                   Text(customer,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
@@ -5269,6 +5287,7 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
                           _contactRow(Icons.person_outline, 'Name',
                               '${retailer['name'] ?? 'Seller'}'),
                           _phoneRow('${retailer['phone'] ?? ''}'),
+                          _contactRow(Icons.map_outlined,'Delivery area',_routeText(retailer)),
                           if ('${retailer['address'] ?? ''}'.trim().isNotEmpty)
                             _contactRow(Icons.home_outlined, 'Address',
                                 '${retailer['address']}'),
@@ -5950,7 +5969,7 @@ class _ProductListPageState extends State<ProductListPage> {
                                           widget.onOrderCompleted))),
                           icon: const Icon(Icons.shopping_cart_outlined),
                           label: Text(
-                              'Review cart  •  ${CartStore.count} packs  •  ${_money(CartStore.totalPaise)}'),
+                              'Review cart  •  ${CartStore.count} packs  •  ${_moneyFmt(CartStore.netPaise)}'),
                         ),
                       ),
                     ),
@@ -6060,7 +6079,10 @@ class _ProductListPageState extends State<ProductListPage> {
             width: double.infinity,
             height: 260,
             decoration: const BoxDecoration(color: Color(0xFFF1F5F9)),
-            child: ProductPhoto(product: p, fit: BoxFit.contain),
+            child: Stack(fit:StackFit.expand,children:[
+              ProductPhoto(product:p,fit:BoxFit.contain),
+              Positioned(top:10,right:10,child:_DealLabel(p,inStock?()=>_choosePackage(Map<String,dynamic>.from(p)):null,compact:true)),
+            ]),
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
@@ -6111,26 +6133,12 @@ class _ProductListPageState extends State<ProductListPage> {
                               ])),
                     ],
                   ])),
-              Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-                  decoration: BoxDecoration(
-                      color: inStock
-                          ? const Color(0xFFE8F8F1)
-                          : const Color(0xFFFFEEEE),
-                      borderRadius: BorderRadius.circular(20)),
-                  child: Row(mainAxisSize: MainAxisSize.min, children: [
-                    const Icon(Icons.lock_outline, size: 12, color: navy),
-                    const SizedBox(width: 3),
-                    Text(
-                        inStock
-                            ? 'VIEW ONLY • IN STOCK'
-                            : 'VIEW ONLY • OUT OF STOCK',
-                        style: TextStyle(
-                            color: inStock ? Colors.green.shade800 : Colors.red,
-                            fontWeight: FontWeight.w700,
-                            fontSize: 10))
-                  ])),
+              const SizedBox(width:8),
+              Flexible(child:Column(crossAxisAlignment:CrossAxisAlignment.end,children:[
+                Text(inStock?'● In stock':'Out of stock',style:TextStyle(color:inStock?Colors.green.shade800:Colors.red,fontWeight:FontWeight.bold)),
+                const SizedBox(height:12),
+                _DealLabel(p,inStock?()=>_choosePackage(Map<String,dynamic>.from(p)):null),
+              ])),
             ]),
           ),
           if (p['packaging'] is List && (p['packaging'] as List).whereType<Map>().any((x) => (x['onlineScratchOffer'] is Map && x['onlineScratchOffer']['enabled'] == true) || (x['codScratchOffer'] is Map && x['codScratchOffer']['enabled'] == true) || p['scratchOffer'] is Map && p['scratchOffer']['enabled'] == true))
@@ -6173,7 +6181,7 @@ class _ProductListPageState extends State<ProductListPage> {
       return;
     }
     CartStore.add(CartLine(
-        productId: id,
+        deal:_deal(product),productId: id,
         name: '${product['name'] ?? 'Namkeen'}',
         packaging: '${pack['name']}',
         piecesPerPack: int.tryParse('${pack['units']}') ?? 1,
@@ -6227,7 +6235,7 @@ class _ProductListPageState extends State<ProductListPage> {
       return;
     }
     CartStore.add(CartLine(
-        productId: id,
+        deal:_deal(product),productId: id,
         name: '${product['name'] ?? 'Namkeen'}',
         packaging: '${selected['name']}',
         piecesPerPack: int.tryParse('${selected['units']}') ?? 1,
@@ -6245,17 +6253,18 @@ class _ProductListPageState extends State<ProductListPage> {
 
 class CartLine {
   const CartLine(
-      {required this.productId,
+      {this.deal,required this.productId,
       required this.name,
       required this.packaging,
       required this.piecesPerPack,
       required this.quantity,
       required this.unitPricePaise,
       required this.imageUrl});
+  final Map? deal;
   final String productId, name, packaging, imageUrl;
   final int piecesPerPack, quantity, unitPricePaise;
   CartLine copyWith({int? quantity}) => CartLine(
-      productId: productId,
+      deal:deal,productId: productId,
       name: name,
       packaging: packaging,
       piecesPerPack: piecesPerPack,
@@ -6277,26 +6286,37 @@ class CartStore {
       final rows = jsonDecode(raw);
       if (rows is List) {
         lines.value = rows.whereType<Map>().map((row) => CartLine(
-          productId: '${row['productId'] ?? ''}', name: '${row['name'] ?? 'Namkeen'}', packaging: '${row['packaging'] ?? ''}',
+          deal:row['deal'] as Map?,productId: '${row['productId'] ?? ''}', name: '${row['name'] ?? 'Namkeen'}', packaging: '${row['packaging'] ?? ''}',
           piecesPerPack: int.tryParse('${row['piecesPerPack'] ?? 1}') ?? 1, quantity: int.tryParse('${row['quantity'] ?? 1}') ?? 1,
           unitPricePaise: int.tryParse('${row['unitPricePaise'] ?? 0}') ?? 0, imageUrl: '${row['imageUrl'] ?? ''}')).where((line) => line.productId.isNotEmpty && line.quantity > 0).toList();
       }
     } catch (_) {}
   }
   static void _save() {
-    final rows = lines.value.map((line) => {'productId': line.productId, 'name': line.name, 'packaging': line.packaging, 'piecesPerPack': line.piecesPerPack, 'quantity': line.quantity, 'unitPricePaise': line.unitPricePaise, 'imageUrl': line.imageUrl}).toList();
+    final rows = lines.value.map((line) => {'deal':line.deal,'productId': line.productId, 'name': line.name, 'packaging': line.packaging, 'piecesPerPack': line.piecesPerPack, 'quantity': line.quantity, 'unitPricePaise': line.unitPricePaise, 'imageUrl': line.imageUrl}).toList();
     SharedPreferences.getInstance().then((prefs) => prefs.setString('saved_cart', jsonEncode(rows)));
   }
   static int get count =>
       lines.value.fold(0, (sum, line) => sum + line.quantity);
   static int get totalPaise => lines.value
       .fold(0, (sum, line) => sum + line.quantity * line.unitPricePaise);
+  static int get savings {
+    final amounts=<String,int>{},rules=<String,Map>{};
+    for(final line in lines.value){
+      amounts[line.productId]=(amounts[line.productId]??0)+line.quantity*line.unitPricePaise;
+      if(line.deal!=null)rules[line.productId]=line.deal!;
+    }
+    var off=0;
+    rules.forEach((id,d){ if(amounts[id]! >= d['minPaise']) off+=d['offPaise'] as int; });
+    return off;
+  }
+  static int get netPaise=>totalPaise-savings;
   static void add(CartLine item) {
     final next = [...lines.value];
     final i = next.indexWhere((line) =>
         line.productId == item.productId && line.packaging == item.packaging);
     if (i >= 0)
-      next[i] = next[i].copyWith(quantity: next[i].quantity + item.quantity);
+      next[i] = item.copyWith(quantity: next[i].quantity + item.quantity);
     else
       next.add(item);
     lines.value = next;
@@ -6481,12 +6501,12 @@ class _CartPageState extends State<CartPage> {
         int.tryParse('${selectedCoupon?['discountPaise'] ?? 0}') ?? 0;
     final minimum =
         int.tryParse('${selectedCoupon?['minOrderPaise'] ?? 0}') ?? 0;
-    return selectedCoupon != null && CartStore.totalPaise >= minimum
-        ? discount.clamp(0, CartStore.totalPaise)
+    return selectedCoupon != null && CartStore.netPaise >= minimum
+        ? discount.clamp(0, CartStore.netPaise)
         : 0;
   }
 
-  int get payablePaise => CartStore.totalPaise - couponDiscountPaise;
+  int get payablePaise => CartStore.netPaise - couponDiscountPaise;
   @override
   void initState() {
     super.initState();
@@ -6512,7 +6532,7 @@ class _CartPageState extends State<CartPage> {
             .where((c) =>
                 c['code']?.toString() == currentCode &&
                 (int.tryParse('${c['minOrderPaise'] ?? 0}') ?? 0) <=
-                    CartStore.totalPaise)
+                    CartStore.netPaise)
             .toList();
         if (current.isNotEmpty) {
           selectedCoupon = Map<String, dynamic>.from(current.first);
@@ -6521,7 +6541,7 @@ class _CartPageState extends State<CartPage> {
               .whereType<Map>()
               .where((c) =>
                   (int.tryParse('${c['minOrderPaise'] ?? 0}') ?? 0) <=
-                      CartStore.totalPaise &&
+                      CartStore.netPaise &&
                   c['active'] != false)
               .toList();
           eligible.sort((a, b) =>
@@ -6582,17 +6602,30 @@ class _CartPageState extends State<CartPage> {
       final user = profile['user'] is Map ? profile['user'] as Map : profile;
       if ('${user['address'] ?? ''}'.trim().isEmpty) {
         if (mounted) await showDialog<void>(context: context, builder: (c) => AlertDialog(title: const Text('Address required'), content: const Text('Order place karne se pehle Account/Profile section me delivery address save karein.'), actions: [FilledButton(onPressed: () => Navigator.pop(c), child: const Text('OK'))]));
-        return;
+        if(mounted)setState(()=>busy=false);
+      return;
       }
     } catch (e) {
       if (mounted) _snack(context, 'Address verify nahi ho paaya. Please try again.');
+      if(mounted)setState(()=>busy=false);
       return;
     }
     Map<String, dynamic>? createdOrder;
     try {
-      createdOrder = await Api.createOrder(CartStore.lines.value,
-          paymentMethod: paymentMethod,
-          couponCode: selectedCoupon?['code']?.toString());
+      final lines=List<CartLine>.of(CartStore.lines.value);
+      final method=paymentMethod,code=selectedCoupon?['code']?.toString();
+      final quote=await Api.createOrder(lines,paymentMethod:method,couponCode:code,quote:true);
+      if(!mounted)return;
+      final int finalPrice=quote['totalPaise'];
+      if(finalPrice!=payablePaise){
+        final ok=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+          title:const Text('Updated total'),
+          content:Text('The current price or offer has changed. Product savings ${_moneyFmt(quote['productDiscountPaise'])}. Continue for ${_moneyFmt(finalPrice)}?'),
+          actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Review cart')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Continue'))]));
+        if(ok!=true||!mounted)return;
+      }
+      if(method!=paymentMethod||!listEquals(lines,CartStore.lines.value))throw ApiException('Cart changed. Please review it again.');
+      createdOrder=await Api.createOrder(lines,paymentMethod:method,couponCode:code,expectedTotalPaise:finalPrice);
       if (paymentMethod == 'upi') {
         await _startCashfree(createdOrder);
       } else {
@@ -6763,10 +6796,11 @@ class _CartPageState extends State<CartPage> {
                                       const Text('Subtotal',
                                           style:
                                               TextStyle(color: Colors.black54)),
-                                      Text(_money(CartStore.totalPaise),
+                                      Text(_moneyFmt(CartStore.totalPaise),
                                           style: const TextStyle(
                                               fontWeight: FontWeight.w800))
                                     ]),
+                                if(CartStore.savings>0) Text('Product offer  − ${_moneyFmt(CartStore.savings)}',style:const TextStyle(color:Colors.green,fontWeight:FontWeight.bold)),
                                 if (couponDiscountPaise > 0) ...[
                                   const SizedBox(height: 9),
                                   Row(
@@ -6792,7 +6826,7 @@ class _CartPageState extends State<CartPage> {
                                               color: navy,
                                               fontSize: 18,
                                               fontWeight: FontWeight.w900)),
-                                      Text(_money(payablePaise),
+                                      Text(_moneyFmt(payablePaise),
                                           style: const TextStyle(
                                               color: navy,
                                               fontSize: 21,
@@ -6904,8 +6938,8 @@ class _CartPageState extends State<CartPage> {
                                   child: CircularProgressIndicator(
                                       strokeWidth: 2, color: Colors.white))
                               : Text(paymentMethod == 'upi'
-                                  ? 'Pay securely  •  ${_money(payablePaise)}'
-                                  : 'Place COD order  •  ${_money(payablePaise)}'),
+                                  ? 'Pay securely  •  ${_moneyFmt(payablePaise)}'
+                                  : 'Place COD order  •  ${_moneyFmt(payablePaise)}'),
                         )))),
       );
 
@@ -7042,6 +7076,7 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
   late final TextEditingController name, category, description, mrp, wholesale, stock;
   late List<_PackInput> packs;
   final Set<String> audienceSelection = <String>{};
+  final _deals={'customer':_DealFields(),'retailer':_DealFields()};
   late bool nonRefundable;
   late List<String> imageUrls;
   Uint8List? previewBytes;
@@ -7078,6 +7113,11 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
     } else {
       audienceSelection.add(savedAudience == 'customer' ? 'customer' : 'retailer');
     }
+    _deals.forEach((role,fields){
+      final deal=p['deals']?[role];
+      fields.minimum.text=_rupees(deal?['minPaise']);
+      fields.discount.text=_rupees(deal?['offPaise']);
+    });
     nonRefundable = p['nonRefundable'] == true;
     imageUrls = _initialImageUrls();
     final offer = p['scratchOffer'] is Map ? Map<String, dynamic>.from(p['scratchOffer']) : <String, dynamic>{};
@@ -7088,6 +7128,7 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
   }
   @override
   void dispose() {
+    for(final f in _deals.values){f.dispose();}
     for (final c in [name, category, description, mrp, wholesale, stock]) { c.dispose(); }
     for (final pack in packs) { pack.dispose(); }
     super.dispose();
@@ -7130,6 +7171,7 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
       final selectedUrls = imageUrls.where((u) => u.isNotEmpty).take(3).toList();
       final body = <String, dynamic>{
         'name': name.text.trim(), 'category': category.text.trim(), 'description': description.text.trim(),
+        'deals':_deals.map((k,f)=>MapEntry(k,f.read())),
         'audience': audienceSelection.length > 1 ? 'both' : audienceSelection.first, 'nonRefundable': nonRefundable,
         'mrpPaise': ((num.tryParse(mrp.text.trim()) ?? 0) * 100).round(),
         'wholesalePricePaise': ((num.tryParse(wholesale.text.trim()) ?? 0) * 100).round(),
@@ -7155,6 +7197,9 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
         FilterChip(label:const Text('Seller / Retailer'), selected:audienceSelection.contains('retailer'), onSelected:busy?null:(v)=>setState(()=>_toggleAudience('retailer',v))),
         FilterChip(label:const Text('Customer'), selected:audienceSelection.contains('customer'), onSelected:busy?null:(v)=>setState(()=>_toggleAudience('customer',v))),
       ]))),
+      _deals['customer']!.fields('Customer'),
+      _deals['retailer']!.fields('Retailer'),
+      const Text('Once per product across all packs. Clear both amounts to disable.',style:TextStyle(fontSize:12)),
       const SizedBox(height:10), SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('Non-refundable product'),subtitle:const Text('On karo to is product ka order return ya refund available nahi hoga. Ye order lagne ke waqt order mein save hota hai.'),value:nonRefundable,onChanged:busy?null:(v)=>setState(()=>nonRefundable=v)),
       if (nonRefundable) Padding(padding:const EdgeInsets.only(left:4,bottom:6,top:0),child:Row(children:const [Icon(Icons.block,color:Colors.redAccent,size:17),SizedBox(width:6),Expanded(child:Text('Non-refundable badge product card par dikhega',style:TextStyle(color:Colors.redAccent,fontSize:12,fontWeight:FontWeight.w700)))])),
       const SizedBox(height:10), Row(children:[Expanded(child:_input(mrp,'MRP (₹)',numeric:true,required:true)),const SizedBox(width:10),Expanded(child:_input(wholesale,'Wholesale price (₹)',numeric:true,required:true))]),const SizedBox(height:10),_input(stock,'Stock units',numeric:true,required:true),
@@ -9262,6 +9307,7 @@ class _PartnerHistoryState extends State<PartnerHistory> {
   @override
   void initState() {
     super.initState();
+    range=commissionPeriod(DateTime.now(),'Today');
     request = fetch();
   }
   void load(int n) => setState(() { page = n; request = fetch(); });
@@ -9301,7 +9347,7 @@ class _PartnerHistoryState extends State<PartnerHistory> {
           const Text('Activity in IST. Open counts current tasks assigned in this period.'),
           if (s['total'] == 0) const Text('No activity.'),
           for (final r in data['items'] as List)
-            Card(child: ListTile(
+            Card(child:Column(children:[ ListTile(
               title: Text("${r['kind']}  #${r['orderNo']}"),
               subtitle: Text([
                 "${r['status']} · ${r['method']} · Order ${amount(r['amount'])}",
@@ -9309,7 +9355,7 @@ class _PartnerHistoryState extends State<PartnerHistory> {
                 if (r['done'] != null) "Completed ${stamp(r['done'])}${r['completed']==true ? '' : ' (outside period)'}",
                 if (r['end'] != null) "Updated ${stamp(r['end'])}",
                 if (r['codPaise'] > 0) "Collected ${amount(r['codPaise'])}",
-              ].join('\n')))),
+              ].join('\n'))),_partnerProducts(r)])),
           Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
             TextButton(onPressed: page > 1 ? () => load(page-1) : null, child: const Text('Previous')),
             Text('$page'),
