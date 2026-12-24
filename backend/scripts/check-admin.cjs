@@ -71,6 +71,8 @@ const { chromium } = require('playwright'),
     },
     '/admin/accounts/pending': [u],
     '/admin/deletion-requests': { requests: [] },
+    '/admin/buyers': {items:[{...u,role:'customer',rank:1,sales:10200,orders:1,completed:1}],summary:{count:1,sales:10200,orders:1,completed:1},page:1,size:20},
+    ['/admin/buyers/'+u._id+'/orders']:{items:[{...order,items:[{...order.items[0],imageUrl:'https://res.cloudinary.com/test.jpg'}]}],page:1,more:false},
     '/admin/retailers/list': { retailers: [] },
     '/admin/coupons': { coupons: [] },
     '/admin/expenses': { totals: [], items: [] },
@@ -138,6 +140,7 @@ const { chromium } = require('playwright'),
       'products',
       'coupons',
       'approvals',
+      'customers',
       'sellers',
       'delivery',
       'finance',
@@ -148,6 +151,12 @@ const { chromium } = require('playwright'),
     ]) {
       await go(k);
       console.log(k);
+      if(k==='customers'||k==='sellers'){
+        await hit('[data-a=buyerHistory]');
+        await page.waitForSelector('dialog img.thumb');
+        assert.match(await page.innerText('dialog'),/Mixture/);
+        await hit('dialog [data-a=close]');
+      }
       if (k === 'products') {
         await hit('[data-a=product][data-key=test]');
         await hit('#editProduct button.primary');
@@ -217,6 +226,8 @@ const { chromium } = require('playwright'),
     await page.setViewportSize({ width: 375, height: 820 });
     for (const k of [
       'home',
+      'customers',
+      'sellers',
       'finance',
       'products',
       'orders',

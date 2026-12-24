@@ -620,3 +620,22 @@ details[open] > summary {
     box-shadow: none !important;
   }
 }
+
+.buyer-row {
+  display:grid;
+  grid-template-columns:auto minmax(0,1.3fr) minmax(0,1fr) minmax(0,1.2fr) auto;
+  align-items:center;
+  gap:16px;
+  padding:16px 12px;
+  border-radius:16px;
+  background:rgba(255,255,255,.58);
+  border:1px solid #fff;
+  overflow-wrap:anywhere;
+}
+.buyer-row small {display:block;margin-top:5px}
+.buyer-rank {padding:8px;border-radius:12px;background:#e4edff;color:#184799;font-weight:800}
+.buyer-rank.top {background:#fff0bd;color:#815400}
+@media(max-width:1100px){
+  .buyer-row {grid-template-columns:auto minmax(0,1fr) minmax(0,1fr);gap:10px}
+  .buyer-row > :nth-child(4), .buyer-row > :last-child {grid-column:2/-1}
+}

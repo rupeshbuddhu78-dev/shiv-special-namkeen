@@ -24,6 +24,8 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+part 'buyer_report.dart';
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   if (Platform.isAndroid) {
@@ -2372,6 +2374,7 @@ class _DashboardHomeState extends State<DashboardHome> with WidgetsBindingObserv
               _sectionTitle('Quick Access', null, null),
               const SizedBox(height: 10),
               _quickAccess(),
+              if (widget.admin) const _BuyerLinks(),
               const SizedBox(height: 22),
               _growthBanner(),
               const SizedBox(height: 8),

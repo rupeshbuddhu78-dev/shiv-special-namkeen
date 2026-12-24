@@ -139,3 +139,59 @@ test('admin cannot cancel a completed order from a stale dashboard action', asyn
   );
   assert.equal((await request('orders?scope=all&stage=bad')).status, 400);
 });
+
+test('buyer reports require an admin, narrow roles and literal search', async (t) => {
+  const request = await setup(t);
+  const path = 'admin/buyers?role=customer&search=a.*&period=month';
+  assert.equal((await request(path, 'GET', undefined, 'retailer')).status, 403);
+  assert.equal((await request('admin/buyers?role=admin')).status, 400);
+  assert.equal((await request('admin/buyers?role=customer&page=-1')).status, 400);
+  assert.equal((await request('admin/buyers/bad/orders?role=customer')).status, 400);
+  let pipeline;
+  t.mock.method(User, 'aggregate', (p) => {
+    pipeline = p;
+    return { allowDiskUse: async () => [{ items: [{ name: 'a.*' }], totals: [{ count: 1 }] }] };
+  });
+  const data = await (await request(path)).json();
+  assert.equal(data.items[0].rank, 1);
+  const filter = pipeline[0].$match;
+  assert.equal(filter.role, 'customer');
+  assert.equal(filter.$or[0].name.test('abc'), false);
+  assert.equal(pipeline[1].$project.passwordHash, undefined);
+  assert.ok(pipeline[2].$lookup.pipeline[0].$match.createdAt.$gte instanceof Date);
+});
+test('buyer history scopes by role, prefers order photos and strips product lookups', async (t) => {
+  const request = await setup(t),
+    id = 'b'.repeat(24);
+  let buyerFilter, orderFilter;
+  t.mock.method(User, 'findOne', (filter) => {
+    buyerFilter = filter;
+    return { lean: async () => ({ _id: id }) };
+  });
+  t.mock.method(Order, 'find', (filter) => {
+    orderFilter = filter;
+    return {
+      sort() {
+        return this;
+      },
+      skip() {
+        return this;
+      },
+      limit() {
+        return this;
+      },
+      populate() {
+        return this;
+      },
+      lean: async () => [
+        { items: [{ imageUrls: ['old'], product: { imageUrl: 'new' } }, { product: { imageUrl: 'new' } }] },
+      ],
+    };
+  });
+  const path = 'admin/buyers/' + id + '/orders?role=retailer';
+  assert.equal((await request(path, 'GET', undefined, 'customer')).status, 403);
+  const result = await (await request(path)).json();
+  assert.deepEqual(buyerFilter, { _id: id, role: 'retailer' });
+  assert.deepEqual(orderFilter, { retailer: id });
+  assert.deepEqual(result.items[0].items, [{ imageUrl: 'old' }, { imageUrl: 'new' }]);
+});

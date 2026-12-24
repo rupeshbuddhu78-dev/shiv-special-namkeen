@@ -1,3 +1,4 @@
+import { buyers, buyerOrders } from './buyers.js';
 import mongoose from 'mongoose';
 import { z } from 'zod';
 import { auth, allow } from './auth.js';
@@ -46,6 +47,8 @@ export function adminWeb(app) {
     app[method]('/api/admin/' + path, auth, allow('admin'), (req, res) =>
       fn(req, res).catch(() => res.status(500).json({ error: 'Unable to complete request' })),
     );
+  route('get', 'buyers', buyers);
+  route('get', 'buyers/:id/orders', buyerOrders);
   route('get', 'activity', async (req, res) => {
     const end = today(),
       start = new Date(Date.parse(end) - 6 * 86400000).toISOString().slice(0, 10);

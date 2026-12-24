@@ -39,6 +39,7 @@ const paths = {
   products: 'M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10M7 5l10 5',
   coupons: 'M3 4h18v5a3 3 0 000 6v5H3v-5a3 3 0 000-6zM14 5v3m0 3v2m0 3v3',
   approvals: 'M3 12l6 6L21 6',
+  customers: 'M16 21v-2a7 7 0 00-14 0v2M13 6a4 4 0 11-8 0 4 4 0 018 0M17 3a4 4 0 010 7M18 13q4 1 4 8',
   sellers: 'M3 10l2-7h14l2 7H3zM5 10v11h14V10M9 21v-6h6v6',
   delivery:
     'M2 18V5h12v13M14 9h5l3 5v4h-2M8 18h8M4 18a2 2 0 104 0 2 2 0 10-4 0M16 18a2 2 0 104 0 2 2 0 10-4 0',
@@ -57,7 +58,8 @@ const pages = {
   products: ['Products', products],
   coupons: ['Coupons', coupons],
   approvals: ['Approvals', approvals],
-  sellers: ['Sellers', accounts],
+  customers: ['Customers', buyerReport],
+  sellers: ['Sellers', buyerReport],
   delivery: ['Delivery Man', accounts],
   finance: ['Finance', finance],
   payments: ['Payments', payments],
@@ -324,6 +326,7 @@ async function overview() {
       ['Units in stock', s.stockUnits, 'reports'],
     ]) +
     `<div class="cols">${panel('Collections · 7 days', graph, link('finance', 'Finance'))}<section class="panel"><h2>Needs attention</h2>${tasks}</section></div>` +
+    panel('Buyer reports', '<div class="row">'+link('customers','Customers')+link('sellers','Retailers')+'</div>') +
     panel('Recent orders', orderList(o.items), link('orders', 'All orders'))
   );
 }
@@ -782,7 +785,7 @@ async function accounts() {
   return panel(
     pages[section][0] + ' · ' + list.length,
     bar(
-      search() +
+      (F.manage?'<input type="hidden" name="manage" value="yes">':'') + search() +
         locationFilters(rows, F) +
         select(
           'status',
@@ -854,26 +857,49 @@ A.person = (k) => {
     return save(path + (d ? '/profile' : ''), 'PATCH', v);
   };
 };
-A.buyerHistory = async (k) => {
-  const u = people.get(k),
-    r = await api(personPath(u) + '/orders');
-  dialog(
-    u.name,
-    metrics([
-      ['Orders', r.summary.orderCount],
-      ['Purchased', money(r.summary.totalSpentPaise)],
-      ['Units', r.summary.unitsPurchased],
-    ]) +
-      table(
-        'Order|Stage|Amount|',
-        r.orders.map((o) => [
-          esc(o.orderNo),
-          badge(o.status),
-          money(o.totalPaise),
-          btn('findOrder', 'Open', o.orderNo),
-        ]),
-      ),
-  );
+const buyerPeriod = [['all','All time'],['today','Today'],['week','This week'],['month','This month']];
+A.buyerPage = k => { F.page = Number(k); return render(); };
+A.sellerMode = k => A.filter({manage:k});
+async function buyerReport() {
+  const seller = section === 'sellers';
+  if (seller && F.manage) return btn('sellerMode','← Sales ranking') + await accounts();
+  const role = seller ? 'retailer' : 'customer';
+  const {items,summary:s,page,size} = await api('/admin/buyers?' + new URLSearchParams({
+    role, page:F.page||1, period:F.period||'all', search:F.search||''
+  }));
+  const cards = items.map(u=>{
+    const k = id(u);
+    people.set(k,u);
+    return `<article class="buyer-row">
+      <span class="buyer-rank ${u.rank<=3 && u.sales?'top':''}">#${u.rank}</span>
+      <div><b>${esc(u.name)}</b><small>${esc(u.phone)} · ${esc(area(u))}</small></div>
+      <div><b>${money(u.sales)}</b><small>${u.completed} kept / ${u.orders} orders</small></div>
+      <div>${badge(u.accountStatus||'active')} ${seller?badge(u.approvalStatus||'approved'):''}<small>Last order · ${date(u.last)}</small></div>
+      <div class="row">${seller?btn('person','Profile',k):''}${btn('buyerHistory','Order history',k,'primary')}</div>
+    </article>`;
+  }).join('');
+  return metrics([['Accounts',s.count,'customers'],['Orders',s.orders,'orders'],['Kept deliveries',s.completed,'delivery'],['Net sales',money(s.sales)]]) +
+    panel('Ranked by net sales',
+      bar(field('search','Name, phone or area',F.search,'search','maxlength="100"')+select('period','Orders placed',buyerPeriod,F.period))+
+      '<small>Order dates in IST. Sales include delivered orders after discounts and exclude goods received back.</small>'+
+      (cards||'<div class="empty">No matching accounts</div>')+
+      `<div class="between">${page>1?btn('buyerPage','Previous',page-1):''}<small>Page ${page}</small>${page*size<s.count?btn('buyerPage','Next',page+1):''}</div>`,
+      (seller?btn('sellerMode','Manage sellers','yes'):'')+btn('print','Print'));
+}
+A.buyerHistory = async key => {
+  const [k,p='1']=key.split('/');
+  const u=people.get(k), period=F.period||'all';
+  const r=await api('/admin/buyers/'+k+'/orders?'+new URLSearchParams({role:u.role,period,page:p}));
+  dialog(u.name, `<div class="stack"><p>${esc(u.phone)} · ${esc(area(u))}<br>${esc(u.address)}</p>
+    <div class="between"><b>${buyerPeriod.find(x=>x[0]===period)[1]}</b><b>${u.sales==null?'':money(u.sales)+' net sales'}</b></div>
+    ${r.items.map(o=>{
+      const ret=o.returnRequest?.status;
+      return panel(o.orderNo,
+        `<div class="between"><small>${date(o.createdAt)} · ${pretty(o.paymentMethod)}</small>${badge(ret&&ret!=='none'?'Return · '+ret:o.status)}</div>`+
+        o.items.map(i=>`<div class="row">${picture(i.imageUrl)}<div><b>${esc(i.name)}</b><small>${esc(i.packaging)} · ${i.quantity} × ${money(i.unitPricePaise)}</small></div></div>`).join('')+
+        `<div class="between"><b>Total ${money(o.totalPaise)}</b>${btn('findOrder','Open order',o.orderNo)}</div>`);
+    }).join('')||'<p>No orders in this period.</p>'}
+    <div class="between">${r.page>1?btn('buyerHistory','Previous',k+'/'+(r.page-1)):''}${r.more?btn('buyerHistory','Next',k+'/'+(r.page+1)):''}</div></div>`);
 };
 function period(k) {
   const to = today(),
