@@ -31,9 +31,9 @@
   saveAuth = function (data) { oldSaveAuth(data); };
   // Ensure a role change after sign-in updates the scoped catalogue immediately.
   const oldLogin = login;
-  login = async function () { await oldLogin(); if (state.user) await loadProducts(); };
+  login = async function () { await oldLogin(); if (state.user && state.user.role !== 'admin') await loadProducts(); };
   const oldRegister = register;
-  register = async function () { await oldRegister(); if (state.user) await loadProducts(); };
+  register = async function () { await oldRegister(); if (state.user && state.user.role !== 'admin') await loadProducts(); };
 
   let adminRows = [];
   const webMoneyPaise = value => Math.round((Number(String(value || '0').replace(',', '.')) || 0) * 100);

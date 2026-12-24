@@ -63,6 +63,6 @@ function openReturnModal(orderId,order){
   };
 }
 async function loadSupport(){try{const d=await api('/support-contact');support={phone:d.phone||'9835638346',email:d.email||''}}catch{}}
-async function boot(){if(!token){location.href='/';return}try{user=await api('/users/me');localStorage.setItem('shiv_user',JSON.stringify(user));await loadSupport();const page=document.body.dataset.page;if(page==='account')await accountPage();else if(page==='coupons')await couponsPage();else await ordersPage()}catch(e){$('#page-content').innerHTML=`<div class="empty-state">${esc(e.message)}</div>`}}
+async function boot(){if(!token){location.href='/';return}try{user=await api('/users/me');if(user.role==='admin')return location.replace('/admin.html');localStorage.setItem('shiv_user',JSON.stringify(user));await loadSupport();const page=document.body.dataset.page;if(page==='account')await accountPage();else if(page==='coupons')await couponsPage();else await ordersPage()}catch(e){$('#page-content').innerHTML=`<div class="empty-state">${esc(e.message)}</div>`}}
 $('#logout-btn').onclick=async()=>{try{await api('/auth/logout',{method:'POST'})}catch{}localStorage.removeItem('shiv_token');localStorage.removeItem('shiv_user');location.href='/'};
 boot();

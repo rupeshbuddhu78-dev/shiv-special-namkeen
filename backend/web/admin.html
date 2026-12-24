@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Shiv Special · Admin</title>
+    <link rel="icon" href="/brand-logo-small.webp" />
+    <link rel="stylesheet" href="/admin.css" />
+    <script type="module" src="/admin.js"></script>
+  </head>
+  <body>
+    <div id="gate">Checking admin access…</div>
+    <div id="shell" hidden>
+      <aside>
+        <div class="logo">
+          <img src="/brand-logo-small.webp" alt="" />
+          <div>Shiv Special<small>NAMKEEN ADMIN</small></div>
+        </div>
+        <nav></nav>
+        <button data-a="logout">Sign out</button>
+      </aside>
+      <button id="shade" aria-label="Close menu" data-a="menu"></button>
+      <main>
+        <header>
+          <button class="menu" data-a="menu" aria-label="Menu">☰</button>
+          <h1></h1>
+          <button data-a="reload" aria-label="Refresh">↻</button
+          ><a href="#inbox" id="bell" aria-label="Notifications"></a><a href="#settings" id="me"></a>
+        </header>
+        <div id="view"></div>
+      </main>
+    </div>
+    <dialog></dialog>
+    <div role="status" hidden id="toast"></div>
+  </body>
+</html>

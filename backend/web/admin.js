@@ -1,0 +1,1173 @@
+const $ = (s) => document.querySelector(s),
+  view = $('#view'),
+  modal = $('dialog'),
+  base = ['localhost', '127.0.0.1'].includes(location.hostname)
+    ? '/api'
+    : 'https://api.shivspecialnamkeen.tech/api',
+  token = localStorage.getItem('shiv_token');
+let me,
+  section,
+  version = 0,
+  timer,
+  F = {};
+const esc = (x) =>
+  String(x ?? '').replace(
+    /[&<>"']/g,
+    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
+  );
+const id = (x) => (typeof x === 'object' ? x?.id || x?._id : x);
+const money = (n) => '₹' + (Number(n || 0) / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 }),
+  paise = (n) => Math.round(Number(n) * 100);
+const date = (d) =>
+  d
+    ? new Date(d).toLocaleString('en-IN', {
+        dateStyle: 'medium',
+        timeStyle: 'short',
+        timeZone: 'Asia/Kolkata',
+      })
+    : '—';
+const ist = (d = Date.now()) => new Date(+new Date(d) + 19800000).toISOString().slice(0, 16),
+  today = () => ist().slice(0, 10);
+const shift = (d, n) => new Date(Date.parse(d) + 86400000 * n).toISOString().slice(0, 10);
+const pretty = (x) => esc(x || '—').replaceAll('_', ' ');
+const badge = (x) =>
+  `<span class="pill ${['approved', 'delivered', 'paid', 'refunded', 'active', 'payment_success', 'completed', 'available'].includes(x) ? 'good' : ['cancelled', 'rejected', 'deleted', 'suspended', 'unavailable', 'failed'].includes(x) ? 'bad' : ['requested', 'confirmed', 'pending', 'refund_pending'].includes(x) ? 'wait' : ''}">${pretty(x)}</span>`;
+const paths = {
+  home: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+  orders: 'M4 7h16l1 14H3zM8 10V6a4 4 0 018 0v4',
+  returns: 'M9 4L3 10l6 6M3 10h12a6 6 0 010 12h-4',
+  products: 'M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10M7 5l10 5',
+  coupons: 'M3 4h18v5a3 3 0 000 6v5H3v-5a3 3 0 000-6zM14 5v3m0 3v2m0 3v3',
+  approvals: 'M3 12l6 6L21 6',
+  sellers: 'M3 10l2-7h14l2 7H3zM5 10v11h14V10M9 21v-6h6v6',
+  delivery:
+    'M2 18V5h12v13M14 9h5l3 5v4h-2M8 18h8M4 18a2 2 0 104 0 2 2 0 10-4 0M16 18a2 2 0 104 0 2 2 0 10-4 0',
+  finance: 'M3 6h18v14H3zM3 6l14-4v4M21 11h-7v5h7',
+  payments: 'M2 5h20v14H2zM2 10h20M6 15h3',
+  reports: 'M3 3v18h18M8 16v-4m5 4V6m5 10V9',
+  settings: 'M3 7h9m4 0h5M3 17h3m4 0h11M12 7a2 2 0 104 0 2 2 0 10-4 0M6 17a2 2 0 104 0 2 2 0 10-4 0',
+  inbox: 'M3 18h18l-2-4V9a7 7 0 00-14 0v5zM10 21h4',
+};
+const icon = (k) =>
+  `<svg width="20" height="20" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[k]}"/></svg>`;
+const pages = {
+  home: ['Overview', overview],
+  orders: ['Orders', orders],
+  returns: ['Returns & refunds', refunds],
+  products: ['Products', products],
+  coupons: ['Coupons', coupons],
+  approvals: ['Approvals', approvals],
+  sellers: ['Sellers', accounts],
+  delivery: ['Delivery Man', accounts],
+  finance: ['Finance', finance],
+  payments: ['Payments', payments],
+  reports: ['Reports', reports],
+  inbox: ['Notifications', inbox],
+  settings: ['Settings', settings],
+};
+const btn = (a, t, key = '', cls = '') =>
+  `<button type="button" class="${cls}" data-a="${a}" data-key="${esc(key)}">${esc(t)}</button>`;
+const submit = (t = 'Save') => `<button class="primary">${esc(t)}</button>`;
+const field = (name, label, value = '', type = 'text', attrs = '') =>
+  `<label>${esc(label)}<input name="${name}" type="${type}" value="${esc(value)}" ${attrs}></label>`;
+const cash = (name, label, n = 0) =>
+  field(name, label + ' (₹)', n / 100, 'number', 'min="0" step=".01" required');
+const check = (name, label, on) =>
+  `<label class="row"><input name="${name}" type="checkbox" ${on ? 'checked' : ''}>${esc(label)}</label>`;
+const select = (name, label, options, value) =>
+  `<label>${esc(label)}<select name="${name}">${options
+    .map((o) => {
+      const [v, t] = Array.isArray(o) ? o : [o, o];
+      return `<option value="${esc(v)}" ${v === value ? 'selected' : ''}>${pretty(t)}</option>`;
+    })
+    .join('')}</select></label>`;
+const panel = (t, b, x = '') =>
+  `<section class="panel stack"><div class="between"><h2>${esc(t)}</h2>${x}</div>${b}</section>`;
+const table = (titles, rows) =>
+  rows.length
+    ? `<div class="scroll"><table><thead><tr>${titles
+        .split('|')
+        .map((t) => `<th>${t}</th>`)
+        .join(
+          '',
+        )}</tr></thead><tbody>${rows.map((r) => '<tr>' + r.map((cell) => `<td>${cell}</td>`).join('') + '</tr>').join('')}</tbody></table></div>`
+    : '<div class="empty">No matching records</div>';
+const metrics = (items) =>
+  `<div class="metrics">${items.map(([t, n, k]) => `<div class="metric"><div class="between"><small>${t}</small>${icon(k || 'finance')}</div><strong>${esc(n)}</strong></div>`).join('')}</div>`;
+function notice(t) {
+  if (modal.open) {
+    $('#feedback').textContent = t;
+    $('#feedback').scrollIntoView();
+    return;
+  }
+  clearTimeout(timer);
+  $('#toast').textContent = t;
+  $('#toast').hidden = false;
+  timer = setTimeout(() => ($('#toast').hidden = true), 4000);
+}
+function dialog(title, body) {
+  modal.innerHTML = `<div class="between"><h2>${esc(title)}</h2>${btn('close', 'Close')}</div>${body}<p id="feedback" role="alert"></p>`;
+  if (!modal.open) modal.showModal();
+  modal.scrollTop = 0;
+}
+function end() {
+  if (localStorage.getItem('shiv_token') === token) {
+    localStorage.removeItem('shiv_token');
+    localStorage.removeItem('shiv_user');
+  }
+  location.replace('/#login');
+}
+async function api(path, method = 'GET', body, download = false) {
+  if (!token || token !== localStorage.getItem('shiv_token')) {
+    end();
+    throw Error('Sign in again');
+  }
+  const headers = { Authorization: 'Bearer ' + token };
+  if (body && !(body instanceof FormData)) {
+    headers['Content-Type'] = 'application/json';
+    body = JSON.stringify(body);
+  }
+  const res = await fetch(base + path, {
+    headers,
+    method,
+    body,
+    cache: 'no-store',
+    signal: AbortSignal.timeout(45000),
+  });
+  if (res.status === 401) {
+    end();
+    throw Error('Session expired');
+  }
+  if (download && res.ok) return res.blob();
+  const data = await res.json().catch(() => null);
+  if (!res.ok || data === null) throw Error(data?.error || 'Request failed. Refresh before retrying.');
+  return data;
+}
+const query = (o) => new URLSearchParams(Object.entries(o).filter(([, v]) => v !== '' && v != null));
+const A = {
+  menu: () => document.body.classList.toggle('open'),
+  close: () => modal.close(),
+  reload: () => render(),
+  logout: () =>
+    dialog(
+      'Sign out',
+      btn('local', 'This browser') + btn('allLogout', 'All devices including app', '', 'danger'),
+    ),
+  local: end,
+  allLogout: async () => {
+    await api('/auth/logout', 'POST');
+    end();
+  },
+  print: () => window.print(),
+};
+async function run(el, fn) {
+  if (el?.disabled) return;
+  if (el) el.disabled = true;
+  try {
+    await fn();
+  } catch (e) {
+    notice(e.message);
+  } finally {
+    if (el) el.disabled = false;
+  }
+}
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-a]');
+  if (el) run(el, () => A[el.dataset.a](el.dataset.key, el));
+});
+document.addEventListener('submit', (e) => {
+  e.preventDefault();
+  run(e.submitter, () => A[e.target.id](Object.fromEntries(new FormData(e.target)), e.target));
+});
+async function save(path, method, data) {
+  await api(path, method, data);
+  modal.close();
+  notice('Saved successfully');
+  await render();
+}
+async function render(reset = false) {
+  const v = ++version;
+  modal.close();
+  document.body.classList.remove('open');
+  section = Object.hasOwn(pages, location.hash.slice(1)) ? location.hash.slice(1) : 'home';
+  if (reset) F = {};
+  const [title, load] = pages[section];
+  document.querySelectorAll('nav a').forEach((a) => a.classList.toggle('active', a.hash === '#' + section));
+  $('h1').textContent = title;
+  document.title = title + ' · Shiv Special';
+  view.innerHTML = '<div class="empty">Loading…</div>';
+  try {
+    const html = await load();
+    if (v === version) view.innerHTML = html;
+  } catch (e) {
+    if (v === version) view.innerHTML = panel('Unable to load', esc(e.message) + btn('reload', 'Retry'));
+  }
+  api('/notifications/unread-count')
+    .then(
+      (r) =>
+        ($('#bell').innerHTML = icon('inbox') + (r.unreadCount ? `<b>${Number(r.unreadCount)}</b>` : '')),
+    )
+    .catch(() => {});
+}
+window.addEventListener('storage', (e) => {
+  if (!e.key || e.key === 'shiv_token') location.reload();
+});
+window.addEventListener('pageshow', (e) => {
+  if (e.persisted) location.reload();
+});
+async function start() {
+  if (!token) return end();
+  try {
+    me = await api('/users/me');
+    if (me.role !== 'admin') {
+      location.replace('/account.html');
+      return;
+    }
+    $('nav').innerHTML = Object.entries(pages)
+      .map(
+        ([k, [t]]) =>
+          (['home', 'approvals', 'finance', 'inbox'].includes(k)
+            ? `<small>${{ home: 'STORE', approvals: 'PEOPLE', finance: 'MONEY', inbox: 'ACCOUNT' }[k]}</small>`
+            : '') + `<a href="#${k}">${icon(k)}${t}</a>`,
+      )
+      .join('');
+    $('#me').textContent = me.name?.[0] || 'A';
+    $('#me').title = me.name;
+    $('#gate').hidden = true;
+    $('#shell').hidden = false;
+    $('nav').onclick = () => document.body.classList.remove('open');
+    window.addEventListener('hashchange', () => render(true));
+    await render(true);
+  } catch (e) {
+    $('#gate').innerHTML = esc(e.message) + btn('retry', 'Retry') + btn('local', 'Sign out');
+  }
+}
+A.retry = () => location.reload();
+const link = (k, t) => `<a href="#${k}" class="btn">${t} →</a>`;
+const form = (name, b, t = 'Save') =>
+  `<form id="${name}" class="stack">${b}<div class="actions">${submit(t)}</div></form>`;
+const bar = (b) => `<form id="filter" class="filters">${b}${submit('Apply')}${btn('clear', 'Reset')}</form>`;
+A.filter = (v) => {
+  if (v.from && v.to && v.from > v.to) throw Error('Check dates');
+  if (section === 'finance' && (!v.from || !v.to)) throw Error('Choose both dates');
+  F = v;
+  return render();
+};
+A.clear = () => render(true);
+const search = () => field('search', 'Search', F.search),
+  dates = () => field('from', 'From (IST)', F.from, 'date') + field('to', 'To (IST)', F.to, 'date');
+const page = (path, params = {}) => api(path + '?' + query({ ...params, limit: 25, cursor: F.cursor }));
+const pager = (d) =>
+  `<div class="actions">${F.cursor ? btn('first', 'First page') : ''}${d.hasMore ? btn('more', 'Next page', d.nextCursor) : ''}</div>`;
+A.first = () => {
+  delete F.cursor;
+  return render();
+};
+A.more = (k) => {
+  F.cursor = k;
+  return render();
+};
+const match = (s, ...args) =>
+  args
+    .join(' ')
+    .toLowerCase()
+    .includes((s || '').trim().toLowerCase());
+const picture = (url) =>
+  `<img class="thumb" alt="" loading="lazy" src="${String(url || '').startsWith('https://res.cloudinary.com/') ? esc(url) : '/brand-logo-small.webp'}">`;
+const literal = (s) => s?.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&');
+const cache = new Map();
+function orderList(rows) {
+  return table(
+    'Order|Buyer|Status|Total|',
+    rows.map((o) => {
+      cache.set(id(o), o);
+      return [
+        `<b>${esc(o.orderNo)}</b><small>${date(o.createdAt)}</small>`,
+        `${esc(o.retailer?.name || 'Guest')}<small>${pretty(o.retailer?.role)}</small>`,
+        badge(
+          o.returnRequest?.status && o.returnRequest.status !== 'none'
+            ? 'Return · ' + o.returnRequest.status
+            : o.status,
+        ),
+        money(o.totalPaise),
+        btn('order', 'Open', id(o)),
+      ];
+    }),
+  );
+}
+async function overview() {
+  const [s, f, a, o] = await Promise.all([
+    api('/admin/dashboard-summary'),
+    api('/admin/finance-summary?from=' + today() + '&to=' + today()),
+    api('/admin/activity'),
+    api('/orders?scope=all&limit=6'),
+  ]);
+  const days = Array.from({ length: 7 }, (_, i) => shift(a.start, i)),
+    amounts = days.map((day) => a.days.find((x) => x._id === day)?.amount || 0);
+  const graph = `<div class="chart">${days.map((d, i) => `<div title="${d} · ${money(amounts[i])}"><b>${money(amounts[i])}</b><i style="height:${Math.round((75 * amounts[i]) / Math.max(...amounts, 1))}%"></i><small>${new Date(d).toLocaleDateString('en-IN', { weekday: 'short', timeZone: 'UTC' })}</small></div>`).join('')}</div>`;
+  const tasks = [
+    ['orders', 'Awaiting dispatch', a.orders],
+    ['returns', 'Open returns', a.returns],
+    ['approvals', 'Pending approvals', a.approvals],
+  ]
+    .map(
+      ([k, t, n]) =>
+        `<a class="task" href="#${k}"><span class="tile">${icon(k)}</span>${t}<b>${Number(n)}</b> ›</a>`,
+    )
+    .join('');
+  return (
+    `<div class="between"><div><h2>Welcome, ${esc(me.name)}</h2><small>${date(Date.now())} IST</small></div>${btn('product', '＋ Add product', '', 'primary')}</div>` +
+    metrics([
+      ['Net collected today', money(f.netCollectedPaise)],
+      ['Orders today', f.orderCount, 'orders'],
+      ['Products', s.productCount, 'products'],
+      ['Units in stock', s.stockUnits, 'reports'],
+    ]) +
+    `<div class="cols">${panel('Collections · 7 days', graph, link('finance', 'Finance'))}<section class="panel"><h2>Needs attention</h2>${tasks}</section></div>` +
+    panel('Recent orders', orderList(o.items), link('orders', 'All orders'))
+  );
+}
+const stages = ['confirmed', 'packed', 'assigned', 'dispatched', 'delivered', 'cancelled'],
+  reverse = [
+    'requested',
+    'accepted',
+    'picked_up',
+    'received',
+    'refund_pending',
+    'paid',
+    'refunded',
+    'rejected',
+  ];
+async function orders() {
+  const scope = F.scope || 'all',
+    d = await page('/orders', { scope, stage: F.stage, date: F.date, search: literal(F.search) });
+  return (
+    `<div class="row">${btn('scope', 'All orders', 'all', scope === 'all' ? 'primary' : '')}${btn('scope', 'Return orders', 'returns', scope === 'returns' ? 'primary' : '')}</div>` +
+    panel(
+      'Order history',
+      bar(
+        `<input type="hidden" name="scope" value="${scope}">` +
+          field('search', 'Order or product', F.search) +
+          field('date', 'Order date', F.date, 'date') +
+          select('stage', 'Stage', [['', 'All stages'], ...(scope === 'all' ? stages : reverse)], F.stage),
+      ) +
+        orderList(d.items) +
+        pager(d),
+    )
+  );
+}
+A.scope = (scope) => A.filter({ scope });
+const timeline = (events) =>
+  (events || [])
+    .map((e) => `<div class="line"><b>${pretty(e.status)}</b> · ${date(e.at)}<p>${esc(e.note)}</p></div>`)
+    .join('');
+let current;
+A.order = (k) => {
+  const o = (current = cache.get(k)),
+    r = o.returnRequest || {},
+    u = o.retailer || {},
+    ops = [];
+  if (o.status === 'confirmed') ops.push(btn('stage', 'Mark packed', 'packed'));
+  if (stages.slice(0, 4).includes(o.status))
+    ops.push(
+      btn(
+        'assign',
+        o.deliveryAgent ? 'Edit dispatch' : 'Dispatch order',
+        'dispatch',
+        o.deliveryAgent ? 'danger' : 'primary',
+      ),
+      btn('stage', 'Cancel order', 'cancelled', 'danger'),
+    );
+  if (o.status === 'delivered' && o.paymentMethod === 'cod' && !o.cashCollection?.confirmed)
+    ops.push(btn('stage', 'Confirm cash collected', 'collect'));
+  if (r.status === 'requested')
+    ops.push(
+      btn('stage', 'Approve return', 'accepted', 'primary'),
+      btn('stage', 'Reject return', 'rejected', 'danger'),
+    );
+  if (r.status === 'accepted') {
+    ops.push(btn('assign', r.pickupAgent ? 'Change pickup partner' : 'Assign pickup', 'pickup'));
+    if (r.pickupAgent) ops.push(btn('stage', 'Mark picked up', 'picked_up'));
+  }
+  if (r.status === 'picked_up') ops.push(btn('stage', 'Product received', 'received', 'primary'));
+  if (
+    ['received', 'refund_pending'].includes(r.status) &&
+    r.refundMethod === 'cash' &&
+    o.cashCollection?.confirmed
+  )
+    ops.push(btn('stage', 'Mark cash refund as paid', 'paid', 'primary'));
+  dialog(
+    o.orderNo,
+    `<div class="stack"><div class="between"><div><b>${esc(u.name)}</b> · ${pretty(u.role)}<p>${esc(u.phone)} · ${esc(u.area)}</p>${esc(o.address || u.address)}</div>${badge(o.status)}</div>
+ <small>${date(o.createdAt)} · ${pretty(o.paymentMethod)} ${o.cashCollection?.confirmed ? ' · Cash collected ' + money(o.cashCollection.amountPaise) : ''} · ${esc(o.deliveryAgent?.name)}</small>
+ ${table(
+   'Item|Qty|Price',
+   o.items.map((i) => [
+     picture(i.imageUrl || i.product?.imageUrl) + esc(i.name) + ' · ' + esc(i.packaging),
+     Number(i.quantity),
+     money(i.quantity * i.unitPricePaise),
+   ]),
+ )}
+ <div class="between">Discount ${money(o.discountPaise)}<h2>Total ${money(o.totalPaise)}</h2></div>
+ <div><h3>Order tracking</h3>${timeline(o.statusHistory)}</div>
+ ${r.status && r.status !== 'none' ? `<div><h3>Return · ${pretty(r.status)}</h3>${esc(r.reason)}<p>Refund ${money(r.refundAmountPaise ?? o.totalPaise)} · ${pretty(r.refundMethod)} · ${esc(r.refundReference)}</p>${timeline(r.events)}</div>` : ''}
+ <div class="actions">${btn('print', 'Print / PDF')}${ops.join('')}</div></div>`,
+  );
+};
+A.stage = (stage) => {
+  const o = current,
+    path = '/orders/' + id(o),
+    r = o.returnRequest || {};
+  const prompts = {
+    paid: 'Have you already refunded ' + money(r.refundAmountPaise ?? o.totalPaise) + ' in cash?',
+    collect: 'Have you collected the full ' + money(o.totalPaise) + ' in cash?',
+    received: 'Confirm receipt? Verified online payments may be refunded automatically.',
+    cancelled:
+      o.status === 'dispatched'
+        ? 'Cancel this out-for-delivery order? Review payment manually.'
+        : 'Cancel this order? A refund may be initiated.',
+  };
+  if (!confirm(o.orderNo + ' — ' + (prompts[stage] || 'Confirm ' + stage.replaceAll('_', ' ') + '?'))) return;
+  if (stage === 'paid') return save(path + '/return/cash-confirm', 'POST', { confirmed: true });
+  if (stage === 'collect') return save(path + '/cod-collection', 'PATCH', { collectedPaise: o.totalPaise });
+  const suffix = ['accepted', 'rejected'].includes(stage)
+    ? '/return/review'
+    : reverse.includes(stage)
+      ? '/return/status'
+      : '/status';
+  return save(path + suffix, 'PATCH', {
+    status: stage,
+    ...(suffix === '/status' ? { expectedStatus: o.status } : {}),
+  });
+};
+const area = (u) => [...new Set([u.state, u.district, u.city, u.block, u.area].filter(Boolean))].join(' · ');
+const locations = ['state', 'district', 'city', 'block', 'area'];
+const locationFilters = (rows, p) =>
+  locations
+    .map((k) =>
+      select(k, k, [['', 'All'], ...[...new Set(rows.map((u) => u[k]).filter(Boolean))].sort()], p[k]),
+    )
+    .join('');
+const matching = (rows, p) =>
+  rows.filter(
+    (u) => locations.every((k) => !p[k] || u[k] === p[k]) && match(p.search, u.name, u.phone, area(u)),
+  );
+A.assign = async (kind) => {
+  const o = current,
+    prev = id(kind === 'dispatch' ? o.deliveryAgent : o.returnRequest.pickupAgent);
+  const rows = (await api('/admin/delivery-accounts')).filter(
+    (u) =>
+      id(u) !== prev &&
+      (u.approvalStatus || 'approved') === 'approved' &&
+      (u.accountStatus || 'active') === 'active',
+  );
+  if (!modal.open || o !== current) return;
+  dialog(
+    kind === 'dispatch' ? 'Dispatch order' : 'Return pickup',
+    `<div class="stack"><b>${esc(o.orderNo)} · ${esc(o.retailer?.area)}</b><div id="findPartner" class="filters">${field('search', 'Name or phone')}${locationFilters(rows, {})}</div><div id="choices"></div>${btn('order', 'Back', id(o))}</div>`,
+  );
+  const update = () => {
+    const p = Object.fromEntries(
+      [...$('#findPartner').querySelectorAll('input,select')].map((el) => [el.name, el.value]),
+    );
+    $('#choices').innerHTML = table(
+      'Partner|Service area|',
+      matching(rows, p).map((u) => [
+        esc(u.name) + '<small>' + esc(u.phone) + '</small>',
+        esc(area(u)),
+        btn('choose', 'Assign', id(u), 'primary'),
+      ]),
+    );
+  };
+  $('#findPartner').oninput = update;
+  update();
+  A.choose = (key) => {
+    const u = rows.find((a) => id(a) === key);
+    if (!confirm('Assign ' + o.orderNo + ' to ' + u.name + '?')) return;
+    return save('/orders/' + id(o) + (kind === 'dispatch' ? '/dispatch' : '/return/assign'), 'PATCH', {
+      deliveryAgentId: key,
+      ...(kind === 'dispatch' ? { previousAgentId: prev || null } : {}),
+    });
+  };
+};
+async function refunds() {
+  const [d, s] = await Promise.all([
+    page('/admin/refunds/records', { ...F, search: literal(F.search) }),
+    api('/admin/refunds/summary'),
+  ]);
+  return (
+    metrics([
+      ['Refunds today', money(s.todayRefundPaise)],
+      ['Refunds this month', money(s.monthRefundPaise)],
+      ['Pending · all time', money(s.pendingRefundPaise)],
+      ['Failed / review', money(s.failedRefundPaise)],
+    ]) +
+    panel(
+      'Refund records',
+      bar(
+        search() +
+          select(
+            'tab',
+            'Show',
+            [
+              'all',
+              'pending',
+              'online',
+              'cash',
+              'successful',
+              ['failed', 'Rejected'],
+              'awaiting_receipt',
+              'awaiting_cash',
+              'manual_review',
+              'history',
+            ],
+            F.tab,
+          ) +
+          dates() +
+          select('dateBasis', 'Date basis', ['requested', 'initiated', 'completed'], F.dateBasis),
+      ) +
+        table(
+          'Order|Refund|Method|Stage|',
+          d.items.map((r) => [
+            esc(r.orderNumber) + '<small>' + esc(r.customerName) + '</small>',
+            money(r.refundAmountPaise),
+            pretty(r.refundMethod),
+            badge(r.status),
+            btn('refund', 'Details', r.orderId),
+          ]),
+        ) +
+        pager(d),
+      link('orders', 'Manage orders'),
+    )
+  );
+}
+A.refund = async (k) => {
+  const { record: r, gatewayRefunds: g } = await api('/admin/refunds/' + k + '/details');
+  dialog(
+    r.orderNumber,
+    `<div class="stack"><h3>${money(r.refundAmountPaise)} · ${pretty(r.refundMethod)} ${badge(r.status)}</h3><p>${esc(r.customerName)} · ${esc(r.customerPhoneMasked)}<br>${esc(r.returnReason)}<br>${esc(r.refundReference)}</p>${timeline(r.statusEvents)}
+ ${g.map((x) => `<p>${esc(x.internalRefundId)} · ${pretty(x.status)} · ${money(x.amountPaise)} ${esc(x.failureReason)}</p>`).join('')}
+ ${btn('findOrder', 'Open order', r.orderNumber, 'primary')}</div>`,
+  );
+};
+A.findOrder = async (no) => {
+  const data = await api('/orders?scope=all&limit=25&search=' + encodeURIComponent(literal(no)));
+  const order = data.items.find((o) => o.orderNo === no);
+  if (!order) throw Error('Order not found');
+  cache.set(id(order), order);
+  A.order(id(order));
+};
+const catalog = new Map();
+async function products() {
+  const d = await page('/products', { ...F, search: literal(F.search) });
+  const cards = d.items.map((p) => {
+    catalog.set(id(p), p);
+    return `<article class="panel product">${picture(p.imageUrl || p.imageUrls?.[0])}<div class="between">${badge(p.inStock ? 'available' : 'unavailable')}<small>${Number(p.stockUnits || 0)} units</small></div><h3>${esc(p.name)}</h3><small>${esc(p.category)} · ${pretty(p.audience || 'retailer')}</small><b>MRP ${money(p.mrpPaise)}</b><div class="actions">${btn('delProduct', 'Delete', id(p), 'danger')}${btn('product', 'Edit', id(p), 'primary')}</div></article>`;
+  });
+  return (
+    panel(
+      'Product catalogue',
+      bar(search() + select('audience', 'Audience', [['', 'Everyone'], 'customer', 'retailer'], F.audience)),
+      btn('product', '＋ Add product', '', 'primary'),
+    ) +
+    '<div class="grid">' +
+    (cards.join('') || 'No products found') +
+    '</div>' +
+    pager(d)
+  );
+}
+const offer = (k, title, x = {}) =>
+  `<details><summary>${title} scratch reward ${x.enabled ? '· Enabled' : ''}</summary>${check(k + 'On', 'Enabled', x.enabled)}<div class="columns">${field(k + 'Qty', 'Min. quantity', x.minQuantity || 0, 'number', 'min="0"')}${cash(k + 'Spend', 'Min. spend', x.minSpendPaise)}${cash(k + 'Reward', 'Reward', x.rewardPaise)}</div></details>`;
+const readOffer = (v, k) => ({
+  enabled: !!v[k + 'On'],
+  minQuantity: Number(v[k + 'Qty']),
+  minSpendPaise: paise(v[k + 'Spend']),
+  rewardPaise: paise(v[k + 'Reward']),
+});
+let packIndex;
+function pack(p = {}) {
+  const k = 'p' + packIndex++;
+  return `<fieldset class="stack pack" data-prefix="${k}"><div class="between">${check(k + 'Enabled', 'Pack enabled', p.enabled !== false)}${btn('removePack', 'Remove pack')}</div><div class="columns">${field(k + 'Name', 'Pack name', p.name, 'text', 'required')}${field(k + 'Units', 'Units', p.units ?? 1, 'number', 'min="1" required')}${cash(k + 'Price', 'Selling price', p.pricePaise)}</div>${offer(k + 'O', 'Online', p.onlineScratchOffer)}${offer(k + 'C', 'COD', p.codScratchOffer)}</fieldset>`;
+}
+A.addPack = () => $('#packs').insertAdjacentHTML('beforeend', pack());
+A.removePack = (_, el) => {
+  if (document.querySelectorAll('.pack').length > 1) el.closest('fieldset').remove();
+  else notice('Keep at least one pack');
+};
+A.removePhoto = (_, el) => el.parentElement.remove();
+A.delProduct = (k) =>
+  confirm('Delete ' + catalog.get(k).name + ' and its images permanently?') &&
+  save('/products/' + k, 'DELETE');
+async function upload(file, folder) {
+  if (file.size > 5242880) throw Error('Choose an image under 5 MB');
+  const data = new FormData();
+  data.append('folder', folder);
+  data.append('image', file);
+  return (await api('/uploads/image', 'POST', data)).url;
+}
+A.product = (key) => {
+  const p = catalog.get(key) || {};
+  packIndex = 0;
+  const urls = p.imageUrls?.length ? p.imageUrls : p.imageUrl ? [p.imageUrl] : [];
+  dialog(
+    key ? 'Edit product' : 'Add product',
+    form(
+      'editProduct',
+      `<div class="columns">${field('name', 'Product name', p.name, 'text', 'required')}${field('category', 'Category', p.category)}${cash('mrp', 'MRP', p.mrpPaise)}${cash('wholesale', 'Wholesale', p.wholesalePricePaise)}${field('stock', 'Stock units', p.stockUnits ?? 0, 'number', 'required min="0"')}${select('audience', 'Sell to', ['both', 'customer', 'retailer'], p.audience || 'retailer')}${check('stocked', 'In stock', p.inStock !== false)}${check('nonRefundable', 'Non-refundable', p.nonRefundable)}</div>
+ <label>Description<textarea name="description">${esc(p.description)}</textarea></label>
+ <div class="row">${urls.map((url) => `<span data-photo="${esc(url)}">${picture(url)}${btn('removePhoto', 'Remove')}</span>`).join('')}</div>
+ ${field('photos', 'Product images · up to 3', '', 'file', 'multiple accept="image/png,image/jpeg,image/webp"')}
+ ${offer('fallback', 'Product', p.scratchOffer)}
+ <h3>Packaging & pricing</h3><div id="packs" class="stack">${(p.packaging?.length ? p.packaging : [{}]).map(pack).join('')}</div>${btn('addPack', '＋ Add pack')}`,
+      'Save product',
+    ),
+  );
+  A.editProduct = async (v, f) => {
+    const imageUrls = [...f.querySelectorAll('[data-photo]')].map((e) => e.dataset.photo);
+    const files = f.elements.photos.files;
+    if (imageUrls.length + files.length > 3) throw Error('Maximum 3 images');
+    const packaging = [...f.querySelectorAll('.pack')].map((el) => {
+      const k = el.dataset.prefix;
+      return {
+        name: v[k + 'Name'],
+        units: +v[k + 'Units'],
+        pricePaise: paise(v[k + 'Price']),
+        enabled: !!v[k + 'Enabled'],
+        onlineScratchOffer: readOffer(v, k + 'O'),
+        codScratchOffer: readOffer(v, k + 'C'),
+      };
+    });
+    if (packaging.some((p) => !p.name.trim() || p.pricePaise <= 0))
+      throw Error('Enter a name and positive price for each pack');
+    for (const file of files) imageUrls.push(await upload(file, 'products'));
+    return save('/products' + (key ? '/' + key : ''), key ? 'PATCH' : 'POST', {
+      name: v.name,
+      category: v.category,
+      description: v.description,
+      imageUrls,
+      ...(!key && imageUrls.length ? { imageUrl: imageUrls[0] } : {}),
+      audience: v.audience,
+      stockUnits: +v.stock,
+      mrpPaise: paise(v.mrp),
+      wholesalePricePaise: paise(v.wholesale),
+      nonRefundable: !!v.nonRefundable,
+      inStock: !!v.stocked,
+      scratchOffer: readOffer(v, 'fallback'),
+      packaging,
+    });
+  };
+};
+const codes = new Map();
+async function coupons() {
+  const scratch = F.kind === 'scratch';
+  const d = await api('/admin/' + (scratch ? 'scratch-' : '') + 'coupons');
+  return panel(
+    'Coupons',
+    bar(search() + select('kind', 'Type', ['regular', 'scratch'], F.kind)) +
+      table(
+        'Code|Discount|Minimum|Status|Actions',
+        d.coupons
+          .filter((c) => match(F.search, c.code, c.name, c.retailer))
+          .map((c) => {
+            codes.set(id(c), c);
+            return [
+              esc(c.code) + '<small>' + esc(c.retailer || c.name) + ' ' + esc(c.sourceOrder) + '</small>',
+              money(c.discountPaise),
+              money(c.minOrderPaise),
+              badge(
+                c.usedAt
+                  ? 'used'
+                  : c.reservedOrder
+                    ? 'reserved'
+                    : !c.active
+                      ? 'inactive'
+                      : c.endsAt && new Date(c.endsAt) < new Date()
+                        ? 'expired'
+                        : c.startsAt && new Date(c.startsAt) > new Date()
+                          ? 'scheduled'
+                          : 'active',
+              ),
+              btn('coupon', 'Edit', id(c)) + btn('removeCode', 'Delete', id(c), 'danger'),
+            ];
+          }),
+      ),
+    btn('coupon', '＋ Add coupon', '', 'primary'),
+  );
+}
+const codePath = (c) =>
+  '/admin/' + (c.type === 'scratch' ? 'scratch-' : '') + 'coupons' + (id(c) ? '/' + id(c) : '');
+A.removeCode = (k) =>
+  confirm('Delete coupon ' + codes.get(k).code + '?') && save(codePath(codes.get(k)), 'DELETE');
+A.coupon = (k) => {
+  const c = codes.get(k) || {},
+    scratch = c.type === 'scratch';
+  dialog(
+    k ? 'Edit coupon' : 'New coupon',
+    form(
+      'editCode',
+      (scratch
+        ? ''
+        : field('name', 'Name', c.name) +
+          field('code', 'Code', c.code) +
+          field('start', 'Starts (IST)', ist(c.startsAt), 'datetime-local', 'required') +
+          field('end', 'Ends (IST)', ist(c.endsAt || Date.now() + 604800000), 'datetime-local', 'required') +
+          check('active', 'Active', c.active !== false)) +
+        cash('amount', 'Discount', c.discountPaise) +
+        cash('minimum', 'Minimum order', c.minOrderPaise),
+    ),
+  );
+  A.editCode = (v) =>
+    save(codePath(c), k ? 'PATCH' : 'POST', {
+      discountPaise: paise(v.amount),
+      minOrderPaise: paise(v.minimum),
+      ...(scratch
+        ? {}
+        : {
+            name: v.name,
+            code: v.code,
+            startsAt: v.start + ':00+05:30',
+            endsAt: v.end + ':00+05:30',
+            active: !!v.active,
+          }),
+    });
+};
+const people = new Map();
+function peopleTable(rows, mode) {
+  return table(
+    'Account|Role|Location|Status|Actions',
+    rows.map((u) => {
+      const k = id(u);
+      people.set(k, u);
+      return [
+        esc(u.name) + '<small>' + esc(u.phone) + '</small>',
+        pretty(u.role),
+        esc(area(u)),
+        mode === 'delete'
+          ? date(u.deletionRequest?.requestedAt)
+          : badge(u.approvalStatus || 'approved') + ' ' + badge(u.accountStatus || 'active'),
+        mode === 'delete'
+          ? btn('erase', 'Accept deletion', k, 'danger') + btn('decline', 'Reject', k)
+          : btn('person', mode === 'pending' ? 'Review' : 'Profile', k),
+      ];
+    }),
+  );
+}
+async function approvals() {
+  const [pending, del] = await Promise.all([api('/admin/accounts/pending'), api('/admin/deletion-requests')]);
+  return (
+    panel('Pending approvals · ' + pending.length, peopleTable(pending, 'pending')) +
+    panel('Account deletion requests', peopleTable(del.requests, 'delete'))
+  );
+}
+for (const [key, op] of [
+  ['erase', 'accept'],
+  ['decline', 'reject'],
+])
+  A[key] = (k) =>
+    confirm(
+      (key === 'erase'
+        ? 'Permanently delete account and personal information for '
+        : 'Reject deletion request for ') +
+        people.get(k).name +
+        '?',
+    ) && save('/admin/deletion-requests/' + k + '/' + op, 'PATCH');
+async function accounts() {
+  const rows =
+    section === 'delivery'
+      ? await api('/admin/delivery-accounts')
+      : (await api('/admin/retailers/list')).retailers;
+  const list = matching(rows, F).filter(
+    (u) => !F.status || [u.accountStatus || 'active', u.approvalStatus || 'approved'].includes(F.status),
+  );
+  return panel(
+    pages[section][0] + ' · ' + list.length,
+    bar(
+      search() +
+        locationFilters(rows, F) +
+        select(
+          'status',
+          'Status',
+          [['', 'All'], 'pending', 'approved', 'rejected', 'active', 'suspended', 'deleted'],
+          F.status,
+        ),
+    ) + peopleTable(list),
+  );
+}
+const personPath = (u) =>
+  '/admin/' + (u.role === 'delivery' ? 'delivery-accounts' : 'retailers') + '/' + id(u);
+const areas = [
+  'Samastipur',
+  'Kalyanpur',
+  'Warisnagar',
+  'Khanpur',
+  'Pusa',
+  'Tajpur',
+  'Morwa',
+  'Patori',
+  'Mohiuddinagar',
+  'Vidyapatinagar',
+  'Dalsinghsarai',
+  'Ujiarpur',
+  'Bibhutipur',
+  'Rosera',
+  'Singhia',
+  'Shivajinagar',
+  'Hasanpur',
+  'Bithan',
+  'Sarairanjan',
+  'Musri Gharari',
+];
+A.person = (k) => {
+  const u = people.get(k),
+    d = u.role === 'delivery',
+    path = personPath(u),
+    deleted = u.accountStatus === 'deleted';
+  dialog(
+    u.name,
+    `<div class="stack"><div class="row">${picture(u.avatarUrl)}${pretty(u.role)} ${badge(u.approvalStatus || 'approved')} ${badge(u.accountStatus || 'active')}</div><p>${esc(u.phone)} · ${esc(area(u))}<br>${esc(u.address)}</p>
+ ${u.orderCount != null ? '<small>' + Number(u.orderCount) + ' orders · ' + Number(u.unitsPurchased || 0) + ' units · ' + money(u.totalSpentPaise) + '</small>' : ''}
+ ${
+   deleted
+     ? ''
+     : `<div class="row">${u.approvalStatus !== 'approved' ? btn('manage', 'Approve', 'approve', 'primary') : ''}${u.approvalStatus !== 'rejected' ? btn('manage', 'Reject', 'reject') : ''}${u.accountStatus === 'suspended' ? btn('manage', 'Activate', 'active') : btn('manage', 'Suspend', 'suspended')}${btn('manage', d ? 'Remove account' : 'Delete account', 'delete', 'danger')}</div>
+ <details><summary>Edit profile</summary>${form('personEdit', field('name', 'Name', u.name) + field('phone', 'Phone', u.phone) + field('address', 'Address', u.address) + select('area', 'Area', [['', 'Keep existing'], ...areas], u.area) + (d ? field('city', 'City', u.city) : '') + field('photo', 'Profile photo', '', 'file', 'accept="image/*"'))}</details>
+ ${d ? btn('history', 'Delivery, pickups & commission', k, 'primary') : btn('buyerHistory', 'View order history', k, 'primary')}`
+ }</div>`,
+  );
+  A.manage = (op) => {
+    if (
+      !confirm(
+        (op === 'delete' ? (d ? 'Deactivate and remove' : 'Permanently delete and unlink orders for') : op) +
+          ' account for ' +
+          u.name +
+          '?',
+      )
+    )
+      return;
+    if (op === 'delete') return save(path, 'DELETE');
+    if (['active', 'suspended'].includes(op)) return save(path + '/status', 'PATCH', { accountStatus: op });
+    return save(path + '/' + op, 'PATCH');
+  };
+  A.personEdit = async ({ photo, ...v }) => {
+    if (!v.area || v.area === u.area) delete v.area;
+    if (photo?.size) v.avatarUrl = await upload(photo, 'profiles');
+    return save(path + (d ? '/profile' : ''), 'PATCH', v);
+  };
+};
+A.buyerHistory = async (k) => {
+  const u = people.get(k),
+    r = await api(personPath(u) + '/orders');
+  dialog(
+    u.name,
+    metrics([
+      ['Orders', r.summary.orderCount],
+      ['Purchased', money(r.summary.totalSpentPaise)],
+      ['Units', r.summary.unitsPurchased],
+    ]) +
+      table(
+        'Order|Stage|Amount|',
+        r.orders.map((o) => [
+          esc(o.orderNo),
+          badge(o.status),
+          money(o.totalPaise),
+          btn('findOrder', 'Open', o.orderNo),
+        ]),
+      ),
+  );
+};
+function period(k) {
+  const to = today(),
+    from =
+      k === 'week'
+        ? shift(to, -((new Date(to).getUTCDay() + 6) % 7))
+        : k === 'month'
+          ? to.slice(0, 8) + '01'
+          : k === 'today'
+            ? to
+            : '';
+  return { from, to: from ? to : '' };
+}
+const periods = (act) =>
+  `<div class="row">${btn(act, 'Today', 'today')}${btn(act, 'This week', 'week')}${btn(act, 'This month', 'month')}</div>`;
+A.history = (k) => {
+  const u = people.get(k);
+  let range = {},
+    rates = { d: 0, p: 0 },
+    seq = 0;
+  async function load(page = 1) {
+    const num = ++seq;
+    const data = await api(personPath(u) + '/history?' + query({ ...range, page }));
+    if (num !== seq || !modal.open) return;
+    const s = data.summary;
+    dialog(
+      u.name,
+      `<div class="stack">${periods('partnerPeriod')}${btn('partnerPeriod', 'All time', 'all')}
+ <form class="filters" id="partnerDates">${field('from', 'From', range.from, 'date')}${field('to', 'To', range.to, 'date')}${submit('Apply')}</form>
+ ${metrics([
+   ['Delivered', s.deliveries, 'delivery'],
+   ['Return pickups', s.pickups, 'returns'],
+   ['Open', s.pending, 'orders'],
+   ['Collected COD', money(s.codPaise)],
+ ])}
+ <h3>Commission estimate</h3><div class="columns" id="rates">${cash('d', 'Per delivery', rates.d)}${cash('p', 'Per pickup', rates.p)}</div><b id="estimate"></b><small>Only completed work counts. Rates are temporary. No payout is sent.</small>
+ ${table(
+   'Order|Task|Status|Completed (IST)',
+   data.items.map((r) => [
+     btn('findOrder', r.orderNo, r.orderNo) + '<small>Assigned ' + date(r.assigned) + '</small>',
+     esc(r.kind),
+     badge(r.status),
+     date(r.done) + (r.done && !r.completed ? ' (outside period)' : ''),
+   ]),
+ )}
+ <div class="row">${page > 1 ? btn('partnerPage', 'Previous', page - 1) : ''}Page ${page} ${data.hasMore ? btn('partnerPage', 'Next', page + 1) : ''}${btn('print', 'Print')}</div></div>`,
+    );
+    const calc = () => {
+      const [d, p] = $('#rates').querySelectorAll('input');
+      if (!d.validity.valid || !p.validity.valid) {
+        $('#estimate').textContent = 'Check rates';
+        return;
+      }
+      rates = { d: paise(d.value), p: paise(p.value) };
+      $('#estimate').textContent =
+        money(rates.d * s.deliveries) +
+        ' + ' +
+        money(rates.p * s.pickups) +
+        ' = ' +
+        money(rates.d * s.deliveries + rates.p * s.pickups);
+    };
+    $('#rates').oninput = calc;
+    calc();
+  }
+  A.partnerDates = (v) => {
+    range = v;
+    return load();
+  };
+  A.partnerPeriod = (v) => A.partnerDates(period(v));
+  A.partnerPage = (n) => load(+n);
+  return load();
+};
+A.range = (k) => A.filter(period(k));
+async function finance() {
+  const { from, to, page = 1 } = F.from && F.to ? F : period('month');
+  F = { from, to, page };
+  const q = query({ from, to });
+  const [s, e, ledger] = await Promise.all([
+    api('/admin/finance-summary?' + q),
+    api('/admin/expenses?' + q + '&page=' + page),
+    api('/admin/finance/ledger?' + q),
+  ]);
+  const costs = e.totals.reduce((sum, r) => sum + r.amount, 0),
+    result = s.netCollectedPaise - costs;
+  return (
+    panel(
+      'Cash basis · IST',
+      periods('range') + bar(dates()),
+      btn('expense', '＋ Record expense', '', 'primary'),
+    ) +
+    metrics([
+      ['Net collected', money(s.netCollectedPaise)],
+      ['Completed refunds', money(s.totalCompletedRefundsPaise), 'returns'],
+      ['Expenses', money(costs), 'payments'],
+      [result < 0 ? 'Estimated loss' : 'Estimated profit', money(Math.abs(result)), 'reports'],
+    ]) +
+    `<div class="columns">${panel(
+      'Collections',
+      table('Source|Amount', [
+        ['Online', money(s.onlineCollectedPaise)],
+        ['Cash', money(s.cashCollectedPaise)],
+        ['Online refunded', money(s.successfulOnlineRefundPaise)],
+        ['Cash refunded', money(s.completedCashRefundPaise)],
+      ]),
+    )}${panel(
+      'Profit & loss estimate',
+      `<p>Collections − completed refunds − recorded expenses. Include the cost of goods sold and commissions manually. Unrecorded costs are excluded.</p>` +
+        table(
+          'Category|Amount',
+          e.totals.map((r) => [esc(r._id), money(r.amount)]),
+        ),
+    )}</div>` +
+    panel(
+      'Expense history',
+      table(
+        'Date|Category|Note|Amount|',
+        e.items.map((r) => [
+          esc(r.date),
+          esc(r.category),
+          esc(r.note),
+          money(r.amountPaise),
+          r.voidedAt ? badge('voided') : btn('void', 'Void', id(r), 'danger'),
+        ]),
+      ) +
+        `<div class="actions">${page > 1 ? btn('costPage', 'Previous', page - 1) : ''}${e.hasMore ? btn('costPage', 'Next', page + 1) : ''}</div>`,
+    ) +
+    panel(
+      'Ledger · latest 100',
+      table(
+        'Order|Date|Transaction|Status|Amount',
+        ledger.map((r) => [
+          esc(r.orderNumber),
+          date(r.occurredAt),
+          pretty(r.transactionType),
+          badge(r.transactionStatus),
+          money(r.amountPaise),
+        ]),
+      ),
+      link('reports', 'Exports'),
+    )
+  );
+}
+A.costPage = (k) => {
+  F.page = +k;
+  return render();
+};
+A.void = (k) =>
+  confirm('Void this expense? It will remain in history and stop counting toward expenses.') &&
+  save('/admin/expenses/' + k + '/void', 'PATCH');
+A.expense = () => {
+  const key = crypto.randomUUID();
+  dialog(
+    'Record an expense',
+    form(
+      'recordExpense',
+      select('category', 'Category', [
+        'Goods sold',
+        'Delivery commission',
+        'Packaging',
+        'Gateway fees',
+        'Wages',
+        'Rent',
+        'Other',
+      ]) +
+        field('date', 'Date (IST)', today(), 'date', 'required max="' + today() + '"') +
+        cash('amount', 'Amount') +
+        field('note', 'Note', '', 'text', 'maxlength="200"') +
+        '<small>Records a cost only. No money is transferred.</small>',
+    ),
+  );
+  A.recordExpense = async ({ amount, ...v }) => {
+    if (paise(amount) <= 0) throw Error('Enter an amount above zero');
+    await api('/admin/expenses', 'POST', { key, amountPaise: paise(amount), ...v });
+    if (v.date < F.from || v.date > F.to) F = { from: v.date, to: v.date };
+    F.page = 1;
+    modal.close();
+    notice('Expense recorded');
+    return render();
+  };
+};
+async function payments() {
+  const kind = F.kind || 'payments',
+    d = await page('/admin/' + kind, { date: F.date, search: literal(F.search) });
+  return panel(
+    'Gateway transactions',
+    bar(
+      select('kind', 'Type', ['payments', 'refunds'], kind) +
+        search() +
+        field('date', 'Date', F.date, 'date'),
+    ) +
+      table(
+        'Order|Date|Amount|Status|',
+        d.items.map((t) => [
+          esc(t.orderNumber) + '<small>' + esc(t.cashfreePaymentId || t.cashfreeRefundId) + '</small>',
+          date(t.createdAt),
+          money(t.amountPaise),
+          badge(t.paymentStatus || t.status),
+          btn('refreshTxn', 'Check status', id(t)),
+        ]),
+      ) +
+      pager(d),
+  );
+}
+A.refreshTxn = (k) =>
+  confirm('Sync this transaction with Cashfree? This can update the order status.') &&
+  save('/admin/' + (F.kind || 'payments') + '/' + k + '/refresh', 'POST');
+async function reports() {
+  const { routes } = await api('/admin/reports/routes');
+  return (
+    metrics([
+      ['Orders', routes.reduce((s, r) => s + r.orders, 0), 'orders'],
+      ['Order value incl. cancelled', money(routes.reduce((s, r) => s + r.valuePaise, 0))],
+    ]) +
+    panel(
+      'Download report',
+      form(
+        'exportReport',
+        `<div class="columns">${select('type', 'Report', ['collections', 'net-collection', 'refunds', 'pending-refunds', 'completed-refunds'])}${select('format', 'File', ['csv', 'xls', 'pdf'])}${dates()}</div><small>Leave dates blank for all time. Refund reports include up to 5,000 records.</small>`,
+        'Download',
+      ),
+    ) +
+    panel(
+      'Route breakdown · all time',
+      table(
+        'Area|Status|Orders|Value',
+        routes.map((r) => [esc(r.area), badge(r.status), Number(r.orders), money(r.valuePaise)]),
+      ),
+      btn('print', 'Print'),
+    )
+  );
+}
+A.exportReport = async (v) => {
+  const blob = await api('/admin/reports/export?' + query(v), 'GET', null, true);
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = v.type + '.' + v.format;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+};
+async function inbox() {
+  const d = await page('/notifications');
+  return panel(
+    'Unread · ' + d.unreadCount,
+    d.items
+      .map(
+        (n) =>
+          `<article class="line"><b>${esc(n.title)}</b><p>${esc(n.body)}</p><small>${date(n.createdAt)}</small> ${n.readAt ? '' : btn('read', 'Mark read', id(n))}</article>`,
+      )
+      .join('') + pager(d),
+    btn('readAll', 'Read all'),
+  );
+}
+A.read = (k) => save('/notifications/' + k + '/read', 'PATCH');
+A.readAll = () => save('/notifications/read-all', 'POST');
+async function settings() {
+  const [u, c, loc] = await Promise.all([api('/users/me'), api('/support-contact'), api('/locations')]);
+  A.storeLocations = (_, f) => {
+    const on = (k) => f.elements[k].checked;
+    const locations = loc.locations.map((s, i) => ({
+      state: s.state,
+      enabled: on('s' + i),
+      districts: s.districts.map((d, j) => ({
+        name: d.name,
+        enabled: on('d' + i + '-' + j),
+        blocks: d.blocks.map((b, k) => ({ name: b.name, enabled: on('b' + i + '-' + j + '-' + k) })),
+      })),
+    }));
+    if (confirm('Save availability changes for all service areas?'))
+      return save('/admin/locations', 'PUT', { locations });
+  };
+  return (
+    `<div class="columns">${panel('My profile', form('myProfile', picture(u.avatarUrl) + field('photo', 'Photo', '', 'file', 'accept="image/*"') + field('name', 'Name', u.name) + field('phone', 'Phone', u.phone) + field('address', 'Address', u.address)))}${panel('Customer support', form('support', field('phone', 'Support phone', c.phone) + field('email', 'Support email', c.email, 'email')))}</div>` +
+    panel(
+      'Service locations',
+      form(
+        'storeLocations',
+        loc.locations
+          .map(
+            (s, i) => `<details><summary>${esc(s.state)}</summary>${check('s' + i, 'Enable state', s.enabled)}
+ ${s.districts.map((d, j) => `<details><summary>${esc(d.name)}</summary>${check('d' + i + '-' + j, 'Enable district', d.enabled)}<div class="columns">${d.blocks.map((b, k) => check('b' + i + '-' + j + '-' + k, b.name, b.enabled)).join('')}</div></details>`).join('')}</details>`,
+          )
+          .join(''),
+        'Save service areas',
+      ),
+    )
+  );
+}
+A.support = (v) => save('/admin/support-contact', 'PUT', v);
+A.myProfile = async ({ photo, ...v }) => {
+  if (photo?.size) v.avatarUrl = await upload(photo, 'profiles');
+  me = await api('/users/me', 'PATCH', v);
+  localStorage.setItem('shiv_user', JSON.stringify(me));
+  $('#me').textContent = me.name[0];
+  notice('Profile saved');
+  return render();
+};
+start();

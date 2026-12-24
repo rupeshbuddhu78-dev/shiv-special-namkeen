@@ -1,3 +1,4 @@
+import {adminWeb} from './admin-web.js';
 import { partnerReport } from './partner-report.js';
 import express from 'express';
 import path from 'node:path';
@@ -84,6 +85,8 @@ const cloudinaryUrl = z.string().url().refine(
   'image must be a Cloudinary URL',
 );
 
+adminWeb(app);
+app.get('/admin', (_,res)=>res.redirect('/admin.html'));
 app.get('/delete-account', (_, res) => res.sendFile(path.join(webRoot, 'account-deletion.html')));
 app.get('/', (_, res) => res.sendFile(path.join(webRoot, 'index.html')));
 const cashfreeConfigured = () => cashfreeCredentialsPresent(config.cashfree.environment, config.cashfree.appId, config.cashfree.secretKey);
@@ -1317,6 +1320,12 @@ app.get('/api/orders', auth, approvedDelivery, async (req, res) => {
   if (date && req.user.role === 'admin') {
     query.createdAt = { $gte: new Date(`${date}T00:00:00+05:30`), $lte: new Date(`${date}T23:59:59.999+05:30`) };
   }
+  if (req.user.role === 'admin' && req.query.stage) {
+    const stage = String(req.query.stage);
+    if (scope === 'returns' && query['returnRequest.status'].$in.includes(stage)) query['returnRequest.status'] = stage;
+    else if (scope === 'all' && orderStatuses.safeParse(stage).success) query.status = stage;
+    else return res.status(400).json({error:'Invalid order filter'});
+  }
   const search = `${req.query.search || ''}`.trim();
   if (search && req.user.role === 'admin') {
     query.$or = [{ orderNo: { $regex: search, $options: 'i' } }, { 'items.name': { $regex: search, $options: 'i' } }];
@@ -1591,6 +1600,13 @@ app.patch('/api/orders/:id/status', auth, allow('admin', 'delivery'), approvedDe
       ? { _id: req.params.id, deliveryAgent: req.user.sub, status: { $in: ['confirmed', 'packed', 'assigned', 'dispatched'] } }
       : { _id: req.params.id };
     if (status === 'cancelled') query.status = { $ne: 'cancelled' };
+    if (req.user.role === 'admin' && req.body.expectedStatus !== undefined) {
+      const expected = orderStatuses.parse(req.body.expectedStatus);
+      if (!(status === 'packed' && expected === 'confirmed') &&
+          !(status === 'cancelled' && ['confirmed','packed','assigned','dispatched'].includes(expected)))
+        return res.status(409).json({error:'Refresh the order before changing its status'});
+      query.status = expected;
+    }
     if (req.user.role === 'admin' && ['assigned', 'dispatched'].includes(status)) return res.status(400).json({ error: 'Choose a delivery partner using Dispatch order.' });
     // Capture the pre-update status so cancellation refunds apply only to
     // paid orders that were never dispatched or delivered.
