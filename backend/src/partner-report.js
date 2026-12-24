@@ -1,4 +1,4 @@
-import { Order, User } from './models.js';
+import { Order, User, Product } from './models.js';
 
 const same = (a,b) => !!a && String(a) === String(b);
 const day = d => new Date(new Date(d).getTime()+19800000).toISOString().slice(0,10);
@@ -54,16 +54,30 @@ export async function partnerReport(req,res) {
     const start=(Number(page)-1)*25, items=[];
     const cursor=Order.find({$or:[{deliveryAgent:id},{'returnRequest.pickupAgent':id},
       {'statusHistory.partner':id},{'returnRequest.events.partner':id}]})
-      .select('orderNo status deliveryAgent deliveredAt paymentMethod totalPaise cashCollection statusHistory returnRequest.events returnRequest.pickupAgent returnRequest.status returnRequest.pickupAt returnRequest.receivedAt')
+      .select('items.product items.name items.quantity items.packaging items.imageUrl items.imageUrls orderNo status deliveryAgent deliveredAt paymentMethod totalPaise cashCollection statusHistory returnRequest.events returnRequest.pickupAgent returnRequest.status returnRequest.pickupAt returnRequest.receivedAt')
       .sort({createdAt:-1,_id:-1}).lean().cursor();
     for await (const order of cursor) {
       for(const row of partnerRows(order,id,from,to)) {
         if(row.completed) summary[row.kind==='Delivery'?'deliveries':'pickups']++;
         if(row.pending) summary.pending++;
         summary.codPaise+=row.codPaise;
-        if(summary.total>=start && items.length<25) items.push(row);
+        if(summary.total>=start && items.length<25) items.push({...row,products:(order.items||[]).map(i=>({
+          product:i.product,name:i.name,quantity:i.quantity,packaging:i.packaging,imageUrl:i.imageUrl||i.imageUrls?.[0]||''
+        }))});
         summary.total++;
       }
+    }
+    // Prefer historical images. Resolve missing photos for this page only.
+    const lines=items.flatMap(row=>row.products);
+    const missing=[...new Set(lines.filter(i=>!i.imageUrl && i.product).map(i=>String(i.product)))];
+    const photos=new Map();
+    if(missing.length){
+      const catalog=await Product.find({_id:{$in:missing}}).select('imageUrl imageUrls').lean();
+      for(const p of catalog) photos.set(String(p._id),p.imageUrl||p.imageUrls?.[0]);
+    }
+    for(const line of lines){
+      line.imageUrl ||= photos.get(String(line.product)) || '';
+      delete line.product;
     }
     res.json({name:user.name,summary,items,hasMore:summary.total>start+items.length});
   } catch { res.status(500).json({error:'Unable to load partner history'}); }

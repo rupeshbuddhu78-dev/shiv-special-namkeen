@@ -1,3 +1,4 @@
+import {productDeals, productSavings} from './product-deals.js';
 import {adminWeb} from './admin-web.js';
 import { partnerReport } from './partner-report.js';
 import express from 'express';
@@ -129,6 +130,7 @@ const registrationSchema = z.object({
   }
 });
 export const profileUpdateSchema = z.object({
+  city:z.string().trim().max(100).optional(),
   name: z.string().min(2).optional(),
   phone: phoneSchema.optional(),
   address: z.string().max(1000).optional(),
@@ -773,6 +775,7 @@ const packageSchema = z.object({
   codScratchOffer: scratchOfferInput.default({ enabled: false, minQuantity: 0, minSpendPaise: 0, rewardPaise: 0 }),
 });
 const productSchema = z.object({
+  deals: productDeals.optional(),
   name: z.string().trim().min(1),
   category: z.string().optional(),
   description: z.string().optional(),
@@ -791,7 +794,7 @@ const productSchema = z.object({
 app.get('/api/products/public', async (_, res) => {
   // Guests and the public storefront only see the customer catalogue.
   // Seller / retailer catalogue products appear after a retailer signs in.
-  const products = await Product.find({ active: true, audience: { $in: ['customer', 'both'] } }).select('-stockUnits -wholesalePricePaise').sort({ name: 1 }).lean();
+  const products = await Product.find({ active: true, audience: { $in: ['customer', 'both'] } }).select('-stockUnits -wholesalePricePaise -deals.retailer').sort({ name: 1 }).lean();
   res.json(products);
 });
 
@@ -813,7 +816,7 @@ app.get('/api/products', auth, allow('admin', 'retailer', 'customer'), async (re
     if (Number.isInteger(maxPrice)) filter.mrpPaise.$lte = maxPrice;
   }
   const query = Product.find(pagination ? withCursorFilter(filter, pagination) : filter);
-  if (['retailer', 'customer'].includes(req.user.role)) query.select('-stockUnits -wholesalePricePaise');
+  if (['retailer', 'customer'].includes(req.user.role)) query.select('-stockUnits -wholesalePricePaise -deals.' + (req.user.role === 'customer' ? 'retailer' : 'customer'));
   if (!pagination) return res.json(await query.sort({ name: 1 }).lean());
   const rows = await query.sort({ name: 1, _id: 1 }).limit(pagination.limit + 1).lean();
   const page = pageFromRows(rows, pagination);
@@ -1224,7 +1227,7 @@ app.get('/api/admin/refunds/records', auth, allow('admin'), async (req, res) => 
 app.get('/api/admin/refunds/:orderId/details', auth, allow('admin'), async (req, res) => {
   try {
     const order = await Order.findOne({ _id: req.params.orderId, 'returnRequest.status': { $ne: 'none' } })
-      .populate('retailer', 'name phone address area role')
+      .populate('retailer', 'name phone address area role state district city block')
       .populate('returnRequest.pickupAgent', 'name phone')
       .populate('returnRequest.processedBy', 'name')
       .lean();
@@ -1295,6 +1298,21 @@ app.get('/api/admin/refunds/summary', auth, allow('admin'), async (req, res) => 
   }
 });
 
+const geoKeys = ['state','district','city','block','area'];
+app.get('/api/admin/order-locations',auth,allow('admin'),async (_req,res)=>{
+  const rows=await User.aggregate([
+    {$match:{role:{$in:['customer','retailer']}}},
+    {$group:{_id:Object.fromEntries(geoKeys.map(k=>[k,'$'+k]))}},
+    {$replaceRoot:{newRoot:'$_id'}}
+  ]);
+  res.json(rows);
+});
+async function applyOrderLocation(req,filter){
+  if(req.user.role!=='admin') return;
+  const terms=Object.fromEntries(geoKeys.filter(k=>typeof req.query[k]==='string' && req.query[k]).map(k=>[k,req.query[k]]));
+  if(Object.keys(terms).length) filter.retailer={$in:await User.distinct('_id',{role:{$in:['customer','retailer']},...terms})};
+}
+
 app.get('/api/orders', auth, approvedDelivery, async (req, res) => {
   const pagination = parsePagination(req);
   if (pagination?.error) return res.status(400).json({ error: pagination.error });
@@ -1330,9 +1348,12 @@ app.get('/api/orders', auth, approvedDelivery, async (req, res) => {
   if (search && req.user.role === 'admin') {
     query.$or = [{ orderNo: { $regex: search, $options: 'i' } }, { 'items.name': { $regex: search, $options: 'i' } }];
   }
+  await applyOrderLocation(req,query);
+  if(req.user.role==='admin' && req.query.work==='active' && scope!=='returns')
+    query.status={$in:['pending','confirmed','packed','assigned']};
   const filter = pagination ? withCursorFilter(query, pagination) : query;
   const ordersQuery = Order.find(filter)
-    .populate('retailer', 'name phone address area role')
+    .populate('retailer', 'name phone address area role state district city block')
     .populate('deliveryAgent', 'name phone area address')
     .populate('items.product', 'name imageUrl imageUrls');
   if (!pagination) return res.json(await ordersQuery.sort({ createdAt: -1 }).lean());
@@ -1364,6 +1385,7 @@ app.get('/api/orders/summary', auth, approvedDelivery, async (req, res) => {
   const filter = ['retailer', 'customer'].includes(req.user.role)
     ? { retailer: Order.schema.path('retailer').cast(req.user.sub) }
     : { status: { $ne: 'payment_pending' }, ...dateFilter };
+  await applyOrderLocation(req,filter);
   const rows = await Order.aggregate([
     { $match: filter },
     { $group: { _id: null, totalCount: { $sum: 1 }, activeCount: { $sum: { $cond: [{ $in: ['$status', ['pending', 'confirmed', 'packed', 'assigned']] }, 1, 0] } }, dispatchedCount: { $sum: { $cond: [{ $eq: ['$status', 'dispatched'] }, 1, 0] } }, deliveredCount: { $sum: { $cond: [{ $eq: ['$status', 'delivered'] }, 1, 0] } }, cancelledCount: { $sum: { $cond: [{ $eq: ['$status', 'cancelled'] }, 1, 0] } }, returnsCount: { $sum: { $cond: [{ $ne: [{ $ifNull: ['$returnRequest.status', 'none'] }, 'none'] }, 1, 0] } } } },
@@ -1372,6 +1394,7 @@ app.get('/api/orders/summary', auth, approvedDelivery, async (req, res) => {
   if (req.user.role === 'admin') {
     // The Returns tab is independent of the Orders date filter.
     summary.openReturnsCount = await Order.countDocuments({
+      ...(filter.retailer ? {retailer:filter.retailer} : {}),
       status: 'delivered',
       'returnRequest.status': { $in: ['requested', 'accepted', 'picked_up', 'received', 'refund_pending'] },
     });
@@ -1380,6 +1403,7 @@ app.get('/api/orders/summary', auth, approvedDelivery, async (req, res) => {
 });
 
 const orderRequestSchema = z.object({
+  expectedTotalPaise:z.number().int().positive().optional(),
   items: z.array(z.object({
     productId: z.string().regex(/^[a-f\d]{24}$/i, 'Invalid product ID'),
     packaging: z.string().trim().min(1),
@@ -1389,7 +1413,9 @@ const orderRequestSchema = z.object({
   couponCode: z.string().trim().max(40).optional(),
 });
 
-app.post('/api/orders', auth, allow('retailer', 'customer'), async (req, res) => {
+app.post('/api/orders/quote', auth, allow('retailer', 'customer'), (req,res)=>checkoutOrder(req,res,true));
+app.post('/api/orders', auth, allow('retailer', 'customer'), (req,res)=>checkoutOrder(req,res,false));
+async function checkoutOrder(req,res,quote) {
   const decremented = [];
   try {
     const body = orderRequestSchema.parse(req.body);
@@ -1413,13 +1439,8 @@ app.post('/api/orders', auth, allow('retailer', 'customer'), async (req, res) =>
       snapshots.push({ product: product._id, name: product.name, imageUrl: product.imageUrl || product.imageUrls?.[0] || '', imageUrls: product.imageUrls?.length ? product.imageUrls : (product.imageUrl ? [product.imageUrl] : []), packaging: pack.name, quantity: requestItem.quantity, unitPricePaise: pack.pricePaise, conversionUnits: pack.units, nonRefundable: product.nonRefundable === true, scratchOffer: { enabled: selectedOffer.enabled === true, minQuantity: Number(selectedOffer.minQuantity || 0), minSpendPaise: Number(selectedOffer.minSpendPaise || 0), rewardPaise: Number(selectedOffer.rewardPaise || 0) } });
     }
 
-    for (const [productId, units] of stockDemand) {
-      const product = products.find((candidate) => candidate._id.toString() === productId);
-      const result = await Product.updateOne({ _id: productId, active: true, inStock: { $ne: false }, stockUnits: { $gte: units } }, { $inc: { stockUnits: -units } });
-      if (result.modifiedCount !== 1) throw Object.assign(new Error(`Not enough stock for ${product.name}. Refresh the catalog and try again.`), { statusCode: 409 });
-      decremented.push({ productId, units });
-    }
-
+    const productDiscountPaise=productSavings(products,snapshots,req.user.role);
+    totalPaise-=productDiscountPaise;
     let discountPaise = 0; let couponCode = '';
     let appliedScratchCoupon = null;
     if (body.couponCode) {
@@ -1434,9 +1455,20 @@ app.post('/api/orders', auth, allow('retailer', 'customer'), async (req, res) =>
     // Server-side maximum order amount guard (paise, integer arithmetic only).
     if (!Number.isSafeInteger(totalPaise) || totalPaise <= 0) throw Object.assign(new Error('Order amount is invalid'), { statusCode: 400 });
     if (totalPaise > config.payments.maxOrderPaise) throw Object.assign(new Error(`Maximum order amount is ₹${Math.floor(config.payments.maxOrderPaise / 100)}. Please split large orders or contact support.`), { statusCode: 400 });
+    discountPaise+=productDiscountPaise;
+    if(quote) return res.json({totalPaise,discountPaise,productDiscountPaise});
+    if(body.expectedTotalPaise!=null && body.expectedTotalPaise!==totalPaise)
+      return res.status(409).json({error:'Prices or offers changed. Please review the cart again.'});
+    for (const [productId, units] of stockDemand) {
+      const product = products.find((candidate) => candidate._id.toString() === productId);
+      const result = await Product.updateOne({ _id: productId, active: true, inStock: { $ne: false }, stockUnits: { $gte: units } }, { $inc: { stockUnits: -units } });
+      if (result.modifiedCount !== 1) throw Object.assign(new Error(`Not enough stock for ${product.name}. Refresh the catalog and try again.`), { statusCode: 409 });
+      decremented.push({ productId, units });
+    }
+
     const orderNo = createOrderNumber();
     const initialStatus = body.paymentMethod === 'upi' ? 'payment_pending' : 'confirmed';
-    const order = await Order.create({ orderNo, retailer: req.user.sub, items: snapshots, totalPaise, discountPaise, couponCode, paymentMethod: body.paymentMethod, status: initialStatus, statusHistory: [{ status: initialStatus, note: initialStatus === 'confirmed' ? 'Order placed and auto-confirmed' : 'Payment started', changedBy: req.user.sub }] });
+    const order = await Order.create({ orderNo, retailer: req.user.sub, items: snapshots, totalPaise, productDiscountPaise, discountPaise, couponCode, paymentMethod: body.paymentMethod, status: initialStatus, statusHistory: [{ status: initialStatus, note: initialStatus === 'confirmed' ? 'Order placed and auto-confirmed' : 'Payment started', changedBy: req.user.sub }] });
     if (appliedScratchCoupon) await ScratchCoupon.updateOne({ _id: appliedScratchCoupon._id, usedAt: null, reservedOrder: null }, body.paymentMethod === 'upi' ? { $set: { reservedOrder: order._id } } : { $set: { usedAt: new Date() } });
     // COD orders qualify immediately; online orders qualify after Cashfree verification.
     let scratchCoupon = null;
@@ -1454,7 +1486,7 @@ app.post('/api/orders', auth, allow('retailer', 'customer'), async (req, res) =>
     if (error?.code === 11000) return res.status(409).json({ error: 'Order reference collision. Please try again.' });
     res.status(400).json({ error: error.message });
   }
-});
+}
 
 const orderStatuses = z.enum(['confirmed', 'packed', 'assigned', 'dispatched', 'delivered', 'cancelled']);
 app.patch('/api/orders/:id/dispatch', auth, allow('admin'), async (req, res) => {
@@ -1797,7 +1829,7 @@ app.patch('/api/orders/:id/return/assign', auth, allow('admin'), async (req, res
     { _id: req.params.id, 'returnRequest.status': 'accepted' },
     { $set: { 'returnRequest.pickupAgent': agent._id }, $push: { 'returnRequest.events': { partner: agent._id, status: 'pickup_assigned', note: `Pickup assigned to ${agent.name}`, by: req.user.sub, at: new Date() } } },
     { returnDocument: 'after' },
-  ).populate('retailer', 'name phone address area role');
+  ).populate('retailer', 'name phone address area role state district city block');
   if (!o) return res.status(409).json({ error: 'Return must be accepted before pickup assignment' });
   notifyPickupAgentOfReturn(agent._id, o, o.retailer?.name, o.retailer?.address)
     .then((result) => { if (!result.sent && result.reason) console.warn(`Return pickup push not sent: ${result.reason}`); })

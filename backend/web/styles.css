@@ -76,3 +76,7 @@ main{display:block;width:100%;max-width:100%;overflow:hidden}.bottom-story{width
 .return-timeline .tl-step.done::before,.return-timeline .tl-step.current .tl-dot{background:var(--green);color:white}
 .return-timeline .tl-step:not(:has(+.tl-step))::before{display:none}
 .return-timeline .tl-label small{display:block;font-weight:400;color:#59687b}
+.product-image{position:relative}
+.instant-tag{position:absolute;right:10px;top:10px;z-index:3;border-radius:14px;padding:8px 12px;color:white;background:#075b51;font-weight:800;font-size:13px}
+.instant-banner{display:block;background:#fff1cc;border:1px solid #efca77;border-radius:12px;padding:10px 14px;color:#724100;text-align:left;margin:10px 0;line-height:1.5;font-size:14px}
+.product-image:has(.instant-tag) .product-tag{max-width:42%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}

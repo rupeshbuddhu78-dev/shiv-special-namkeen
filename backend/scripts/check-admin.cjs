@@ -36,7 +36,7 @@ const { chromium } = require('playwright'),
     orderNo: 'SHIV-2026-1002',
     status: 'confirmed',
     createdAt: Date.now(),
-    retailer: { name: 'Sample buyer', role: 'customer' },
+    retailer: { name: 'Sample buyer', role: 'customer',state:'Bihar',block:'Tajpur' },
     totalPaise: 10200,
     items: [{ name: 'Mixture', quantity: 2, unitPricePaise: 5100 }],
   };
@@ -50,7 +50,7 @@ const { chromium } = require('playwright'),
   const mock = {
     '/users/me': admin,
     '/auth/login': { token: 'dummy', user: admin },
-    '/products/public': [],
+    '/products/public': [{...prod,deals:{customer:{minPaise:8000,offPaise:2000}}}],
     '/products': { items: [prod] },
     '/admin/activity': {
       start: '2026-12-18',
@@ -67,12 +67,13 @@ const { chromium } = require('playwright'),
     '/admin/delivery-accounts': [u],
     ['/admin/delivery-accounts/' + u._id + '/history']: {
       summary: { deliveries: 5, pickups: 2, pending: 1 },
-      items: [],
+      items: [{orderNo:order.orderNo,kind:'Delivery',status:'delivered',products:order.items}],
     },
     '/admin/accounts/pending': [u],
     '/admin/deletion-requests': { requests: [] },
     '/admin/buyers': {items:[{...u,role:'customer',rank:1,sales:10200,orders:1,completed:1}],summary:{count:1,sales:10200,orders:1,completed:1},page:1,size:20},
     ['/admin/buyers/'+u._id+'/orders']:{items:[{...order,items:[{...order.items[0],imageUrl:'https://res.cloudinary.com/test.jpg'}]}],page:1,more:false},
+    '/admin/order-locations':[{state:'Bihar',block:'Tajpur'}],
     '/admin/retailers/list': { retailers: [] },
     '/admin/coupons': { coupons: [] },
     '/admin/expenses': { totals: [], items: [] },
@@ -123,6 +124,14 @@ const { chromium } = require('playwright'),
   };
   try {
     await page.goto(host + '/');
+    await page.waitForSelector('.instant-tag',{state:'attached'});
+    assert.match(await page.innerText('.instant-tag'),/25%/);
+    await page.evaluate(()=>{
+      const product=state.products[0];
+      addCart(product,'Pack');
+      addCart(product,'Pack');
+    });
+    assert.equal(await page.textContent('#cart-total'),'₹60');
     await hit('#auth-btn');
     await page.fill('#login-phone', '9000000000');
     await page.fill('#login-password', 'testonly');
@@ -157,10 +166,22 @@ const { chromium } = require('playwright'),
         assert.match(await page.innerText('dialog'),/Mixture/);
         await hit('dialog [data-a=close]');
       }
+      if(k==='orders'){
+        assert.match(await page.innerText('#view'),/Block · Tajpur/);
+        await page.selectOption('#filter select[name=block]','Tajpur');
+        const req=page.waitForRequest(r=>r.url().includes('block=Tajpur'));
+        await hit('#filter .primary');
+        await req;
+      }
       if (k === 'products') {
         await hit('[data-a=product][data-key=test]');
+        await page.fill('#editProduct [name=customerMin]','200');
+        await page.fill('#editProduct [name=customerOff]','50');
+        await page.fill('#editProduct [name=retailerMin]','500');
+        await page.fill('#editProduct [name=retailerOff]','100');
         await hit('#editProduct button.primary');
         await checkWrite('/products/test');
+        assert.deepEqual(JSON.parse(writes.at(-1)[1]).deals,{customer:{minPaise:20000,offPaise:5000},retailer:{minPaise:50000,offPaise:10000}});
         assert.equal(
           JSON.parse(writes.at(-1)[1]).packaging[0].pricePaise,
           4000,
@@ -169,6 +190,8 @@ const { chromium } = require('playwright'),
       if (k === 'delivery') {
         await hit('[data-a=person]');
         await hit('[data-a=history]');
+        await page.waitForSelector('dialog table img.thumb');
+        assert.match(await page.innerText('dialog'),/Mixture/);
         await page.fill('[name=d]', '10');
         await page.fill('[name=p]', '5');
         assert((await page.textContent('#estimate')).includes('₹60'));

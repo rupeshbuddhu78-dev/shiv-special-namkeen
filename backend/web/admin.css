@@ -639,3 +639,8 @@ details[open] > summary {
   .buyer-row {grid-template-columns:auto minmax(0,1fr) minmax(0,1fr);gap:10px}
   .buyer-row > :nth-child(4), .buyer-row > :last-child {grid-column:2/-1}
 }
+.metric{position:relative}
+.metric-hit{position:absolute;inset:0;border-radius:inherit}
+.metric:has(.metric-hit:hover){box-shadow:0 8px 26px #19356b24}
+.logo{text-decoration:none;color:inherit}
+h1[data-a]{cursor:pointer}

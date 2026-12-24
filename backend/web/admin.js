@@ -95,7 +95,7 @@ const table = (titles, rows) =>
         )}</tr></thead><tbody>${rows.map((r) => '<tr>' + r.map((cell) => `<td>${cell}</td>`).join('') + '</tr>').join('')}</tbody></table></div>`
     : '<div class="empty">No matching records</div>';
 const metrics = (items) =>
-  `<div class="metrics">${items.map(([t, n, k]) => `<div class="metric"><div class="between"><small>${t}</small>${icon(k || 'finance')}</div><strong>${esc(n)}</strong></div>`).join('')}</div>`;
+  `<div class="metrics">${items.map(([t, n, k, target]) => `<div class="metric">${target?'<a class="metric-hit" href="#'+target+'" aria-label="'+esc(t)+'"></a>':''}<div class="between"><small>${t}</small>${icon(k || 'finance')}</div><strong>${esc(n)}</strong></div>`).join('')}</div>`;
 function notice(t) {
   if (modal.open) {
     $('#feedback').textContent = t;
@@ -285,7 +285,7 @@ function orderList(rows) {
       cache.set(id(o), o);
       return [
         `<b>${esc(o.orderNo)}</b><small>${date(o.createdAt)}</small>`,
-        `${esc(o.retailer?.name || 'Guest')}<small>${pretty(o.retailer?.role)}</small>`,
+        `${esc(o.retailer?.name || 'Guest')}<small>${pretty(o.retailer?.role)}</small><small>${routeText(o.retailer)}</small>`,
         badge(
           o.returnRequest?.status && o.returnRequest.status !== 'none'
             ? 'Return · ' + o.returnRequest.status
@@ -320,10 +320,10 @@ async function overview() {
   return (
     `<div class="between"><div><h2>Welcome, ${esc(me.name)}</h2><small>${date(Date.now())} IST</small></div>${btn('product', '＋ Add product', '', 'primary')}</div>` +
     metrics([
-      ['Net collected today', money(f.netCollectedPaise)],
-      ['Orders today', f.orderCount, 'orders'],
-      ['Products', s.productCount, 'products'],
-      ['Units in stock', s.stockUnits, 'reports'],
+      ['Net collected today', money(f.netCollectedPaise),'finance','finance'],
+      ['Orders today', f.orderCount, 'orders','orders'],
+      ['Products', s.productCount, 'products','products'],
+      ['Units in stock', s.stockUnits, 'reports','products'],
     ]) +
     `<div class="cols">${panel('Collections · 7 days', graph, link('finance', 'Finance'))}<section class="panel"><h2>Needs attention</h2>${tasks}</section></div>` +
     panel('Buyer reports', '<div class="row">'+link('customers','Customers')+link('sellers','Retailers')+'</div>') +
@@ -342,8 +342,23 @@ const stages = ['confirmed', 'packed', 'assigned', 'dispatched', 'delivered', 'c
     'rejected',
   ];
 async function orders() {
+  const routes = await api('/admin/order-locations');
+  const changeRegion = e=>{
+    const key=e.target.name;
+    if(!locations.includes(key))return;
+    const form=e.target.form;
+    for(const k of locations.slice(locations.indexOf(key)+1)){
+      const input=form.elements.namedItem(k);
+      const prior=locations.slice(0,locations.indexOf(k));
+      const choices=routes.filter(r=>prior.every(x=>!form.elements.namedItem(x).value||form.elements.namedItem(x).value===r[x]));
+      input.replaceChildren(new Option('All',''),...[...new Set(choices.map(x=>x[k]).filter(Boolean))].sort().map(x=>new Option(x,x)));
+    }
+  };
+  if(section==='orders')view.onchange=e=>{if(section==='orders' && e.target.form?.id==='filter')changeRegion(e);};
+  if(F.date===undefined) F.date=F.scope==='returns'?'':today();
+  const location = Object.fromEntries(locations.map(k=>[k,F[k]]));
   const scope = F.scope || 'all',
-    d = await page('/orders', { scope, stage: F.stage, date: F.date, search: literal(F.search) });
+    d = await page('/orders', { ...location, scope, stage: F.stage, date: F.date, search: literal(F.search) });
   return (
     `<div class="row">${btn('scope', 'All orders', 'all', scope === 'all' ? 'primary' : '')}${btn('scope', 'Return orders', 'returns', scope === 'returns' ? 'primary' : '')}</div>` +
     panel(
@@ -351,7 +366,7 @@ async function orders() {
       bar(
         `<input type="hidden" name="scope" value="${scope}">` +
           field('search', 'Order or product', F.search) +
-          field('date', 'Order date', F.date, 'date') +
+          field('date', 'Order date', F.date, 'date') + locationFilters(routes,F) +
           select('stage', 'Stage', [['', 'All stages'], ...(scope === 'all' ? stages : reverse)], F.stage),
       ) +
         orderList(d.items) +
@@ -359,7 +374,7 @@ async function orders() {
     )
   );
 }
-A.scope = (scope) => A.filter({ scope });
+A.scope = (scope) => A.filter({scope,...Object.fromEntries(locations.map(k=>[k,F[k]]))});
 const timeline = (events) =>
   (events || [])
     .map((e) => `<div class="line"><b>${pretty(e.status)}</b> · ${date(e.at)}<p>${esc(e.note)}</p></div>`)
@@ -401,7 +416,7 @@ A.order = (k) => {
     ops.push(btn('stage', 'Mark cash refund as paid', 'paid', 'primary'));
   dialog(
     o.orderNo,
-    `<div class="stack"><div class="between"><div><b>${esc(u.name)}</b> · ${pretty(u.role)}<p>${esc(u.phone)} · ${esc(u.area)}</p>${esc(o.address || u.address)}</div>${badge(o.status)}</div>
+    `<div class="stack"><div class="between"><div><b>${esc(u.name)}</b> · ${pretty(u.role)}<p>${esc(u.phone)}</p><p>${routeText(u)}</p>${esc(o.address || u.address)}</div>${badge(o.status)}</div>
  <small>${date(o.createdAt)} · ${pretty(o.paymentMethod)} ${o.cashCollection?.confirmed ? ' · Cash collected ' + money(o.cashCollection.amountPaise) : ''} · ${esc(o.deliveryAgent?.name)}</small>
  ${table(
    'Item|Qty|Price',
@@ -445,6 +460,7 @@ A.stage = (stage) => {
 };
 const area = (u) => [...new Set([u.state, u.district, u.city, u.block, u.area].filter(Boolean))].join(' · ');
 const locations = ['state', 'district', 'city', 'block', 'area'];
+const routeText = u=>locations.filter(k=>u?.[k]).map(k=>k[0].toUpperCase()+k.slice(1)+' · '+esc(u[k])).join(' / ')||'Location not saved';
 const locationFilters = (rows, p) =>
   locations
     .map((k) =>
@@ -467,7 +483,7 @@ A.assign = async (kind) => {
   if (!modal.open || o !== current) return;
   dialog(
     kind === 'dispatch' ? 'Dispatch order' : 'Return pickup',
-    `<div class="stack"><b>${esc(o.orderNo)} · ${esc(o.retailer?.area)}</b><div id="findPartner" class="filters">${field('search', 'Name or phone')}${locationFilters(rows, {})}</div><div id="choices"></div>${btn('order', 'Back', id(o))}</div>`,
+    `<div class="stack"><b>${esc(o.orderNo)} · ${routeText(o.retailer)}</b><div id="findPartner" class="filters">${field('search', 'Name or phone')}${locationFilters(rows, {})}</div><div id="choices"></div>${btn('order', 'Back', id(o))}</div>`,
   );
   const update = () => {
     const p = Object.fromEntries(
@@ -565,7 +581,11 @@ async function products() {
   const d = await page('/products', { ...F, search: literal(F.search) });
   const cards = d.items.map((p) => {
     catalog.set(id(p), p);
-    return `<article class="panel product">${picture(p.imageUrl || p.imageUrls?.[0])}<div class="between">${badge(p.inStock ? 'available' : 'unavailable')}<small>${Number(p.stockUnits || 0)} units</small></div><h3>${esc(p.name)}</h3><small>${esc(p.category)} · ${pretty(p.audience || 'retailer')}</small><b>MRP ${money(p.mrpPaise)}</b><div class="actions">${btn('delProduct', 'Delete', id(p), 'danger')}${btn('product', 'Edit', id(p), 'primary')}</div></article>`;
+    const tags=['customer','retailer'].filter(role=>p.deals?.[role]).map(role=>{
+      const deal=p.deals[role];
+      return `<small>${role==='customer'?'Customer':'Retailer'} · ${money(deal.offPaise)} off on ${money(deal.minPaise)}+</small>`;
+    }).join('');
+    return `<article class="panel product">${picture(p.imageUrl || p.imageUrls?.[0])}<div class="between">${badge(p.inStock ? 'available' : 'unavailable')}<small>${Number(p.stockUnits || 0)} units</small></div><h3>${esc(p.name)}</h3><small>${esc(p.category)} · ${pretty(p.audience || 'retailer')}</small><b>MRP ${money(p.mrpPaise)}</b>${tags}<div class="actions">${btn('delProduct', 'Delete', id(p), 'danger')}${btn('product', 'Edit', id(p), 'primary')}</div></article>`;
   });
   return (
     panel(
@@ -620,6 +640,8 @@ A.product = (key) => {
  <label>Description<textarea name="description">${esc(p.description)}</textarea></label>
  <div class="row">${urls.map((url) => `<span data-photo="${esc(url)}">${picture(url)}${btn('removePhoto', 'Remove')}</span>`).join('')}</div>
  ${field('photos', 'Product images · up to 3', '', 'file', 'multiple accept="image/png,image/jpeg,image/webp"')}
+ <h3>Instant product discount</h3><small>Applies once across all packs of this product, before coupons. Set both values to zero to disable.</small>
+ ${['customer','retailer'].map(role=>`<div class="columns">${cash(role+'Min',role+' minimum',p.deals?.[role]?.minPaise)}${cash(role+'Off',role+' flat discount',p.deals?.[role]?.offPaise)}</div>`).join('')}
  ${offer('fallback', 'Product', p.scratchOffer)}
  <h3>Packaging & pricing</h3><div id="packs" class="stack">${(p.packaging?.length ? p.packaging : [{}]).map(pack).join('')}</div>${btn('addPack', '＋ Add pack')}`,
       'Save product',
@@ -642,6 +664,12 @@ A.product = (key) => {
     });
     if (packaging.some((p) => !p.name.trim() || p.pricePaise <= 0))
       throw Error('Enter a name and positive price for each pack');
+    const deals={};
+    for(const role of ['customer','retailer']){
+      const minPaise=paise(v[role+'Min']),offPaise=paise(v[role+'Off']);
+      if((minPaise||offPaise) && !(offPaise>0 && offPaise<minPaise)) throw Error(role+' discount must be positive and below the minimum');
+      deals[role]=offPaise?{minPaise,offPaise}:null;
+    }
     for (const file of files) imageUrls.push(await upload(file, 'products'));
     return save('/products' + (key ? '/' + key : ''), key ? 'PATCH' : 'POST', {
       name: v.name,
@@ -655,7 +683,7 @@ A.product = (key) => {
       wholesalePricePaise: paise(v.wholesale),
       nonRefundable: !!v.nonRefundable,
       inStock: !!v.stocked,
-      scratchOffer: readOffer(v, 'fallback'),
+      deals, scratchOffer: readOffer(v, 'fallback'),
       packaging,
     });
   };
@@ -917,7 +945,7 @@ const periods = (act) =>
   `<div class="row">${btn(act, 'Today', 'today')}${btn(act, 'This week', 'week')}${btn(act, 'This month', 'month')}</div>`;
 A.history = (k) => {
   const u = people.get(k);
-  let range = {},
+  let range = period('today'),
     rates = { d: 0, p: 0 },
     seq = 0;
   async function load(page = 1) {
@@ -939,7 +967,7 @@ A.history = (k) => {
  ${table(
    'Order|Task|Status|Completed (IST)',
    data.items.map((r) => [
-     btn('findOrder', r.orderNo, r.orderNo) + '<small>Assigned ' + date(r.assigned) + '</small>',
+     btn('findOrder', r.orderNo, r.orderNo) + (r.products||[]).map(i=>`<div class="row">${picture(i.imageUrl)}<small>${esc(i.name)}<br>${esc(i.packaging)} · Qty ${Number(i.quantity)}</small></div>`).join('') + '<small>Assigned ' + date(r.assigned) + '</small>',
      esc(r.kind),
      badge(r.status),
      date(r.done) + (r.done && !r.completed ? ' (outside period)' : ''),

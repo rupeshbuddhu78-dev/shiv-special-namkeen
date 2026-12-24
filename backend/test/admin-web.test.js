@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import mongoose from 'mongoose';
 import { app } from '../src/app.js';
-import { User, Order, FinancialTransaction } from '../src/models.js';
+import { Product, Coupon, User, Order, FinancialTransaction } from '../src/models.js';
 import { token } from '../src/auth.js';
 import { expenseInput } from '../src/admin-web.js';
 const entry = {
@@ -194,4 +194,63 @@ test('buyer history scopes by role, prefers order photos and strips product look
   assert.deepEqual(buyerFilter, { _id: id, role: 'retailer' });
   assert.deepEqual(orderFilter, { retailer: id });
   assert.deepEqual(result.items[0].items, [{ imageUrl: 'old' }, { imageUrl: 'new' }]);
+});
+
+test('offer quotes combine packs once per product, use session role and reprice before writes',async t=>{
+  const call=await setup(t);
+  const productId='b'.repeat(24);
+  const product = new Product({_id:productId, name:'Mix',audience:'both',inStock:true,stockUnits:60,
+    packaging:[{name:'Small',pricePaise:5000,units:1},{name:'Big',pricePaise:10000,units:2}],
+    deals:{customer:{minPaise:15000,offPaise:1500},retailer:{minPaise:10000,offPaise:2500}}});
+  t.mock.method(Product,'find',async()=>[product]);
+  const stock=t.mock.method(Product,'updateOne',async()=>({modifiedCount:1}));
+  const save=t.mock.method(Order,'create',async row=>({toObject:()=>row}));
+  t.mock.method(Coupon,'findOne',async()=>({discountPaise:500,minOrderPaise:12000}));
+  const small={productId,packaging:'Small',quantity:1};
+  const big={productId,packaging:'Big',quantity:1};
+  const body={role:'retailer',discountPaise:999999,totalPaise:1,paymentMethod:'upi',items:[small,big]};
+  const quote=async(role,extras={})=>(await call('orders/quote','POST',{...body,...extras},role)).json();
+  assert.equal((await quote('customer',{items:[big]})).totalPaise,10000);
+  assert.equal((await quote('customer')).totalPaise,13500);
+  assert.equal((await quote('retailer')).totalPaise,12500);
+  assert.equal((await quote('customer',{items:[big,big,small]})).totalPaise,23500);
+  assert.equal((await quote('customer',{couponCode:'HELLO'})).totalPaise,13000);
+  assert.equal((await call('orders','POST',{...body,expectedTotalPaise:1},'customer')).status,409);
+  assert.equal(stock.mock.callCount(),0);
+  assert.equal(save.mock.callCount(),0);
+  const placed=await call('orders','POST',{...body,expectedTotalPaise:13500},'customer');
+  assert.equal(placed.status,201);
+  assert.equal(save.mock.calls[0].arguments[0].totalPaise,13500);
+  assert.equal(save.mock.calls[0].arguments[0].productDiscountPaise,1500);
+  assert.equal(stock.mock.callCount(),1);
+});
+
+test('order geography is restricted to admins and applied before paging', async t=>{
+  const call=await setup(t);
+  assert.equal((await call('admin/order-locations','GET',undefined,'customer')).status,403);
+  const ids=['b'.repeat(24)];
+  let terms,query;
+  t.mock.method(User,'distinct',async(_,filter)=>{terms=filter;return ids});
+  t.mock.method(Order,'find',filter=>{
+    query=filter;
+    return {populate(){return this},sort(){return this},limit(){return this},lean:async()=>[]};
+  });
+  const resp=await call('orders?state=Bihar&block=Tajpur&city=Patna&limit=25&scope=all');
+  assert.equal(resp.status,200);
+  assert.equal(terms.state,'Bihar');
+  assert.equal(terms.block,'Tajpur');
+  assert.equal(terms.city,'Patna');
+  assert.deepEqual(query.retailer,{$in:ids});
+});
+
+test('blank rules disable offers, invalid thresholds and discounts are rejected',async()=>{
+ const {productDeals,productSavings}=await import('../src/product-deals.js');
+ const noOffer={customer:null,retailer:null};
+ assert.deepEqual(productDeals.parse(noOffer),noOffer);
+ for(const offPaise of [0,-2,4.5,100,101]){
+  assert.equal(productDeals.safeParse({customer:{minPaise:100,offPaise},retailer:null}).success,false);
+ }
+ const deal={customer:{minPaise:100,offPaise:30}};
+ assert.equal(productSavings([{_id:'a',deals:deal},{_id:'b',deals:deal}],
+  [{product:'a',unitPricePaise:80,quantity:1},{product:'b',unitPricePaise:80,quantity:1}],'customer'),0);
 });
