@@ -1738,7 +1738,7 @@ class _RegistrationPageState extends State<RegistrationPage> {
         'role': role,
         if (area.isNotEmpty) 'area': area,
         if (stateName.isNotEmpty) 'state': stateName,
-        if (role == 'delivery') 'city': partnerCity,
+        if (partnerCity.isNotEmpty) 'city': partnerCity,
         if (districtName.isNotEmpty) 'district': districtName,
         if (area.isNotEmpty) 'block': area,
         if (latitude != null && longitude != null) 'latitude': latitude,
@@ -1899,8 +1899,7 @@ class _RegistrationPageState extends State<RegistrationPage> {
                             area = '';
                           })),
               const SizedBox(height: 12),
-              if (role == 'delivery')
-                TextFormField(maxLength: 100, onChanged: (v) => partnerCity = v.trim(),
+              TextFormField(maxLength: 100, onChanged: (v) => partnerCity = v.trim(),
                     decoration: const InputDecoration(labelText: 'City / town (optional)')),
               DropdownButtonFormField<String>(
                   value:
@@ -3404,6 +3403,7 @@ class _ProfilePageState extends State<ProfilePage> {
   late final name = TextEditingController(text: '${widget.user['name'] ?? ''}');
   late final phone =
       TextEditingController(text: '${widget.user['phone'] ?? ''}');
+  late final city = TextEditingController(text: '${widget.user['city'] ?? ''}');
   late final address =
       TextEditingController(text: '${widget.user['address'] ?? ''}');
   late String? avatar = widget.user['avatarUrl']?.toString();
@@ -3432,6 +3432,7 @@ class _ProfilePageState extends State<ProfilePage> {
   void dispose() {
     name.dispose();
     phone.dispose();
+    city.dispose();
     address.dispose();
     super.dispose();
   }
@@ -3445,6 +3446,7 @@ class _ProfilePageState extends State<ProfilePage> {
       final payload = <String, dynamic>{
         'name': name.text.trim(),
         'phone': phone.text.trim(),
+        'city':city.text.trim(),
         'address': address.text.trim()
       };
       if (avatar != null) payload['avatarUrl'] = avatar;
@@ -3543,7 +3545,9 @@ class _ProfilePageState extends State<ProfilePage> {
         _field(phone, 'Phone number', Icons.phone_outlined,
             type: TextInputType.phone),
         const SizedBox(height: 12),
-        _field(address, 'Business address', Icons.location_on_outlined,
+        _field(city, 'City / town', Icons.location_city),
+        const SizedBox(height: 12),
+        _field(address, 'Delivery address', Icons.location_on_outlined,
             lines: 3),
         if (error != null)
           Padding(
