@@ -3,7 +3,7 @@ import test from 'node:test';
 import { User, Product, Order } from '../src/models.js';
 
 test('customer is an allowed user role alongside seller and delivery', () => {
-  assert.deepEqual(User.schema.path('role').enumValues, ['admin', 'retailer', 'customer', 'delivery']);
+  assert.deepEqual(User.schema.path('role').enumValues, ['admin', 'retailer', 'customer', 'delivery', 'supplier']);
 });
 
 test('products have seller/customer/both audiences and saved per-product scratch rules', () => {

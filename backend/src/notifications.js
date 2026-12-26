@@ -29,17 +29,18 @@ function messagingClient() {
 export async function registerDevice(userId, token) {
   // A shared phone must stop receiving updates for its previous account.
   await User.updateMany({ _id: { $ne: userId }, fcmTokens: token }, { $pull: { fcmTokens: token } });
-  const result = await User.updateOne({ _id: userId, role: { $in: ['admin', 'retailer', 'customer', 'delivery'] } }, { $addToSet: { fcmTokens: token } });
+  const result = await User.updateOne({ _id: userId, role: { $in: ['admin', 'retailer', 'customer', 'delivery', 'supplier'] } }, { $addToSet: { fcmTokens: token } });
   if (!result.matchedCount) throw new Error('Device account unavailable');
 }
 
 export async function unregisterDevice(userId, token) {
-  await User.updateOne({ _id: userId, role: { $in: ['admin', 'retailer', 'customer', 'delivery'] } }, { $pull: { fcmTokens: token } });
+  await User.updateOne({ _id: userId, role: { $in: ['admin', 'retailer', 'customer', 'delivery', 'supplier'] } }, { $pull: { fcmTokens: token } });
 }
 
 const statusLabels = Object.freeze({
   payment_pending: 'Payment is being verified',
   confirmed: 'Order confirmed',
+  packing_assigned: 'Sent to supplier for packing',
   packed: 'Order packed',
   assigned: 'Delivery partner assigned',
   dispatched: 'Out for delivery',
@@ -120,6 +121,31 @@ export function notifyPickupAgentOfReturn(agentId, order) {
     audience: 'delivery', title: 'Return pickup assigned', order, type: 'return_assigned',
     body: 'Open Return Orders for pickup details for ' + order.orderNo + '.',
     dedupeKey: 'pickup:' + order._id + ':' + (order.returnRequest?.events?.length || 0),
+  });
+}
+
+export function notifySupplierOfPackingOrder(supplierId, order, note = '') {
+  const suffix = note ? ' Note: ' + note : '';
+  return notifyUser(supplierId, {
+    audience: 'supplier',
+    title: 'New order to pack',
+    order,
+    status: 'packing_assigned',
+    type: 'packing_assigned',
+    body: 'Order ' + order.orderNo + ' has been dispatched to you for packing.' + suffix,
+    dedupeKey: stageKey(order, 'packing_assigned:' + supplierId),
+  });
+}
+
+export function notifyAdminsOfSupplierPacked(order, supplierName, note = '') {
+  const suffix = note ? ' Note: ' + note : '';
+  return notifyAdmins({
+    title: 'Order packed by supplier',
+    order,
+    status: 'packed',
+    type: 'supplier_packed',
+    body: order.orderNo + ' was packed by ' + (supplierName || 'Supplier') + ' and is ready to dispatch for delivery.' + suffix,
+    dedupeKey: stageKey(order, 'supplier_packed'),
   });
 }
 

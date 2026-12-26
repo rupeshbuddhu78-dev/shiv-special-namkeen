@@ -52,7 +52,7 @@ export function adminWeb(app) {
   route('get', 'activity', async (req, res) => {
     const end = today(),
       start = new Date(Date.parse(end) - 6 * 86400000).toISOString().slice(0, 10);
-    const [days, orders, returns, approvals] = await Promise.all([
+    const [days, orders, packing, returns, approvals] = await Promise.all([
       FinancialTransaction.aggregate([
         {
           $match: {
@@ -67,7 +67,8 @@ export function adminWeb(app) {
           },
         },
       ]),
-      Order.countDocuments({ status: { $in: ['confirmed', 'packed'] } }),
+      Order.countDocuments({ status: { $in: ['confirmed', 'packing_assigned', 'packed'] } }),
+      Order.countDocuments({ status: 'packing_assigned' }),
       Order.countDocuments({
         'returnRequest.status': { $in: ['requested', 'accepted', 'picked_up', 'received', 'refund_pending'] },
       }),
@@ -77,7 +78,7 @@ export function adminWeb(app) {
         accountStatus: { $ne: 'deleted' },
       }),
     ]);
-    res.json({ days, start, orders, returns, approvals });
+    res.json({ days, start, orders, packing, returns, approvals });
   });
   route('post', 'expenses', async (req, res) => {
     const v = expenseInput.safeParse(req.body);

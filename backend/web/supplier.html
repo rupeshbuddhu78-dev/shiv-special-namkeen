@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta name="referrer" content="no-referrer" />
+  <meta name="robots" content="noindex, nofollow" />
+  <meta name="theme-color" content="#047663" />
+  <title>Supplier / Farmhouse Portal · Shiv Special Namkeen</title>
+  <link rel="icon" href="/brand-logo-small.webp" />
+  <link rel="stylesheet" href="/supplier.css?v=glass2026" />
+  <script type="module" src="/supplier.js?v=glass2026"></script>
+</head>
+<body>
+  <div id="gate" class="gate-wrap">
+    <div class="glass-card login-card">
+      <div class="brand-head">
+        <img src="/brand-logo-small.webp" alt="Shiv Special logo" />
+        <div>
+          <strong>Shiv Special</strong>
+          <small>SUPPLIER · FARMHOUSE PORTAL</small>
+        </div>
+      </div>
+      <h2>Sign in to Packing Dashboard</h2>
+      <p class="muted">Use the phone number and password created for your factory or farmhouse by the Admin.</p>
+      <form id="supplier-login-form" class="stack">
+        <label>Phone number<input name="phone" type="tel" required placeholder="+91 98765 43210" autocomplete="tel" /></label>
+        <label>Password<input name="password" type="password" required placeholder="Your password" autocomplete="current-password" /></label>
+        <button class="primary full" type="submit">Sign in to Portal →</button>
+      </form>
+      <p id="login-error" class="err" role="alert"></p>
+      <div class="gate-footer"><a href="/">← Back to storefront</a></div>
+    </div>
+  </div>
+
+  <div id="shell" hidden>
+    <aside>
+      <a href="#queue" class="logo">
+        <img src="/brand-logo-small.webp" alt="" />
+        <div>Shiv Special<small>FARMHOUSE · SUPPLIER</small></div>
+      </a>
+      <nav id="side-nav"></nav>
+      <button data-a="logout">Sign out</button>
+    </aside>
+    <button id="shade" aria-label="Close menu" data-a="menu"></button>
+    <main>
+      <header>
+        <button class="menu" data-a="menu" aria-label="Menu">☰</button>
+        <h1 data-a="reload" title="Refresh">Packing Queue</h1>
+        <button data-a="reload" aria-label="Refresh">↻</button>
+        <a href="#inbox" id="bell" aria-label="Notifications">🔔</a>
+        <a href="#profile" id="me" aria-label="Profile">S</a>
+      </header>
+      <div id="view"></div>
+    </main>
+  </div>
+
+  <dialog id="modal"></dialog>
+  <div role="status" hidden id="toast"></div>
+</body>
+</html>

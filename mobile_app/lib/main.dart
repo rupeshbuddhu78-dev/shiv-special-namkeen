@@ -27,6 +27,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 part 'buyer_report.dart';
 part 'sales.dart';
+part 'supplier_and_manage.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -511,9 +512,10 @@ class Api {
   }
 
   static Future<PagedResponse> productsPage(String? cursor,
-      {String? audience, String? search, int? minPricePaise, int? maxPricePaise}) =>
+      {String? audience, String? category, String? search, int? minPricePaise, int? maxPricePaise}) =>
       _fetchPage('$apiRoot/products', cursor, query: {
         if (audience != null && audience.isNotEmpty) 'audience': audience,
+        if (category != null && category.trim().isNotEmpty) 'category': category.trim(),
         if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
         if (minPricePaise != null) 'minPricePaise': '$minPricePaise',
         if (maxPricePaise != null) 'maxPricePaise': '$maxPricePaise',
@@ -762,6 +764,56 @@ class Api {
   static Future<void> setProductStock(String id, bool inStock) async =>
       _decode(await http.patch(Uri.parse('$apiRoot/products/$id'),
           headers: headers, body: jsonEncode({'inStock': inStock})));
+  static Future<List<Map<String, dynamic>>> categories({String? audience}) async {
+    final uri = Uri.parse('$apiRoot/categories').replace(queryParameters: {
+      if (audience != null && audience.trim().isNotEmpty) 'audience': audience.trim(),
+    });
+    final d = _decode(await http.get(uri, headers: headers));
+    final list = d is Map ? d['categories'] : d;
+    return list is List
+        ? list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
+        : <Map<String, dynamic>>[];
+  }
+  static Future<List<Map<String, dynamic>>> adminCategories() async {
+    final d = _decode(await http.get(Uri.parse('$apiRoot/admin/categories'), headers: headers));
+    final list = d is Map ? d['categories'] : d;
+    return list is List
+        ? list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
+        : <Map<String, dynamic>>[];
+  }
+  static Future<Map<String, dynamic>> saveAdminCategory(Map<String, dynamic> body, [String? id]) async =>
+      Map<String, dynamic>.from(_decode(await (id == null
+          ? http.post(Uri.parse('$apiRoot/admin/categories'), headers: headers, body: jsonEncode(body))
+          : http.patch(Uri.parse('$apiRoot/admin/categories/$id'), headers: headers, body: jsonEncode(body)))));
+  static Future<void> deleteAdminCategory(String id) async =>
+      _decode(await http.delete(Uri.parse('$apiRoot/admin/categories/$id'), headers: headers));
+  static Future<List<Map<String, dynamic>>> adminSuppliers() async {
+    final d = _decode(await http.get(Uri.parse('$apiRoot/admin/suppliers'), headers: headers));
+    final list = d is Map ? d['suppliers'] : d;
+    return list is List
+        ? list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
+        : <Map<String, dynamic>>[];
+  }
+  static Future<Map<String, dynamic>> saveAdminSupplier(Map<String, dynamic> body, [String? id]) async =>
+      Map<String, dynamic>.from(_decode(await (id == null
+          ? http.post(Uri.parse('$apiRoot/admin/suppliers'), headers: headers, body: jsonEncode(body))
+          : http.patch(Uri.parse('$apiRoot/admin/suppliers/$id'), headers: headers, body: jsonEncode(body)))));
+  static Future<void> setAdminSupplierStatus(String id, String accountStatus) async =>
+      _decode(await http.patch(Uri.parse('$apiRoot/admin/suppliers/$id/status'),
+          headers: headers, body: jsonEncode({'accountStatus': accountStatus})));
+  static Future<void> deleteAdminSupplier(String id) async =>
+      _decode(await http.delete(Uri.parse('$apiRoot/admin/suppliers/$id'), headers: headers));
+  static Future<Map<String, dynamic>> assignOrderSupplier(String id, String supplierId, {String note = ''}) async =>
+      Map<String, dynamic>.from(_decode(await http.patch(Uri.parse('$apiRoot/orders/$id/assign-supplier'),
+          headers: headers, body: jsonEncode({'supplierId': supplierId, 'note': note}))));
+  static Future<Map<String, dynamic>> markOrderSupplierPacked(String id, {String note = ''}) async =>
+      Map<String, dynamic>.from(_decode(await http.patch(Uri.parse('$apiRoot/orders/$id/supplier-packed'),
+          headers: headers, body: jsonEncode({'note': note}))));
+  static Future<Map<String, dynamic>> adminSeo() async =>
+      Map<String, dynamic>.from(_decode(await http.get(Uri.parse('$apiRoot/admin/seo'), headers: headers)));
+  static Future<Map<String, dynamic>> saveAdminSeo(Map<String, dynamic> body) async =>
+      Map<String, dynamic>.from(_decode(await http.put(Uri.parse('$apiRoot/admin/seo'),
+          headers: headers, body: jsonEncode(body))));
   static Future<String> upload(XFile file,
       {String folder = 'products',
       void Function(double progress)? onProgress}) async {
@@ -2028,11 +2080,14 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
     });
   }
   int orderHistoryVersion = 0;
+  int supplierQueueVersion = 0;
+  String supplierStage = 'packing_assigned';
   bool busy = false;
   int newCouponCount = 0;
   String get role => (user['role'] ?? '').toString().toLowerCase();
   bool get admin => role == 'admin';
   bool get delivery => role == 'delivery';
+  bool get supplier => role == 'supplier';
   @override
   void initState() {
     super.initState();
@@ -2086,7 +2141,9 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
         ? const ['Home', 'Products', 'Orders', 'Manage', 'Settings']
         : delivery
             ? const ['Home', 'Deliveries', 'Account']
-            : const ['Home', 'Shop', 'Orders', 'Coupons', 'Account'];
+            : supplier
+                ? const ['Home', 'Packing', 'Account']
+                : const ['Home', 'Shop', 'Orders', 'Coupons', 'Account'];
     void openPage(Widget page) => Navigator.of(context)
         .push<void>(MaterialPageRoute(builder: (_) => page));
     final views = admin
@@ -2104,12 +2161,33 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
                 onReports: () => openPage(const ReportsPage()),
                 onSettings: () => setState(() => tab = 4),
                 onCoupons: () => openPage(const CouponPage()),
+                onSuppliers: () => openPage(const AdminSuppliersPage()),
+                onCategories: () => openPage(const AdminCategoriesPage()),
+                onSeo: () => openPage(const AdminSeoPage()),
                 onLogout: logout),
             const ProductListPage(),
             OrdersPage(adminMode: true),
             const AdminManagementPage(),
             const SettingsPage(),
           ]
+        : supplier
+            ? <Widget>[
+                SupplierHomeView(
+                    user: user,
+                    key: ValueKey('supplier-home-$dashboardVersion'),
+                    onOpenQueue: (stage) => setState(() {
+                          supplierStage = stage;
+                          supplierQueueVersion++;
+                          tab = 1;
+                        }),
+                    onNotifications: _showInbox,
+                    onAccount: () => setState(() => tab = 2),
+                    onLogout: logout),
+                SupplierPackingQueuePage(
+                    key: ValueKey('supplier-queue-$supplierQueueVersion'),
+                    initialStage: supplierStage),
+                ProfilePage(user: user, onSaved: (v) => setState(() => user = v)),
+              ]
         : <Widget>[
             DashboardHome(
                 user: user,
@@ -2149,7 +2227,7 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
               foregroundColor: Colors.white,
               title: Text(destinations[tab]),
               actions: [
-                  if (!admin && !delivery && tab == 1)
+                  if (!admin && !delivery && !supplier && tab == 1)
                     ValueListenableBuilder<List<CartLine>>(
                       valueListenable: CartStore.lines,
                       builder: (_, lines, __) => Stack(
@@ -2206,9 +2284,10 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
             selectedIndex: tab,
             onDestinationSelected: (v) => setState(() {
                   tab = v;
-                  if (v == 3 && !admin) unawaited(_openCoupons());
+                  if (v == 3 && !admin && !delivery && !supplier) unawaited(_openCoupons());
                           if (v == 0) dashboardVersion++;
-                          if (v == 2 && !admin && !delivery) orderHistoryVersion++;
+                          if (v == 1 && supplier) supplierQueueVersion++;
+                          if (v == 2 && !admin && !delivery && !supplier) orderHistoryVersion++;
                 }),
             destinations: admin
                 ? const [
@@ -2228,6 +2307,19 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
                     NavigationDestination(
                         icon: Icon(Icons.settings_outlined), label: 'Settings'),
                   ]
+                : supplier
+                    ? const [
+                        NavigationDestination(
+                            icon: Icon(Icons.space_dashboard_outlined),
+                            selectedIcon: Icon(Icons.space_dashboard),
+                            label: 'Home'),
+                        NavigationDestination(
+                            icon: Icon(Icons.inventory_2_outlined),
+                            selectedIcon: Icon(Icons.inventory_2),
+                            label: 'Packing'),
+                        NavigationDestination(
+                            icon: Icon(Icons.person_outline), label: 'Account'),
+                      ]
                 : [
                     const NavigationDestination(
                         icon: Icon(Icons.space_dashboard_outlined),
@@ -2268,6 +2360,9 @@ class DashboardHome extends StatefulWidget {
       required this.onNotifications,
       this.onRefunds,
       this.onReturns,
+      this.onSuppliers,
+      this.onCategories,
+      this.onSeo,
       required this.onLogout});
   final Map<String, dynamic> user;
   final bool admin, delivery;
@@ -2281,6 +2376,9 @@ class DashboardHome extends StatefulWidget {
       onLogout;
   final VoidCallback? onRefunds;
   final VoidCallback? onReturns;
+  final VoidCallback? onSuppliers;
+  final VoidCallback? onCategories;
+  final VoidCallback? onSeo;
   @override
   State<DashboardHome> createState() => _DashboardHomeState();
 }
@@ -2586,11 +2684,11 @@ class _DashboardHomeState extends State<DashboardHome> with WidgetsBindingObserv
           const SizedBox(width: 10),
           Expanded(
               child: _metric(
-                  'Stock Pieces',
-                  '${values['stockUnits'] ?? 0}',
-                  Icons.warehouse_rounded,
+                  'Suppliers',
+                  '${values['supplierCount'] ?? 0}',
+                  Icons.factory_rounded,
                   const Color(0xFFFFEFD6),
-                  widget.onProducts)),
+                  widget.onSuppliers ?? widget.onProducts)),
         ]);
       });
 
@@ -2765,7 +2863,7 @@ class _DashboardHomeState extends State<DashboardHome> with WidgetsBindingObserv
       height: 152,
       child: ListView.separated(
           scrollDirection: Axis.horizontal,
-          itemCount: widget.admin ? 7 : 2,
+          itemCount: widget.admin ? 9 : 2,
           separatorBuilder: (_, __) => const SizedBox(width: 8),
           itemBuilder: (_, index) {
             final items = widget.admin
@@ -2776,6 +2874,20 @@ class _DashboardHomeState extends State<DashboardHome> with WidgetsBindingObserv
                       Icons.receipt_long_rounded,
                       const Color(0xFFE5EEFF),
                       widget.onOrders
+                    ),
+                    (
+                      'Suppliers',
+                      'Farmhouse Pack',
+                      Icons.factory_rounded,
+                      const Color(0xFFFFEFE0),
+                      widget.onSuppliers ?? () {}
+                    ),
+                    (
+                      'Categories',
+                      'Shop Sections',
+                      Icons.category_rounded,
+                      const Color(0xFFE8F4FF),
+                      widget.onCategories ?? () {}
                     ),
                     (
                       'Refunds',
@@ -3371,6 +3483,8 @@ Color _orderStatusColor(String status) {
     case 'confirmed':
     case 'delivered':
       return Colors.green.shade700;
+    case 'packing_assigned':
+      return Colors.deepPurple.shade600;
     case 'packed':
     case 'dispatched':
       return blue;
@@ -3482,6 +3596,7 @@ class _ProfilePageState extends State<ProfilePage> {
     final role = switch ('${widget.user['role'] ?? ''}') {
       'delivery' => 'Delivery Partner',
       'customer' => 'Customer',
+      'supplier' => 'Supplier / Farmhouse',
       _ => 'Seller',
     };
     final confirmed = await showDialog<bool>(
@@ -4671,7 +4786,27 @@ class _OrdersPageState extends State<OrdersPage> {
                     Text(_dateTimeLabel(o['createdAt']),
                         style: const TextStyle(
                             color: Colors.black54, fontSize: 11))
-                  ])
+                  ]),
+                  if (widget.adminMode && o['supplier'] is Map)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 5),
+                      child: Row(children: [
+                        Icon(Icons.factory_outlined,
+                            size: 13, color: Colors.deepPurple.shade600),
+                        const SizedBox(width: 4),
+                        Expanded(
+                          child: Text(
+                            'Packing: ${'${o['supplier']['factoryName'] ?? ''}'.trim().isNotEmpty ? o['supplier']['factoryName'] : o['supplier']['name'] ?? 'Supplier'}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                color: Colors.deepPurple.shade700,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ]),
+                    ),
                 ])),
             const SizedBox(width: 8),
             Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
@@ -4856,6 +4991,8 @@ class CurrentOrderBadge extends StatelessWidget {
 
 String _orderDisplayStatus(String raw) {
   switch (raw) {
+    case 'packing_assigned':
+      return 'PACKING ASSIGNED';
     case 'assigned':
       return 'DISPATCHED';
     case 'dispatched':
@@ -4892,9 +5029,10 @@ class OrderDetailPage extends StatefulWidget {
       {super.key,
       required this.order,
       this.adminMode = false,
-      this.deliveryMode = false});
+      this.deliveryMode = false,
+      this.supplierMode = false});
   final Map<String, dynamic> order;
-  final bool adminMode, deliveryMode;
+  final bool adminMode, deliveryMode, supplierMode;
   @override
   State<OrderDetailPage> createState() => _OrderDetailPageState();
 }
@@ -5224,6 +5362,71 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
     }
   }
 
+  Future<void> _assignSupplier() async {
+    setState(() => busy = true);
+    List<Map<String, dynamic>> suppliers = const [];
+    try {
+      suppliers = await Api.adminSuppliers();
+    } catch (e) {
+      if (mounted) _snack(context, '$e');
+      if (mounted) setState(() => busy = false);
+      return;
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+    final active = suppliers
+        .where((s) => '${s['accountStatus'] ?? 'active'}' == 'active')
+        .toList();
+    if (!mounted) return;
+    if (active.isEmpty) {
+      _snack(context,
+          'No active supplier / farmhouse found. Create one in Manage -> Suppliers first.');
+      return;
+    }
+    final orderCats = <String>{};
+    for (final item in items.whereType<Map>()) {
+      final cat = '${item['category'] ?? (item['product'] is Map ? item['product']['category'] : '') ?? ''}'.trim();
+      if (cat.isNotEmpty) orderCats.add(cat);
+    }
+    final picked = await chooseSupplierForPacking(context, active,
+        orderCategories: orderCats);
+    if (picked == null || !mounted) return;
+    final supplier = picked['supplier'] as Map<String, dynamic>;
+    final note = '${picked['note'] ?? ''}'.trim();
+    final supplierId = '${supplier['id'] ?? supplier['_id'] ?? ''}';
+    if (supplierId.isEmpty) return;
+    setState(() => busy = true);
+    try {
+      await Api.assignOrderSupplier(orderId, supplierId, note: note);
+      if (mounted) {
+        _snack(context,
+            'Sent for packing to ${supplier['factoryName']?.toString().trim().isNotEmpty == true ? supplier['factoryName'] : supplier['name'] ?? 'supplier'}');
+        Navigator.pop(context, true);
+      }
+    } catch (e) {
+      if (mounted) _snack(context, '$e');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> _supplierMarkPacked() async {
+    final note = await _noteDialog('Packing note for Admin (optional)');
+    if (note == null || !mounted) return;
+    setState(() => busy = true);
+    try {
+      await Api.markOrderSupplierPacked(orderId, note: note);
+      if (mounted) {
+        _snack(context, 'Order marked packed! Admin has been notified.');
+        Navigator.pop(context, true);
+      }
+    } catch (e) {
+      if (mounted) _snack(context, '$e');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final retailer =
@@ -5299,6 +5502,53 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
                             _contactRow(Icons.location_on_outlined, 'Area',
                                 '${retailer['area']}'),
                           const Divider(height: 24),
+                          if (widget.adminMode || widget.supplierMode) ...[
+                            const Text('Supplier / Farmhouse Packing',
+                                style: TextStyle(
+                                    color: navy,
+                                    fontSize: 17,
+                                    fontWeight: FontWeight.w900)),
+                            const SizedBox(height: 8),
+                            if (order['supplier'] is Map) ...[
+                              if ('${order['supplier']['factoryName'] ?? ''}'
+                                  .trim()
+                                  .isNotEmpty)
+                                _contactRow(Icons.factory_outlined, 'Factory',
+                                    '${order['supplier']['factoryName']}'),
+                              _contactRow(Icons.person_outline, 'Supplier',
+                                  '${order['supplier']['name'] ?? 'Supplier'}'),
+                              _phoneRow('${order['supplier']['phone'] ?? ''}'),
+                              if ('${order['supplier']['address'] ?? ''}'
+                                  .trim()
+                                  .isNotEmpty)
+                                _contactRow(Icons.location_on_outlined, 'Address',
+                                    '${order['supplier']['address']}'),
+                            ] else
+                              const Text('Not assigned to a supplier yet',
+                                  style: TextStyle(color: Colors.black54)),
+                            if ('${order['packingNote'] ?? ''}'
+                                .trim()
+                                .isNotEmpty)
+                              Container(
+                                width: double.infinity,
+                                margin: const EdgeInsets.only(top: 8),
+                                padding: const EdgeInsets.all(10),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFFFF6DB),
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(
+                                      color: const Color(0xFFF3D27A)),
+                                ),
+                                child: Text(
+                                  'Packing instruction: ${order['packingNote']}',
+                                  style: const TextStyle(
+                                      color: Color(0xFF6B4400),
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700),
+                                ),
+                              ),
+                            const Divider(height: 24),
+                          ],
                           const Text('Delivery partner',
                               style: TextStyle(
                                   color: navy,
@@ -5415,6 +5665,7 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
                 label: const Text('Download bill')),
             if (!widget.adminMode &&
                 !widget.deliveryMode &&
+                !widget.supplierMode &&
                 status == 'delivered' &&
                 (rr['status'] == null || rr['status'] == 'none') &&
                 hasNonRefundable)
@@ -5427,6 +5678,7 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
                           fontWeight: FontWeight.w700))),
             if (!widget.adminMode &&
                 !widget.deliveryMode &&
+                !widget.supplierMode &&
                 status == 'delivered' &&
                 returnWindowOpen &&
                 !hasNonRefundable &&
@@ -5443,6 +5695,7 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
             ],
             if (!widget.adminMode &&
                 !widget.deliveryMode &&
+                !widget.supplierMode &&
                 status == 'delivered' &&
                 !returnWindowOpen &&
                 !hasNonRefundable &&
@@ -5521,10 +5774,18 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
                           color: Colors.black54, fontWeight: FontWeight.w700))),
             if (widget.adminMode) ...[
               const SizedBox(height: 10),
-              if (status == 'confirmed')
+              if (status == 'confirmed' || status == 'packing_assigned')
+                _action(
+                    order['supplier'] != null
+                        ? 'Reassign Packing Supplier'
+                        : 'Dispatch for Packing (Supplier)',
+                    Icons.factory_outlined,
+                    _assignSupplier),
+              if (status == 'confirmed' || status == 'packing_assigned')
                 _action('Mark packed', Icons.inventory_2_outlined,
                     () => _update('packed')),
               if (status == 'confirmed' ||
+                  status == 'packing_assigned' ||
                   status == 'packed' ||
                   status == 'assigned' || status == 'dispatched')
                 if (order['deliveryAgent'] != null)
@@ -5535,6 +5796,41 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
                 _action('Cancel order', Icons.cancel_outlined,
                     () => _update('cancelled'),
                     danger: true),
+            ],
+            if (widget.supplierMode) ...[
+              const SizedBox(height: 10),
+              if (status == 'packing_assigned' || status == 'confirmed')
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: Colors.green.shade700,
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                      ),
+                      onPressed: busy ? null : _supplierMarkPacked,
+                      icon: const Icon(Icons.check_circle_outline),
+                      label: const Text('Mark Packed & Notify Admin'),
+                    ),
+                  ),
+                ),
+              if (status == 'packed')
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(top: 8),
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFDFF8E9),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Text(
+                    'Order packed! Admin has been notified and will dispatch it to the delivery partner.',
+                    style: TextStyle(
+                        color: Colors.green.shade900,
+                        fontWeight: FontWeight.w700),
+                  ),
+                ),
             ],
             if (widget.deliveryMode) ...[
               const SizedBox(height: 10),
@@ -5573,6 +5869,7 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
       for (final event in history.reversed) {
         final value = '${event['status']}';
         if (raw == 'confirmed' && value == 'confirmed') return event;
+        if (raw == 'packed' && (value == 'packed' || value == 'packing_assigned')) return event;
         if (raw == 'dispatched' && value == 'assigned') return event;
         if (raw == 'out_for_delivery' && value == 'dispatched') return event;
         if (raw == 'delivered' && value == 'delivered') return event;
@@ -5588,9 +5885,14 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
         'icon': Icons.check_circle_outline
       },
       {
+        'key': 'packed',
+        'label': actual == 'packing_assigned' ? 'Packing Assigned' : 'Packed',
+        'icon': Icons.inventory_2_outlined
+      },
+      {
         'key': 'dispatched',
         'label': 'Dispatched',
-        'icon': Icons.inventory_2_outlined
+        'icon': Icons.delivery_dining_outlined
       },
       {
         'key': 'out_for_delivery',
@@ -5604,14 +5906,16 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
       },
     ];
     final progress = actual == 'delivered'
-        ? 3
+        ? 4
         : actual == 'dispatched'
-            ? 2
+            ? 3
             : actual == 'assigned'
-                ? 1
-                : (actual == 'packed' || actual == 'confirmed')
-                    ? 0
-                    : -1;
+                ? 2
+                : (actual == 'packed' || actual == 'packing_assigned')
+                    ? 1
+                    : actual == 'confirmed'
+                        ? 0
+                        : -1;
     for (var i=0; i<=progress; i++) {
       final step = steps[i];
       final event = eventFor(step['key']);
@@ -5843,20 +6147,33 @@ class ProductListPage extends StatefulWidget {
 
 class _ProductListPageState extends State<ProductListPage> {
   String audience = '';
+  String selectedCategory = '';
   String search = '';
   int? minPricePaise, maxPricePaise;
+  List<Map<String, dynamic>> categoryTabs = const [];
   late final TextEditingController _searchController;
   Timer? _searchTimer;
-  late final PagedFeed _feed = PagedFeed((cursor) => Api.productsPage(cursor, audience: audience, search: search, minPricePaise: minPricePaise, maxPricePaise: maxPricePaise));
+  late final PagedFeed _feed = PagedFeed((cursor) => Api.productsPage(cursor, audience: audience, category: selectedCategory, search: search, minPricePaise: minPricePaise, maxPricePaise: maxPricePaise));
   final Set<String> changingStock = {};
   Future<void> refresh() async {
+    unawaited(_loadCategories());
     await _feed.refresh();
+  }
+
+  Future<void> _loadCategories() async {
+    try {
+      final list = await Api.categories(
+          audience: widget.readOnly ? null : (audience.isEmpty ? null : audience));
+      if (!mounted) return;
+      setState(() => categoryTabs = list);
+    } catch (_) {}
   }
 
   @override
   void initState() {
     super.initState();
     _searchController = TextEditingController();
+    unawaited(_loadCategories());
     unawaited(_feed.refresh());
   }
 
@@ -5984,12 +6301,66 @@ class _ProductListPageState extends State<ProductListPage> {
           Expanded(child: TextField(controller: _searchController, onChanged: _searchChanged, textInputAction: TextInputAction.search, decoration: InputDecoration(labelText: widget.readOnly ? 'Search shop products' : 'Search products', hintText: 'Name or category', prefixIcon: const Icon(Icons.search), suffixIcon: search.isEmpty ? null : IconButton(onPressed: () { _searchController.clear(); _searchChanged(''); }, icon: const Icon(Icons.clear))))),
           const SizedBox(width: 8), OutlinedButton.icon(onPressed: _filters, icon: const Icon(Icons.tune), label: const Text('Filter'))
         ])),
+        if (categoryTabs.isNotEmpty)
+          SizedBox(
+            height: 46,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.fromLTRB(16, 2, 16, 6),
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: ChoiceChip(
+                    label: const Text('All'),
+                    selected: selectedCategory.isEmpty,
+                    selectedColor: navy,
+                    labelStyle: TextStyle(
+                      color: selectedCategory.isEmpty ? Colors.white : navy,
+                      fontWeight: FontWeight.w800,
+                    ),
+                    onSelected: (_) {
+                      if (selectedCategory.isEmpty) return;
+                      setState(() => selectedCategory = '');
+                      unawaited(_feed.refresh());
+                    },
+                  ),
+                ),
+                for (final cat in categoryTabs)
+                  if ('${cat['name'] ?? ''}'.trim().isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: ChoiceChip(
+                        label: Text('${cat['name']}'),
+                        selected: selectedCategory.toLowerCase() ==
+                            '${cat['name']}'.trim().toLowerCase(),
+                        selectedColor: navy,
+                        labelStyle: TextStyle(
+                          color: selectedCategory.toLowerCase() ==
+                                  '${cat['name']}'.trim().toLowerCase()
+                              ? Colors.white
+                              : navy,
+                          fontWeight: FontWeight.w800,
+                        ),
+                        onSelected: (_) {
+                          final name = '${cat['name']}'.trim();
+                          final next = selectedCategory.toLowerCase() ==
+                                  name.toLowerCase()
+                              ? ''
+                              : name;
+                          setState(() => selectedCategory = next);
+                          unawaited(_feed.refresh());
+                        },
+                      ),
+                    ),
+              ],
+            ),
+          ),
         Expanded(child: PagedListView(
           feed: _feed,
           padding: const EdgeInsets.fromLTRB(16, 6, 16, 90),
           headerBuilder: (context, feed) => [
             if (!widget.readOnly && feed.metadata['customerCount'] != null) Padding(padding: const EdgeInsets.only(bottom: 8), child: Text('Customer products: ${feed.metadata['customerCount']}  •  Seller products: ${feed.metadata['retailerCount'] ?? 0}', style: const TextStyle(color: navy, fontWeight: FontWeight.w800))),
-            if (search.isNotEmpty || audience.isNotEmpty || minPricePaise != null || maxPricePaise != null) Padding(padding: const EdgeInsets.only(bottom: 8), child: Text('Active filter: ${audience.isEmpty ? 'all catalogues' : audience == 'customer' ? 'customer' : 'seller'}${search.isEmpty ? '' : ' • $search'}', style: const TextStyle(color: blue, fontWeight: FontWeight.w700))),
+            if (selectedCategory.isNotEmpty || search.isNotEmpty || audience.isNotEmpty || minPricePaise != null || maxPricePaise != null) Padding(padding: const EdgeInsets.only(bottom: 8), child: Text('Active filter: ${audience.isEmpty ? 'all catalogues' : audience == 'customer' ? 'customer' : 'seller'}${selectedCategory.isEmpty ? '' : ' • $selectedCategory'}${search.isEmpty ? '' : ' • $search'}', style: const TextStyle(color: blue, fontWeight: FontWeight.w700))),
           ],
           emptyMessage: widget.readOnly ? 'No products match your filters.' : 'Create a product to populate the catalogue.',
           itemBuilder: (context, index) => _productCard(_feed.items[index])))
@@ -6027,7 +6398,7 @@ class _ProductListPageState extends State<ProductListPage> {
                               fontWeight: FontWeight.bold, fontSize: 16)),
                       const SizedBox(height: 4),
                       Text(
-                          '₹${_productPrice(p)} • ${p['stockUnits'] ?? 0} pieces',
+                          '₹${_productPrice(p)}${'${p['category'] ?? ''}'.trim().isNotEmpty ? ' • ${p['category']}' : ''}',
                           style: const TextStyle(fontSize: 12)),
                       if (p['nonRefundable'] == true)
                         Padding(
@@ -6062,7 +6433,7 @@ class _ProductListPageState extends State<ProductListPage> {
             Icon(inStock ? Icons.check_circle : Icons.remove_circle_outline,
                 size: 19, color: inStock ? Colors.green : Colors.red),
             const SizedBox(width: 8),
-            Expanded(child: Text(inStock ? 'In stock' : 'Out of stock')),
+            Expanded(child: Text(inStock ? 'Available for order' : 'Currently unavailable')),
             Switch.adaptive(
                 value: inStock,
                 onChanged: changingStock.contains(id)
@@ -6139,8 +6510,10 @@ class _ProductListPageState extends State<ProductListPage> {
                   ])),
               const SizedBox(width:8),
               Flexible(child:Column(crossAxisAlignment:CrossAxisAlignment.end,children:[
-                Text(inStock?'● In stock':'Out of stock',style:TextStyle(color:inStock?Colors.green.shade800:Colors.red,fontWeight:FontWeight.bold)),
-                const SizedBox(height:12),
+                if (!inStock) ...[
+                  const Text('Unavailable',style:TextStyle(color:Colors.red,fontWeight:FontWeight.bold)),
+                  const SizedBox(height:8),
+                ],
                 _DealLabel(p,inStock?()=>_choosePackage(Map<String,dynamic>.from(p)):null),
               ])),
             ]),
@@ -6156,7 +6529,7 @@ class _ProductListPageState extends State<ProductListPage> {
                   ActionChip(
                     avatar: const Icon(Icons.add_shopping_cart, size: 17),
                     label: Text(
-                        '${pack['name']} • ${pack['units']} pcs • ${_money(pack['pricePaise'])}'),
+                        '${pack['name']} • ${_money(pack['pricePaise'])}'),
                     onPressed:
                         !inStock ? null : () => _addRetailerPackage(p, pack),
                   )
@@ -6225,7 +6598,7 @@ class _ProductListPageState extends State<ProductListPage> {
                       leading: const CircleAvatar(
                           backgroundColor: Color(0xFFEAF2FF),
                           child: Icon(Icons.inventory_2_outlined, color: navy)),
-                      title: Text('${pack['name']} • ${pack['units']} pieces'),
+                      title: Text('${pack['name']}'),
                       subtitle: Text('Price ${_money(pack['pricePaise'])}'),
                       trailing: const Icon(Icons.add_circle, color: blue),
                       onTap: () => Navigator.pop(context, pack),
@@ -7077,7 +7450,8 @@ class _PackInput {
 
 class _ProductEditorPageState extends State<ProductEditorPage> {
   final form = GlobalKey<FormState>();
-  late final TextEditingController name, category, description, mrp, wholesale, stock;
+  late final TextEditingController name, category, description, mrp, wholesale;
+  List<String> managedCategories = [];
   late List<_PackInput> packs;
   final Set<String> audienceSelection = <String>{};
   final _deals={'customer':_DealFields(),'retailer':_DealFields()};
@@ -7110,7 +7484,7 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
     description = TextEditingController(text: '${p['description'] ?? ''}');
     mrp = TextEditingController(text: _rupees(p['mrpPaise']));
     wholesale = TextEditingController(text: _rupees(p['wholesalePricePaise']));
-    stock = TextEditingController(text: '${p['stockUnits'] ?? ''}');
+    unawaited(_loadCategories());
     final savedAudience = '${p['audience'] ?? 'retailer'}';
     if (savedAudience == 'both') {
       audienceSelection.addAll(const ['retailer', 'customer']);
@@ -7133,9 +7507,26 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
   @override
   void dispose() {
     for(final f in _deals.values){f.dispose();}
-    for (final c in [name, category, description, mrp, wholesale, stock]) { c.dispose(); }
+    for (final c in [name, category, description, mrp, wholesale]) { c.dispose(); }
     for (final pack in packs) { pack.dispose(); }
     super.dispose();
+  }
+  Future<void> _loadCategories() async {
+    try {
+      final list = await Api.adminCategories();
+      final names = list
+          .where((c) => c['active'] != false)
+          .map((c) => '${c['name'] ?? ''}'.trim())
+          .where((c) => c.isNotEmpty)
+          .toList();
+      if (!mounted) return;
+      setState(() {
+        managedCategories = names;
+        if (category.text.trim().isEmpty && managedCategories.isNotEmpty) {
+          category.text = managedCategories.first;
+        }
+      });
+    } catch (_) {}
   }
   void removeImage(int slot) => setState(() { imageUrls[slot] = ''; previewBytes = null; });
   void _toggleAudience(String value, bool selected) {
@@ -7166,9 +7557,10 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
     try {
       final packageRows = <Map<String, dynamic>>[];
       for (final pack in packs) {
-        final units = int.tryParse(pack.units.text.trim()) ?? 0;
+        final parsedUnits = int.tryParse(pack.units.text.trim()) ?? 1;
+        final units = parsedUnits > 0 ? parsedUnits : 1;
         final price = ((num.tryParse(pack.price.text.trim()) ?? 0) * 100).round();
-        if (pack.name.text.trim().isEmpty || units <= 0 || price <= 0) throw ApiException('Each package needs a name, positive units and a price.');
+        if (pack.name.text.trim().isEmpty || price <= 0) throw ApiException('Each package needs a name and a valid price.');
         Map<String,dynamic> offer(bool enabled, TextEditingController qty, TextEditingController spend, TextEditingController reward) { final minQty = int.tryParse(qty.text.trim()) ?? 0; final minSpend = ((num.tryParse(spend.text.trim()) ?? 0) * 100).round(); final rewardP = ((num.tryParse(reward.text.trim()) ?? 0) * 100).round(); if (enabled && (minQty <= 0 && minSpend <= 0 || rewardP <= 0)) throw ApiException('Har enabled scratch offer ke liye threshold aur reward amount set karein.'); return {'enabled': enabled, 'minQuantity': enabled ? minQty : 0, 'minSpendPaise': enabled ? minSpend : 0, 'rewardPaise': enabled ? rewardP : 0}; }
         packageRows.add({'name': pack.name.text.trim(), 'units': units, 'pricePaise': price, 'onlineScratchOffer': offer(pack.onlineEnabled, pack.onlineMinQuantity, pack.onlineMinSpend, pack.onlineReward), 'codScratchOffer': offer(pack.codEnabled, pack.codMinQuantity, pack.codMinSpend, pack.codReward)});
       }
@@ -7179,7 +7571,6 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
         'audience': audienceSelection.length > 1 ? 'both' : audienceSelection.first, 'nonRefundable': nonRefundable,
         'mrpPaise': ((num.tryParse(mrp.text.trim()) ?? 0) * 100).round(),
         'wholesalePricePaise': ((num.tryParse(wholesale.text.trim()) ?? 0) * 100).round(),
-        'stockUnits': int.tryParse(stock.text.trim()) ?? 0,
         'packaging': packageRows, 'imageUrls': selectedUrls,
         'scratchOffer': {'enabled': false, 'minQuantity': 0, 'minSpendPaise': 0, 'rewardPaise': 0},
       };
@@ -7196,7 +7587,42 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
       Row(children: [for (var slot=0; slot<3; slot++) Expanded(child: Padding(padding: const EdgeInsets.only(right:6), child: GestureDetector(onTap: busy ? null : () => pickImage(slot), child: Container(height:125, decoration: BoxDecoration(color:Colors.white,borderRadius:BorderRadius.circular(14),border:Border.all(color:const Color(0xFFDCE4EE))), child: Stack(children:[Positioned.fill(child:imageUrls[slot].isNotEmpty?Image.network(imageUrls[slot],fit:BoxFit.contain,errorBuilder:(_,__,___)=>const Icon(Icons.broken_image_outlined,color:Colors.redAccent)):const Icon(Icons.add_a_photo_outlined,color:blue)),if(imageUrls[slot].isNotEmpty)Positioned(top:0,right:0,child:IconButton(icon:const Icon(Icons.close,color:Colors.red),onPressed:busy?null:()=>removeImage(slot)))])))))]),
       const SizedBox(height:6), const Text('Cloudinary photos: up to 3 per product',textAlign:TextAlign.center,style:TextStyle(color:Colors.black54)),
       if (busy && previewBytes != null) ...[const SizedBox(height:8),LinearProgressIndicator(value:uploadProgress==0?null:uploadProgress),Text('Uploading ${(uploadProgress*100).round()}%',textAlign:TextAlign.center)],
-      const SizedBox(height:14), _input(name,'Product name',required:true), const SizedBox(height:10), _input(category,'Category',required:true), const SizedBox(height:10), _input(description,'Description',lines:3), const SizedBox(height:10),
+      const SizedBox(height:14), _input(name,'Product name',required:true), const SizedBox(height:10),
+      Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Expanded(
+          child: managedCategories.isEmpty
+              ? _input(category, 'Category', required: true)
+              : DropdownButtonFormField<String>(
+                  value: () {
+                    final current = category.text.trim();
+                    final all = <String>{...managedCategories, if (current.isNotEmpty) current}.toList();
+                    return all.contains(current) ? current : (all.isNotEmpty ? all.first : null);
+                  }(),
+                  decoration: const InputDecoration(labelText: 'Category *'),
+                  validator: (v) => v == null || v.trim().isEmpty ? 'Category is required' : null,
+                  items: [
+                    for (final c in <String>{...managedCategories, if (category.text.trim().isNotEmpty) category.text.trim()})
+                      DropdownMenuItem(value: c, child: Text(c)),
+                  ],
+                  onChanged: busy ? null : (v) => setState(() => category.text = v ?? ''),
+                ),
+        ),
+        const SizedBox(width: 8),
+        Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: IconButton.filledTonal(
+            tooltip: 'Manage categories',
+            onPressed: busy
+                ? null
+                : () async {
+                    await Navigator.push(context, MaterialPageRoute(builder: (_) => const AdminCategoriesPage()));
+                    await _loadCategories();
+                  },
+            icon: const Icon(Icons.add),
+          ),
+        ),
+      ]),
+      const SizedBox(height:10), _input(description,'Description',lines:3), const SizedBox(height:10),
       InputDecorator(decoration:const InputDecoration(labelText:'Catalogue audience (dono select kar sakte hain)'), child:Padding(padding:const EdgeInsets.only(top:10,bottom:2), child:Wrap(spacing:10, children:[
         FilterChip(label:const Text('Seller / Retailer'), selected:audienceSelection.contains('retailer'), onSelected:busy?null:(v)=>setState(()=>_toggleAudience('retailer',v))),
         FilterChip(label:const Text('Customer'), selected:audienceSelection.contains('customer'), onSelected:busy?null:(v)=>setState(()=>_toggleAudience('customer',v))),
@@ -7206,10 +7632,10 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
       const Text('Once per product across all packs. Clear both amounts to disable.',style:TextStyle(fontSize:12)),
       const SizedBox(height:10), SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('Non-refundable product'),subtitle:const Text('On karo to is product ka order return ya refund available nahi hoga. Ye order lagne ke waqt order mein save hota hai.'),value:nonRefundable,onChanged:busy?null:(v)=>setState(()=>nonRefundable=v)),
       if (nonRefundable) Padding(padding:const EdgeInsets.only(left:4,bottom:6,top:0),child:Row(children:const [Icon(Icons.block,color:Colors.redAccent,size:17),SizedBox(width:6),Expanded(child:Text('Non-refundable badge product card par dikhega',style:TextStyle(color:Colors.redAccent,fontSize:12,fontWeight:FontWeight.w700)))])),
-      const SizedBox(height:10), Row(children:[Expanded(child:_input(mrp,'MRP (₹)',numeric:true,required:true)),const SizedBox(width:10),Expanded(child:_input(wholesale,'Wholesale price (₹)',numeric:true,required:true))]),const SizedBox(height:10),_input(stock,'Stock units',numeric:true,required:true),
+      const SizedBox(height:10), Row(children:[Expanded(child:_input(mrp,'MRP (₹)',numeric:true,required:true)),const SizedBox(width:10),Expanded(child:_input(wholesale,'Wholesale price (₹)',numeric:true,required:true))]),
       const SizedBox(height:18), Row(children:[const Expanded(child:Text('Package options / prices',style:TextStyle(fontWeight:FontWeight.bold,fontSize:16))),TextButton.icon(onPressed:busy?null:()=>setState(()=>packs.add(_PackInput(name:'',units:'',price:''))),icon:const Icon(Icons.add),label:const Text('Add option'))]),
       for(var i=0;i<packs.length;i++) ...[
-        Card(margin:const EdgeInsets.only(top:10), child:Padding(padding:const EdgeInsets.all(12), child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Row(children:[Expanded(child:_input(packs[i].name,'Package type / version',required:true)),IconButton(tooltip:'Remove package',onPressed:packs.length<=1?null:()=>setState(()=>packs.removeAt(i).dispose()),icon:const Icon(Icons.delete_outline,color:Colors.redAccent))]),Row(children:[Expanded(child:_input(packs[i].units,'Stock units',numeric:true,required:true)),const SizedBox(width:10),Expanded(child:_input(packs[i].price,'Price (₹)',numeric:true,required:true))]),const Divider(),SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('Online payment scratch offer'),value:packs[i].onlineEnabled,onChanged:busy?null:(v)=>setState(()=>packs[i].onlineEnabled=v)),if(packs[i].onlineEnabled)...[Row(children:[Expanded(child:_input(packs[i].onlineMinQuantity,'Min quantity',numeric:true)),const SizedBox(width:8),Expanded(child:_input(packs[i].onlineMinSpend,'Min spend ₹',numeric:true))]),_input(packs[i].onlineReward,'Online reward ₹',numeric:true,required:true)],SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('Cash / COD scratch offer'),subtitle:const Text('Cash order reward can be configured separately.'),value:packs[i].codEnabled,onChanged:busy?null:(v)=>setState(()=>packs[i].codEnabled=v)),if(packs[i].codEnabled)...[Row(children:[Expanded(child:_input(packs[i].codMinQuantity,'Min quantity',numeric:true)),const SizedBox(width:8),Expanded(child:_input(packs[i].codMinSpend,'Min spend ₹',numeric:true))]),_input(packs[i].codReward,'COD reward ₹',numeric:true,required:true)]])))],
+        Card(margin:const EdgeInsets.only(top:10), child:Padding(padding:const EdgeInsets.all(12), child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Row(children:[Expanded(child:_input(packs[i].name,'Package type / version',required:true)),IconButton(tooltip:'Remove package',onPressed:packs.length<=1?null:()=>setState(()=>packs.removeAt(i).dispose()),icon:const Icon(Icons.delete_outline,color:Colors.redAccent))]),Row(children:[Expanded(child:_input(packs[i].units,'Pack qty (optional)',numeric:true)),const SizedBox(width:10),Expanded(child:_input(packs[i].price,'Price (₹)',numeric:true,required:true))]),const Divider(),SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('Online payment scratch offer'),value:packs[i].onlineEnabled,onChanged:busy?null:(v)=>setState(()=>packs[i].onlineEnabled=v)),if(packs[i].onlineEnabled)...[Row(children:[Expanded(child:_input(packs[i].onlineMinQuantity,'Min quantity',numeric:true)),const SizedBox(width:8),Expanded(child:_input(packs[i].onlineMinSpend,'Min spend ₹',numeric:true))]),_input(packs[i].onlineReward,'Online reward ₹',numeric:true,required:true)],SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('Cash / COD scratch offer'),subtitle:const Text('Cash order reward can be configured separately.'),value:packs[i].codEnabled,onChanged:busy?null:(v)=>setState(()=>packs[i].codEnabled=v)),if(packs[i].codEnabled)...[Row(children:[Expanded(child:_input(packs[i].codMinQuantity,'Min quantity',numeric:true)),const SizedBox(width:8),Expanded(child:_input(packs[i].codMinSpend,'Min spend ₹',numeric:true))]),_input(packs[i].codReward,'COD reward ₹',numeric:true,required:true)]])))],
       if(error!=null) Padding(padding:const EdgeInsets.only(top:12),child:Text(error!,style:const TextStyle(color:Colors.red))),const SizedBox(height:20),FilledButton(onPressed:busy?null:save,child:busy?const SizedBox(width:20,height:20,child:CircularProgressIndicator(strokeWidth:2)):Text(widget.product==null?'Create product':'Save changes'))
     ])));
   Widget _input(TextEditingController c,String label,{bool numeric=false,bool required=false,int lines=1})=>TextFormField(controller:c,keyboardType:numeric?const TextInputType.numberWithOptions(decimal:true):TextInputType.text,maxLines:lines,validator:required?(v)=>v==null||v.trim().isEmpty?'$label is required':null:null,decoration:InputDecoration(labelText:label));
@@ -8011,52 +8437,136 @@ class _CouponPageState extends State<CouponPage> {
 class AdminManagementPage extends StatelessWidget {
   const AdminManagementPage({super.key});
   @override
-  Widget build(BuildContext context) =>
-      ListView(padding: const EdgeInsets.all(18), children: [
-        const Text('Management',
-            style: TextStyle(
-                fontSize: 24, fontWeight: FontWeight.w900, color: navy)),
-        const SizedBox(height: 6),
-        const Text(
-            'Review delivery-partner applications and manage seller accounts and purchases.'),
-        const SizedBox(height: 18),
+  Widget build(BuildContext context) {
+    void open(Widget page) =>
+        Navigator.push(context, MaterialPageRoute(builder: (_) => page));
+    Widget sectionHeader(String title, String caption) => Padding(
+          padding: const EdgeInsets.only(top: 18, bottom: 10),
+          child: Row(children: [
+            Container(
+              width: 5,
+              height: 22,
+              decoration: BoxDecoration(
+                  color: blue, borderRadius: BorderRadius.circular(4)),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title,
+                      style: const TextStyle(
+                          color: navy,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w900)),
+                  Text(caption,
+                      style:
+                          const TextStyle(color: Colors.black54, fontSize: 11)),
+                ],
+              ),
+            ),
+          ]),
+        );
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 30),
+      children: [
+        Container(
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(
+              colors: [Color(0xFF0A3DA8), Color(0xFF175BE0)],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
+            borderRadius: BorderRadius.circular(22),
+          ),
+          child: const Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Management Hub',
+                  style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 22,
+                      fontWeight: FontWeight.w900)),
+              SizedBox(height: 4),
+              Text(
+                'Categories, Suppliers / Farmhouse, Partners, Website SEO & Service Regions cleanly arranged in one place.',
+                style: TextStyle(color: Color(0xD9FFFFFF), fontSize: 12),
+              ),
+            ],
+          ),
+        ),
+        sectionHeader('Catalog & Offers', 'Dynamic shop tabs and promotions'),
         _ManagementCard(
-            icon: Icons.map_outlined,
-            title: 'State • district • block controls',
-            subtitle: 'Enable or disable registration locations',
-            onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute(
-                    builder: (_) => const AdminLocationSettingsPage()))),
-        const SizedBox(height: 12),
+          icon: Icons.category_rounded,
+          accent: const Color(0xFF0A68E8),
+          title: 'Product Categories',
+          subtitle: 'Pre-create Namkeen, Sweets, Murabba & more for Shop tabs',
+          onTap: () => open(const AdminCategoriesPage()),
+        ),
+        const SizedBox(height: 10),
         _ManagementCard(
-            icon: Icons.verified_user_outlined,
-            title: 'Account approvals',
-            subtitle: 'Approve or reject new seller and delivery applications',
-            onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute(
-                    builder: (_) => const AccountApprovalPage()))),
-        const SizedBox(height: 12),
+          icon: Icons.local_offer_rounded,
+          accent: const Color(0xFFB7791F),
+          title: 'Coupons & Scratch Rewards',
+          subtitle: 'Create discount coupons and scratch offer rules',
+          onTap: () => open(const CouponPage()),
+        ),
+        sectionHeader('Partners & Operations',
+            'Suppliers, farmhouse packing, delivery & retailer accounts'),
         _ManagementCard(
-            icon: Icons.local_shipping_outlined,
-            title: 'Delivery partners',
-            subtitle: 'Review requests and approve or reject access',
-            onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute(
-                    builder: (_) => const DeliveryApprovalPage()))),
-        const SizedBox(height: 12),
+          icon: Icons.factory_rounded,
+          accent: Colors.deepPurple.shade600,
+          title: 'Suppliers / Farmhouse',
+          subtitle:
+              'Create farmhouse accounts, assign categories & track packing',
+          onTap: () => open(const AdminSuppliersPage()),
+        ),
+        const SizedBox(height: 10),
         _ManagementCard(
-            icon: Icons.storefront_outlined,
-            title: 'Seller accounts & purchases',
-            subtitle:
-                'Seller count, order totals, purchase history and profile edits',
-            onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute(
-                    builder: (_) => const RetailerManagementPage()))),
-      ]);
+          icon: Icons.local_shipping_rounded,
+          accent: Colors.teal.shade700,
+          title: 'Delivery Partners',
+          subtitle: 'Approve delivery riders, view stats and manage access',
+          onTap: () => open(const DeliveryApprovalPage()),
+        ),
+        const SizedBox(height: 10),
+        _ManagementCard(
+          icon: Icons.storefront_rounded,
+          accent: Colors.indigo.shade700,
+          title: 'Seller Accounts & Purchases',
+          subtitle: 'Retailer profiles, order totals and purchase history',
+          onTap: () => open(const RetailerManagementPage()),
+        ),
+        const SizedBox(height: 10),
+        _ManagementCard(
+          icon: Icons.verified_user_rounded,
+          accent: Colors.green.shade700,
+          title: 'Account Approvals',
+          subtitle: 'Approve or reject new seller & delivery applications',
+          onTap: () => open(const AccountApprovalPage()),
+        ),
+        sectionHeader('Website SEO & Service Regions',
+            'Samastipur search ranking, FSSAI details & areas'),
+        _ManagementCard(
+          icon: Icons.travel_explore_rounded,
+          accent: Colors.deepOrange.shade700,
+          title: 'Website SEO Manager',
+          subtitle:
+              'Per-page meta tags, Samastipur keywords & S.S Food FSSAI info',
+          onTap: () => open(const AdminSeoPage()),
+        ),
+        const SizedBox(height: 10),
+        _ManagementCard(
+          icon: Icons.map_rounded,
+          accent: Colors.blueGrey.shade700,
+          title: 'Service Locations',
+          subtitle: 'Enable or disable State, District & Block registration areas',
+          onTap: () => open(const AdminLocationSettingsPage()),
+        ),
+      ],
+    );
+  }
 }
 
 class AdminLocationSettingsPage extends StatefulWidget {
@@ -8274,22 +8784,36 @@ class _ManagementCard extends StatelessWidget {
       {required this.icon,
       required this.title,
       required this.subtitle,
-      required this.onTap});
+      required this.onTap,
+      this.accent = blue});
   final IconData icon;
   final String title, subtitle;
   final VoidCallback onTap;
+  final Color accent;
   @override
   Widget build(BuildContext context) => Card(
+      elevation: 1.5,
+      shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: const BorderSide(color: Color(0xFFE3ECFA))),
       child: ListTile(
-          contentPadding: const EdgeInsets.all(16),
-          leading: CircleAvatar(
-              backgroundColor: blue.withOpacity(.1),
-              child: Icon(icon, color: blue)),
-          title:
-              Text(title, style: const TextStyle(fontWeight: FontWeight.w800)),
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          leading: Container(
+              width: 46,
+              height: 46,
+              decoration: BoxDecoration(
+                  color: accent.withOpacity(.12),
+                  borderRadius: BorderRadius.circular(14)),
+              child: Icon(icon, color: accent)),
+          title: Text(title,
+              style: const TextStyle(
+                  color: navy, fontWeight: FontWeight.w800, fontSize: 15)),
           subtitle: Padding(
-              padding: const EdgeInsets.only(top: 5), child: Text(subtitle)),
-          trailing: const Icon(Icons.chevron_right),
+              padding: const EdgeInsets.only(top: 3),
+              child: Text(subtitle,
+                  style: const TextStyle(fontSize: 12, color: Colors.black54))),
+          trailing: Icon(Icons.chevron_right_rounded, color: accent),
           onTap: onTap));
 }
 

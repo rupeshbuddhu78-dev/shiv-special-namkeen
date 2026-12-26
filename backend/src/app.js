@@ -12,11 +12,12 @@ import { v2 as cloudinary } from 'cloudinary';
 import { createHash, randomBytes } from 'node:crypto';
 import DEFAULT_LOCATIONS from '../data/default-locations.json' with { type: 'json' };
 import { z } from 'zod';
-import { User, Product, Order, OtpChallenge, Coupon, AppSetting, ScratchCoupon, Notification, FinancialTransaction } from './models.js';
+import { User, Category, Product, Order, OtpChallenge, Coupon, AppSetting, ScratchCoupon, Notification, FinancialTransaction } from './models.js';
 import { auth, allow, hash, compare, token } from './auth.js';
 import { config } from './config.js';
 import { cashfreeCredentialsPresent } from './cashfree-config.js';
-import { notifyCashCollected, notifyAdminsOfNewOrder, notifyAdminsOfOrderUpdate, notifyAdminsOfReturnUpdate, notifyDeliveryAgent, notifyPickupAgentOfReturn, notifyRetailerOfOrderUpdate, notifyCustomerOfReturnUpdate, notifyAdminsOfRefundEvent, registerDevice, unregisterDevice } from './notifications.js';
+import { notifyCashCollected, notifyAdminsOfNewOrder, notifyAdminsOfOrderUpdate, notifyAdminsOfReturnUpdate, notifyDeliveryAgent, notifyPickupAgentOfReturn, notifySupplierOfPackingOrder, notifyAdminsOfSupplierPacked, notifyRetailerOfOrderUpdate, notifyCustomerOfReturnUpdate, notifyAdminsOfRefundEvent, registerDevice, unregisterDevice } from './notifications.js';
+import { getSeoSettings, saveSeoSettings, renderSeoPage, buildRobotsTxt, buildSitemapXml } from './seo.js';
 import { createOrderNumber } from './order-number.js';
 import { scratchOfferForPayment } from './scratch-offers.js';
 import { createOtpSendHandler } from './otp-send-handler.js';
@@ -42,6 +43,8 @@ export const SERVICE_AREAS = SAMASTIPUR_SERVICE_AREAS;
 const serviceAreaSchema = z.string().trim().min(1).max(100);
 app.set('trust proxy', 1);
 app.use(helmet({
+  referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
+  crossOriginResourcePolicy: { policy: 'cross-origin' },
   contentSecurityPolicy: {
     directives: {
       defaultSrc: ["'self'"],
@@ -68,7 +71,66 @@ app.use('/api/webhooks', cashfreeWebhookRouter);
 app.use(express.json({ limit: '8mb' }));
 app.use(rateLimit({ windowMs: 60_000, limit: 120 }));
 
+// Strip MongoDB operator keys ($..., keys containing .) from user input to
+// prevent NoSQL operator injection across JSON bodies and query strings.
+const escapeRegex = (value) => String(value ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const isObjectId = (value) => /^[a-f\d]{24}$/i.test(String(value || ''));
+const slugifyCategory = (value) => String(value || '')
+  .trim()
+  .toLowerCase()
+  .replace(/[^a-z0-9]+/g, '-')
+  .replace(/^-+|-+$/g, '');
+
+function stripUnsafeKeys(value) {
+  if (!value || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) value[i] = stripUnsafeKeys(value[i]);
+    return value;
+  }
+  for (const key of Object.keys(value)) {
+    if (key.startsWith('$') || key.includes('.') || key === '__proto__' || key === 'constructor' || key === 'prototype') {
+      delete value[key];
+    } else {
+      value[key] = stripUnsafeKeys(value[key]);
+    }
+  }
+  return value;
+}
+app.use((req, _, next) => {
+  if (req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) stripUnsafeKeys(req.body);
+  if (req.query && typeof req.query === 'object') stripUnsafeKeys(req.query);
+  next();
+});
+
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../web');
+
+const serveSeoHtml = (filename, pageKey) => async (_, res) => {
+  try {
+    const html = await renderSeoPage(webRoot, filename, pageKey);
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(html);
+  } catch {
+    res.sendFile(path.join(webRoot, filename));
+  }
+};
+app.get('/robots.txt', async (_, res) => {
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+  res.send(await buildRobotsTxt());
+});
+app.get('/sitemap.xml', async (_, res) => {
+  res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+  res.send(await buildSitemapXml());
+});
+app.get('/', serveSeoHtml('index.html', 'home'));
+app.get('/index.html', serveSeoHtml('index.html', 'home'));
+app.get('/privacy.html', serveSeoHtml('privacy.html', 'privacy'));
+app.get('/delete-account', serveSeoHtml('account-deletion.html', 'account-deletion'));
+app.get('/account-deletion.html', serveSeoHtml('account-deletion.html', 'account-deletion'));
+app.get('/account.html', serveSeoHtml('account.html', 'account'));
+app.get('/orders.html', serveSeoHtml('orders.html', 'orders'));
+app.get('/coupons.html', serveSeoHtml('coupons.html', 'coupons'));
+app.get('/supplier', (_, res) => res.redirect('/supplier.html'));
+
 app.use(express.static(webRoot, { index: false }));
 
 const cloudinaryConfigured = () => Boolean(
@@ -88,8 +150,15 @@ const cloudinaryUrl = z.string().url().refine(
 
 adminWeb(app);
 app.get('/admin', (_,res)=>res.redirect('/admin.html'));
-app.get('/delete-account', (_, res) => res.sendFile(path.join(webRoot, 'account-deletion.html')));
-app.get('/', (_, res) => res.sendFile(path.join(webRoot, 'index.html')));
+app.get('/api/seo/public', async (_, res) => res.json(await getSeoSettings()));
+app.get('/api/admin/seo', auth, allow('admin'), async (_, res) => res.json(await getSeoSettings()));
+app.put('/api/admin/seo', auth, allow('admin'), async (req, res) => {
+  try {
+    res.json(await saveSeoSettings(req.body || {}));
+  } catch (error) {
+    res.status(400).json({ error: error.message || 'Invalid SEO settings' });
+  }
+});
 const cashfreeConfigured = () => cashfreeCredentialsPresent(config.cashfree.environment, config.cashfree.appId, config.cashfree.secretKey);
 app.get('/health', (_, res) => res.json({ ok: true, name: 'Shiv Special API', version: '1.3.0', imageStorage: cloudinaryConfigured() ? 'cloudinary' : 'not-configured', cashfree: cashfreeConfigured() ? `${config.cashfree.environment}-configured` : 'not-configured', payments: { webhook: config.payments.webhookSecret ? 'webhook-configured' : 'webhook-not-configured', worker: reconciliationState() }, otp: twoFactorConfigured() ? '2factor-configured' : 'not-configured' }));
 app.get('/api/payments/config', auth, allow('retailer', 'customer'), (_, res) => res.json({ enabled: cashfreeConfigured(), environment: config.cashfree.environment }));
@@ -101,6 +170,8 @@ const profile = (user) => ({
   address: user.address || '',
   avatarUrl: user.avatarUrl || '',
   role: user.role,
+  categories: Array.isArray(user.categories) ? user.categories : [],
+  factoryName: user.factoryName || '',
   area: user.area || '',
   city: user.city || '', state: user.state || '', district: user.district || '', block: user.block || '',
   latitude: user.latitude ?? null,
@@ -121,7 +192,7 @@ const locationSchema = z.object({ latitude: z.number().finite().min(-90).max(90)
 const registrationSchema = z.object({
   name: z.string().trim().min(2), phone: phoneSchema, phoneVerificationToken: z.string().min(32), address: z.string().max(1000).optional(),
   password: z.string().min(6), avatarUrl: cloudinaryUrl.or(z.literal('')).optional(), city:z.string().trim().max(100).optional(), area: serviceAreaSchema.optional(), state: z.string().trim().min(2).max(80).optional(), district: z.string().trim().min(2).max(100).optional(), block: z.string().trim().min(2).max(100).optional(),
-  latitude: z.number().finite().min(-90).max(90).optional(), longitude: z.number().finite().min(-90).max(90).optional(),
+  latitude: z.number().finite().min(-90).max(90).optional(), longitude: z.number().finite().min(-180).max(180).optional(),
   location: locationSchema.optional(), role: z.enum(['retailer', 'customer', 'delivery']).default('retailer'),
 }).superRefine((value, ctx) => {
   if ((value.latitude === undefined) !== (value.longitude === undefined) && !value.location) ctx.addIssue({ code: 'custom', message: 'latitude and longitude must be provided together', path: ['location'] });
@@ -142,7 +213,23 @@ export const adminAccountUpdateSchema = profileUpdateSchema.extend({
 export const adminRetailerUpdateSchema = adminAccountUpdateSchema;
 export const accountStatusSchema = z.enum(['active', 'suspended']);
 
-app.post('/api/auth/register', async (req, res) => {
+const authLoginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 25,
+  skipSuccessfulRequests: true,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  message: { error: 'Too many failed login attempts. Please try again in 15 minutes.' },
+});
+const authRegisterLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 15,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  message: { error: 'Too many registration attempts. Please try again in 15 minutes.' },
+});
+
+app.post('/api/auth/register', authRegisterLimiter, async (req, res) => {
   try {
     const body = registrationSchema.parse(req.body);
     const settings = await AppSetting.findOne({ key: 'locations' }).lean();
@@ -161,7 +248,22 @@ app.post('/api/auth/register', async (req, res) => {
     );
     if (!verifiedPhone) return res.status(403).json({ error: 'Please verify your phone with a new OTP before creating an account' });
     const location = body.location || (body.latitude !== undefined ? { latitude: body.latitude, longitude: body.longitude } : {});
-    const user = await User.create({ ...body, ...location, passwordHash: await hash(body.password), approvalStatus: ['retailer', 'delivery'].includes(body.role) ? 'pending' : 'approved', locationUpdatedAt: location.latitude !== undefined ? new Date() : undefined });
+    const user = await User.create({
+      name: body.name,
+      phone: body.phone,
+      address: body.address || '',
+      avatarUrl: body.avatarUrl || '',
+      city: body.city || '',
+      area: body.area || '',
+      state: body.state || '',
+      district: body.district || '',
+      block: body.block || '',
+      role: body.role,
+      ...location,
+      passwordHash: await hash(body.password),
+      approvalStatus: ['retailer', 'delivery'].includes(body.role) ? 'pending' : 'approved',
+      locationUpdatedAt: location.latitude !== undefined ? new Date() : undefined,
+    });
     res.status(201).json({ token: token(user), user: profile(user) });
   } catch (error) {
     if (error?.code === 11000) return res.status(409).json({ error: 'Phone number is already in use' });
@@ -169,7 +271,7 @@ app.post('/api/auth/register', async (req, res) => {
   }
 });
 
-app.post('/api/auth/login', async (req, res) => {
+app.post('/api/auth/login', authLoginLimiter, async (req, res) => {
   const { phone, password } = req.body || {};
   if (typeof phone !== 'string' || typeof password !== 'string') return res.status(400).json({ error: 'phone and password are required' });
   let normalizedPhone;
@@ -278,7 +380,7 @@ app.post('/api/auth/logout', auth, async (req, res) => {
   await User.updateOne({ _id: req.user.sub }, { $inc: { sessionVersion: 1 }, $set: { fcmTokens: [] } });
   res.json({ ok: true });
 });
-app.put('/api/notifications/token', auth, allow('admin', 'retailer', 'customer', 'delivery'), async (req, res) => {
+app.put('/api/notifications/token', auth, allow('admin', 'retailer', 'customer', 'delivery', 'supplier'), async (req, res) => {
   try {
     const deviceToken = z.string().trim().min(20).max(8192).parse(req.body?.token);
     await registerDevice(req.user.sub, deviceToken);
@@ -287,7 +389,7 @@ app.put('/api/notifications/token', auth, allow('admin', 'retailer', 'customer',
     res.status(400).json({ error: error.message });
   }
 });
-app.delete('/api/notifications/token', auth, allow('admin', 'retailer', 'customer', 'delivery'), async (req, res) => {
+app.delete('/api/notifications/token', auth, allow('admin', 'retailer', 'customer', 'delivery', 'supplier'), async (req, res) => {
   try {
     const deviceToken = z.string().trim().min(20).max(8192).parse(req.body?.token);
     await unregisterDevice(req.user.sub, deviceToken);
@@ -329,6 +431,7 @@ app.get('/api/notifications/unread-count', auth, async (req, res) => {
 });
 
 app.patch('/api/notifications/:id/read', auth, async (req, res) => {
+  if (!isObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid notification ID' });
   const updated = await Notification.findOneAndUpdate(
     { _id: req.params.id, recipient: req.user.sub, readAt: null },
     { $set: { readAt: new Date() } },
@@ -698,12 +801,22 @@ const customerAvatarLimit = rateLimit({
   skip: req => req.user.role !== 'customer',
   message: { error: 'Too many photo uploads. Try again in one minute.' },
 });
-app.post('/api/uploads/image', auth, allow('admin', 'retailer', 'customer'), customerAvatarLimit, (req, res) => {
+function isValidImageBuffer(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 12) return false;
+  const isJpeg = buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  const isPng = buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+  const isWebp = buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP';
+  return isJpeg || isPng || isWebp;
+}
+app.post('/api/uploads/image', auth, allow('admin', 'retailer', 'customer', 'supplier'), customerAvatarLimit, (req, res) => {
   upload.single('image')(req, res, (error) => {
     if (error) return res.status(error.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({ error: error.code === 'LIMIT_FILE_SIZE' ? 'Image must be 5MB or smaller' : error.message || 'Upload exactly one JPG, JPEG, PNG, or WebP image', code: error.code || 'UPLOAD_INVALID' });
     if (!req.file) return res.status(400).json({ error: 'A JPG, JPEG, PNG, or WebP image is required' });
-    if (req.user.role === 'customer' && req.body?.folder !== 'profiles') {
-      return res.status(403).json({ error: 'Customers can only upload profile photos' });
+    if (!isValidImageBuffer(req.file.buffer)) {
+      return res.status(400).json({ error: 'Invalid image file signature. Upload a genuine JPG, PNG, or WebP image.', code: 'INVALID_IMAGE_SIGNATURE' });
+    }
+    if (['customer', 'supplier'].includes(req.user.role) && req.body?.folder !== 'profiles') {
+      return res.status(403).json({ error: 'Only profile photos can be uploaded for this account' });
     }
     if (!cloudinaryConfigured()) return res.status(503).json({ error: 'Cloudinary image storage is not configured on the server' });
     const folder = req.body?.folder === 'profiles' ? 'profiles' : 'products';
@@ -791,10 +904,301 @@ const productSchema = z.object({
   packaging: z.array(packageSchema).min(1),
 });
 
-app.get('/api/products/public', async (_, res) => {
+// ---------------------------------------------------------------------------
+// Dynamic Categories (public read, admin CRUD). Legacy Product.category names
+// are automatically merged so existing products always appear under a tab.
+// ---------------------------------------------------------------------------
+const categoryInputSchema = z.object({
+  name: z.string().trim().min(2, 'Category name must be at least 2 characters').max(80),
+  description: z.string().trim().max(240).default(''),
+  sortOrder: z.coerce.number().int().min(0).max(9999).default(0),
+  active: z.boolean().default(true),
+});
+
+async function listMergedCategories({ includeInactive = false, audience = '' } = {}) {
+  const productFilter = { active: true };
+  if (audience === 'customer') productFilter.audience = { $in: ['customer', 'both'] };
+  else if (audience === 'retailer') productFilter.$or = [{ audience: 'retailer' }, { audience: 'both' }, { audience: { $exists: false } }];
+  const [saved, productCounts] = await Promise.all([
+    Category.find(includeInactive ? {} : { active: true }).sort({ sortOrder: 1, name: 1 }).lean(),
+    Product.aggregate([
+      { $match: productFilter },
+      { $group: { _id: { $trim: { input: { $ifNull: ['$category', ''] } } }, count: { $sum: 1 } } },
+    ]),
+  ]);
+  const countBySlug = new Map();
+  const legacyNames = new Map();
+  for (const entry of productCounts) {
+    const raw = String(entry._id || '').trim();
+    if (!raw) continue;
+    const slug = slugifyCategory(raw);
+    if (!slug) continue;
+    countBySlug.set(slug, (countBySlug.get(slug) || 0) + entry.count);
+    if (!legacyNames.has(slug)) legacyNames.set(slug, raw);
+  }
+  const seen = new Set();
+  const items = saved.map((cat) => {
+    seen.add(cat.slug);
+    return {
+      id: cat._id.toString(),
+      name: cat.name,
+      slug: cat.slug,
+      description: cat.description || '',
+      sortOrder: Number(cat.sortOrder || 0),
+      active: cat.active !== false,
+      productCount: countBySlug.get(cat.slug) || 0,
+      managed: true,
+    };
+  });
+  for (const [slug, name] of legacyNames) {
+    if (seen.has(slug)) continue;
+    items.push({
+      id: '',
+      name,
+      slug,
+      description: '',
+      sortOrder: 999,
+      active: true,
+      productCount: countBySlug.get(slug) || 0,
+      managed: false,
+    });
+  }
+  return items;
+}
+
+app.get('/api/categories', async (req, res) => {
+  const audience = `${req.query.audience || ''}`.trim().toLowerCase();
+  const items = await listMergedCategories({ includeInactive: false, audience });
+  res.json({ categories: items });
+});
+
+app.get('/api/admin/categories', auth, allow('admin'), async (_, res) => {
+  const items = await listMergedCategories({ includeInactive: true });
+  res.json({ categories: items });
+});
+
+app.post('/api/admin/categories', auth, allow('admin'), async (req, res) => {
+  try {
+    const body = categoryInputSchema.parse(req.body);
+    const slug = slugifyCategory(body.name);
+    if (!slug) return res.status(400).json({ error: 'Enter a valid category name' });
+    const created = await Category.create({ ...body, slug });
+    res.status(201).json({
+      id: created._id.toString(),
+      name: created.name,
+      slug: created.slug,
+      description: created.description || '',
+      sortOrder: created.sortOrder,
+      active: created.active,
+      managed: true,
+    });
+  } catch (error) {
+    if (error?.code === 11000) return res.status(409).json({ error: 'A category with this name already exists' });
+    res.status(400).json({ error: error.message });
+  }
+});
+
+app.patch('/api/admin/categories/:id', auth, allow('admin'), async (req, res) => {
+  if (!isObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid category ID' });
+  try {
+    const body = categoryInputSchema.partial().parse(req.body);
+    const existing = await Category.findById(req.params.id);
+    if (!existing) return res.status(404).json({ error: 'Category not found' });
+    const oldName = existing.name;
+    if (body.name) {
+      const nextSlug = slugifyCategory(body.name);
+      if (!nextSlug) return res.status(400).json({ error: 'Enter a valid category name' });
+      existing.name = body.name;
+      existing.slug = nextSlug;
+    }
+    if (body.description !== undefined) existing.description = body.description;
+    if (body.sortOrder !== undefined) existing.sortOrder = body.sortOrder;
+    if (body.active !== undefined) existing.active = body.active;
+    await existing.save();
+    if (body.name && oldName !== existing.name) {
+      const oldRegex = new RegExp(`^${escapeRegex(oldName)}$`, 'i');
+      await Promise.all([
+        Product.updateMany({ category: oldRegex }, { $set: { category: existing.name } }),
+        User.updateMany({ role: 'supplier', categories: oldName }, { $set: { 'categories.$[c]': existing.name } }, { arrayFilters: [{ c: oldName }] }),
+      ]);
+    }
+    res.json({
+      id: existing._id.toString(),
+      name: existing.name,
+      slug: existing.slug,
+      description: existing.description || '',
+      sortOrder: existing.sortOrder,
+      active: existing.active,
+      managed: true,
+    });
+  } catch (error) {
+    if (error?.code === 11000) return res.status(409).json({ error: 'A category with this name already exists' });
+    res.status(400).json({ error: error.message });
+  }
+});
+
+app.delete('/api/admin/categories/:id', auth, allow('admin'), async (req, res) => {
+  if (!isObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid category ID' });
+  const deleted = await Category.findByIdAndDelete(req.params.id);
+  if (!deleted) return res.status(404).json({ error: 'Category not found' });
+  res.json({ ok: true, id: deleted._id.toString(), name: deleted.name });
+});
+
+// ---------------------------------------------------------------------------
+// Admin-only Supplier / Farmhouse account management. Suppliers cannot
+// self-register; Admin creates their account with phone, password, name,
+// address, optional factory/farmhouse name and supplied categories.
+// ---------------------------------------------------------------------------
+const supplierCreateSchema = z.object({
+  name: z.string().trim().min(2, 'Supplier name is required').max(120),
+  phone: phoneSchema,
+  password: z.string().min(6, 'Password must be at least 6 characters').max(200),
+  address: z.string().trim().min(2, 'Address is required').max(1000),
+  factoryName: z.string().trim().max(140).optional().default(''),
+  city: z.string().trim().max(100).optional().default(''),
+  area: z.string().trim().max(100).optional().default(''),
+  categories: z.array(z.string().trim().min(1).max(80)).max(50).optional().default([]),
+  avatarUrl: cloudinaryUrl.or(z.literal('')).optional().default(''),
+}).strict();
+
+const supplierUpdateSchema = z.object({
+  name: z.string().trim().min(2).max(120).optional(),
+  phone: phoneSchema.optional(),
+  password: z.string().min(6).max(200).optional(),
+  address: z.string().trim().min(2).max(1000).optional(),
+  factoryName: z.string().trim().max(140).optional(),
+  city: z.string().trim().max(100).optional(),
+  area: z.string().trim().max(100).optional(),
+  categories: z.array(z.string().trim().min(1).max(80)).max(50).optional(),
+  avatarUrl: cloudinaryUrl.or(z.literal('')).optional(),
+}).strict();
+
+app.get('/api/admin/suppliers', auth, allow('admin'), async (req, res) => {
+  const filter = { role: 'supplier', accountStatus: { $ne: 'deleted' } };
+  const search = `${req.query.search || ''}`.trim();
+  const category = `${req.query.category || ''}`.trim();
+  if (search) {
+    const re = new RegExp(escapeRegex(search), 'i');
+    filter.$or = [{ name: re }, { phone: re }, { address: re }, { factoryName: re }, { categories: re }];
+  }
+  if (category) {
+    filter.categories = new RegExp(`^${escapeRegex(category)}$`, 'i');
+  }
+  const accounts = await User.find(filter).select(deliveryProjection).sort({ createdAt: -1 }).lean();
+  const ids = accounts.map((a) => a._id);
+  const stats = ids.length ? await Order.aggregate([
+    { $match: { supplier: { $in: ids }, status: { $ne: 'payment_pending' } } },
+    { $group: {
+      _id: '$supplier',
+      totalAssigned: { $sum: 1 },
+      pendingPacking: { $sum: { $cond: [{ $eq: ['$status', 'packing_assigned'] }, 1, 0] } },
+      packedCount: { $sum: { $cond: [{ $in: ['$status', ['packed', 'assigned', 'dispatched', 'delivered']] }, 1, 0] } },
+    } },
+  ]) : [];
+  const byId = new Map(stats.map((s) => [String(s._id), s]));
+  const suppliers = accounts.map((a) => {
+    const s = byId.get(String(a._id)) || {};
+    return {
+      ...profile(a),
+      totalAssigned: s.totalAssigned || 0,
+      pendingPacking: s.pendingPacking || 0,
+      packedCount: s.packedCount || 0,
+    };
+  });
+  res.json({ suppliers, count: suppliers.length });
+});
+
+app.post('/api/admin/suppliers', auth, allow('admin'), async (req, res) => {
+  try {
+    const body = supplierCreateSchema.parse(req.body);
+    const uniqueCats = [...new Set(body.categories.map((c) => c.trim()).filter(Boolean))];
+    const user = await User.create({
+      name: body.name,
+      phone: body.phone,
+      address: body.address,
+      factoryName: body.factoryName,
+      city: body.city,
+      area: body.area,
+      categories: uniqueCats,
+      avatarUrl: body.avatarUrl,
+      passwordHash: await hash(body.password),
+      role: 'supplier',
+      approvalStatus: 'approved',
+      accountStatus: 'active',
+    });
+    res.status(201).json(profile(user));
+  } catch (error) {
+    if (error?.code === 11000) return res.status(409).json({ error: 'Phone number is already in use' });
+    res.status(400).json({ error: error.message });
+  }
+});
+
+app.patch('/api/admin/suppliers/:id', auth, allow('admin'), async (req, res) => {
+  if (!isObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid supplier ID' });
+  try {
+    const body = supplierUpdateSchema.parse(req.body);
+    const account = await User.findOne({ _id: req.params.id, role: 'supplier', accountStatus: { $ne: 'deleted' } });
+    if (!account) return res.status(404).json({ error: 'Supplier account not found' });
+    if (body.name !== undefined) account.name = body.name;
+    if (body.phone !== undefined) account.phone = body.phone;
+    if (body.address !== undefined) account.address = body.address;
+    if (body.factoryName !== undefined) account.factoryName = body.factoryName;
+    if (body.city !== undefined) account.city = body.city;
+    if (body.area !== undefined) account.area = body.area;
+    if (body.avatarUrl !== undefined) account.avatarUrl = body.avatarUrl;
+    if (body.categories !== undefined) account.categories = [...new Set(body.categories.map((c) => c.trim()).filter(Boolean))];
+    if (body.password) {
+      account.passwordHash = await hash(body.password);
+      account.sessionVersion = (account.sessionVersion || 0) + 1;
+    }
+    await account.save();
+    res.json(profile(account));
+  } catch (error) {
+    if (error?.code === 11000) return res.status(409).json({ error: 'Phone number is already in use' });
+    res.status(400).json({ error: error.message });
+  }
+});
+
+app.patch('/api/admin/suppliers/:id/status', auth, allow('admin'), async (req, res) => {
+  if (!isObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid supplier ID' });
+  try {
+    const { accountStatus } = z.object({ accountStatus: accountStatusSchema }).strict().parse(req.body);
+    const account = await User.findOneAndUpdate(
+      { _id: req.params.id, role: 'supplier', accountStatus: { $ne: 'deleted' } },
+      { $set: { accountStatus }, $inc: { sessionVersion: 1 }, $unset: { fcmTokens: 1 } },
+      { returnDocument: 'after', runValidators: true },
+    );
+    if (!account) return res.status(404).json({ error: 'Supplier account not found' });
+    res.json(profile(account));
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+app.delete('/api/admin/suppliers/:id', auth, allow('admin'), async (req, res) => {
+  if (!isObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid supplier ID' });
+  const account = await User.findOneAndUpdate(
+    { _id: req.params.id, role: 'supplier', accountStatus: { $ne: 'deleted' } },
+    { $set: { accountStatus: 'deleted', fcmTokens: [] }, $inc: { sessionVersion: 1 } },
+    { returnDocument: 'after' },
+  );
+  if (!account) return res.status(404).json({ error: 'Supplier account not found' });
+  await Order.updateMany(
+    { supplier: account._id, status: 'packing_assigned' },
+    { $set: { supplier: null, status: 'confirmed' } },
+  );
+  res.json({ ok: true, account: profile(account), message: 'Supplier deactivated; completed packing history is retained.' });
+});
+
+app.get('/api/products/public', async (req, res) => {
   // Guests and the public storefront only see the customer catalogue.
   // Seller / retailer catalogue products appear after a retailer signs in.
-  const products = await Product.find({ active: true, audience: { $in: ['customer', 'both'] } }).select('-stockUnits -wholesalePricePaise -deals.retailer').sort({ name: 1 }).lean();
+  const filter = { active: true, audience: { $in: ['customer', 'both'] } };
+  const category = `${req.query.category || ''}`.trim();
+  if (category && category.toLowerCase() !== 'all') {
+    filter.category = { $regex: `^${escapeRegex(category)}$`, $options: 'i' };
+  }
+  const products = await Product.find(filter).select('-stockUnits -wholesalePricePaise -deals.retailer').sort({ name: 1 }).lean();
   res.json(products);
 });
 
@@ -804,12 +1208,19 @@ app.get('/api/products', auth, allow('admin', 'retailer', 'customer'), async (re
   const filter = { active: true };
   const audience = `${req.query.audience || ''}`.trim();
   const search = `${req.query.search || ''}`.trim();
+  const category = `${req.query.category || ''}`.trim();
   const minPrice = Number.parseInt(`${req.query.minPricePaise || ''}`, 10);
   const maxPrice = Number.parseInt(`${req.query.maxPricePaise || ''}`, 10);
   if (req.user.role === 'retailer') filter.$or = [{ audience: 'retailer' }, { audience: 'both' }, { audience: { $exists: false } }];
   else if (req.user.role === 'customer') filter.audience = { $in: ['customer', 'both'] };
   else if (['customer', 'retailer'].includes(audience)) filter.audience = { $in: [audience, 'both'] };
-  if (search) filter.$and = [{ $or: [{ name: { $regex: search, $options: 'i' } }, { category: { $regex: search, $options: 'i' } }] }];
+  if (category && category.toLowerCase() !== 'all') {
+    filter.category = { $regex: `^${escapeRegex(category)}$`, $options: 'i' };
+  }
+  if (search) {
+    const safeSearch = escapeRegex(search);
+    filter.$and = [{ $or: [{ name: { $regex: safeSearch, $options: 'i' } }, { category: { $regex: safeSearch, $options: 'i' } }] }];
+  }
   if (Number.isInteger(minPrice) || Number.isInteger(maxPrice)) {
     filter.mrpPaise = {};
     if (Number.isInteger(minPrice)) filter.mrpPaise.$gte = minPrice;
@@ -839,6 +1250,7 @@ app.post('/api/products', auth, allow('admin'), async (req, res) => {
   }
 });
 app.patch('/api/products/:id', auth, allow('admin'), async (req, res) => {
+  if (!isObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid product ID' });
   try {
     const body = productSchema.partial().strict().parse(req.body);
     const before = await Product.findOne({ _id: req.params.id, active: true }).lean();
@@ -858,6 +1270,7 @@ app.patch('/api/products/:id', auth, allow('admin'), async (req, res) => {
   }
 });
 app.delete('/api/products/:id', auth, allow('admin'), async (req, res) => {
+  if (!isObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid product ID' });
   const product = await Product.findByIdAndDelete(req.params.id);
   if (!product) return res.status(404).json({ error: 'Product not found' });
   await destroyCloudinaryUrls(product.imageUrls?.length ? product.imageUrls : (product.imageUrl ? [product.imageUrl] : []));
@@ -874,29 +1287,31 @@ app.put('/api/admin/scratch-coupon-rule', auth, allow('admin'), async (req, res)
 app.get('/api/admin/coupons', auth, allow('admin'), async (_, res) => res.json({ coupons: (await Coupon.find().sort({ createdAt: -1 }).lean()).map(couponPublic) }));
 const scratchAdminPublic = (coupon) => ({ ...scratchPublic(coupon), retailer: coupon.retailer?.name || coupon.retailer?.phone || `${coupon.retailer || ''}`, sourceOrder: coupon.sourceOrder?.orderNo || `${coupon.sourceOrder || ''}`, usedAt: coupon.usedAt, reservedOrder: coupon.reservedOrder });
 app.get('/api/admin/scratch-coupons', auth, allow('admin'), async (_, res) => { const rows = await ScratchCoupon.find().populate('retailer', 'name phone').populate('sourceOrder', 'orderNo').sort({ createdAt: -1 }).lean(); res.json({ coupons: rows.map(scratchAdminPublic) }); });
-app.patch('/api/admin/scratch-coupons/:id', auth, allow('admin'), async (req, res) => { try { const body = z.object({ discountPaise: z.number().int().positive(), minOrderPaise: z.number().int().nonnegative() }).partial().parse(req.body); const coupon = await ScratchCoupon.findByIdAndUpdate(req.params.id, body, { returnDocument: 'after', runValidators: true }).populate('retailer', 'name phone').populate('sourceOrder', 'orderNo'); if (!coupon) return res.status(404).json({ error: 'Scratch coupon not found' }); res.json(scratchAdminPublic(coupon.toObject())); } catch (e) { res.status(400).json({ error: e.message }); } });
-app.delete('/api/admin/scratch-coupons/:id', auth, allow('admin'), async (req, res) => { const coupon = await ScratchCoupon.findByIdAndDelete(req.params.id); if (!coupon) return res.status(404).json({ error: 'Scratch coupon not found' }); res.json({ ok: true }); });
+app.patch('/api/admin/scratch-coupons/:id', auth, allow('admin'), async (req, res) => { if (!isObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid coupon ID' }); try { const body = z.object({ discountPaise: z.number().int().positive(), minOrderPaise: z.number().int().nonnegative() }).partial().parse(req.body); const coupon = await ScratchCoupon.findByIdAndUpdate(req.params.id, body, { returnDocument: 'after', runValidators: true }).populate('retailer', 'name phone').populate('sourceOrder', 'orderNo'); if (!coupon) return res.status(404).json({ error: 'Scratch coupon not found' }); res.json(scratchAdminPublic(coupon.toObject())); } catch (e) { res.status(400).json({ error: e.message }); } });
+app.delete('/api/admin/scratch-coupons/:id', auth, allow('admin'), async (req, res) => { if (!isObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid coupon ID' }); const coupon = await ScratchCoupon.findByIdAndDelete(req.params.id); if (!coupon) return res.status(404).json({ error: 'Scratch coupon not found' }); res.json({ ok: true }); });
 app.post('/api/admin/coupons', auth, allow('admin'), async (req, res) => { try { const body = couponInput.parse(req.body); const coupon = await Coupon.create({ ...body, code: body.code.toUpperCase() }); res.status(201).json(couponPublic(coupon.toObject())); } catch (error) { res.status(400).json({ error: error.message }); } });
-app.patch('/api/admin/coupons/:id', auth, allow('admin'), async (req, res) => { try { const body = couponFields.partial().parse(req.body); if (body.code) body.code = body.code.toUpperCase(); if (body.startsAt && body.endsAt && body.endsAt <= body.startsAt) return res.status(400).json({ error: 'End date must be after start date' }); const coupon = await Coupon.findByIdAndUpdate(req.params.id, body, { returnDocument: 'after', runValidators: true }); if (!coupon) return res.status(404).json({ error: 'Coupon not found' }); res.json(couponPublic(coupon.toObject())); } catch (error) { res.status(400).json({ error: error.message }); } });
-app.delete('/api/admin/coupons/:id', auth, allow('admin'), async (req, res) => { const coupon = await Coupon.findByIdAndDelete(req.params.id); if (!coupon) return res.status(404).json({ error: 'Coupon not found' }); res.json({ ok: true }); });
+app.patch('/api/admin/coupons/:id', auth, allow('admin'), async (req, res) => { if (!isObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid coupon ID' }); try { const body = couponFields.partial().parse(req.body); if (body.code) body.code = body.code.toUpperCase(); if (body.startsAt && body.endsAt && body.endsAt <= body.startsAt) return res.status(400).json({ error: 'End date must be after start date' }); const coupon = await Coupon.findByIdAndUpdate(req.params.id, body, { returnDocument: 'after', runValidators: true }); if (!coupon) return res.status(404).json({ error: 'Coupon not found' }); res.json(couponPublic(coupon.toObject())); } catch (error) { res.status(400).json({ error: error.message }); } });
+app.delete('/api/admin/coupons/:id', auth, allow('admin'), async (req, res) => { if (!isObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid coupon ID' }); const coupon = await Coupon.findByIdAndDelete(req.params.id); if (!coupon) return res.status(404).json({ error: 'Coupon not found' }); res.json({ ok: true }); });
 
 app.get('/api/dashboard-summary', auth, allow('retailer', 'customer'), async (req, res) => {
   const audienceFilter = req.user.role === 'customer' ? { active: true, audience: { $in: ['customer', 'both'] } } : { active: true, $or: [{ audience: 'retailer' }, { audience: 'both' }, { audience: { $exists: false } }] };
-  const [productCount, stock, orderCount] = await Promise.all([
+  const [productCount, orderCount] = await Promise.all([
     Product.countDocuments(audienceFilter),
-    Product.aggregate([{ $match: audienceFilter }, { $group: { _id: null, stockUnits: { $sum: { $ifNull: ['$stockUnits', 0] } } } }]),
     Order.countDocuments({ retailer: req.user.sub, status: { $ne: 'payment_pending' } }),
   ]);
-  res.json({ productCount, stockUnits: stock[0]?.stockUnits || 0, orderCount });
+  res.json({ productCount, orderCount });
 });
 
 app.get('/api/admin/dashboard-summary', auth, allow('admin'), async (_, res) => {
-  const [productCount, stock, orderCount] = await Promise.all([
+  const [productCount, orderCount, supplierCount, categoryCount, packingAssignedCount, packedReadyCount] = await Promise.all([
     Product.countDocuments({ active: true }),
-    Product.aggregate([{ $match: { active: true } }, { $group: { _id: null, stockUnits: { $sum: { $ifNull: ['$stockUnits', 0] } } } }]),
     Order.countDocuments({ status: { $ne: 'payment_pending' } }),
+    User.countDocuments({ role: 'supplier', accountStatus: 'active' }),
+    Category.countDocuments({ active: true }),
+    Order.countDocuments({ status: 'packing_assigned' }),
+    Order.countDocuments({ status: 'packed' }),
   ]);
-  res.json({ productCount, stockUnits: stock[0]?.stockUnits || 0, orderCount });
+  res.json({ productCount, orderCount, supplierCount, categoryCount, packingAssignedCount, packedReadyCount });
 });
 
 // ---------------------------------------------------------------------------
@@ -945,7 +1360,7 @@ app.get('/api/admin/finance/ledger', auth, allow('admin'), async (req, res) => {
     const type = `${req.query.type || ''}`.trim();
     if (type) filter.transactionType = type;
     const orderNumber = `${req.query.orderNumber || ''}`.trim();
-    if (orderNumber) filter.orderNumber = { $regex: orderNumber, $options: 'i' };
+    if (orderNumber) filter.orderNumber = { $regex: escapeRegex(orderNumber), $options: 'i' };
     const range = presetRange(req.query.range) || customRange(req.query.from, req.query.to);
     if (range) filter.occurredAt = range;
     const query = FinancialTransaction.find(pagination ? withCursorFilter(filter, pagination) : filter)
@@ -1040,11 +1455,14 @@ app.get('/api/admin/payments', auth, allow('admin'), async (req, res) => {
   if (pagination?.error) return res.status(400).json({ error: pagination.error });
   const filter = {};
   const search = `${req.query.search || ''}`.trim();
-  if (search) filter.$or = [
-    { orderNumber: { $regex: search, $options: 'i' } },
-    { cashfreeOrderId: { $regex: search, $options: 'i' } },
-    { cashfreePaymentId: { $regex: search, $options: 'i' } },
-  ];
+  if (search) {
+    const safeSearch = escapeRegex(search);
+    filter.$or = [
+      { orderNumber: { $regex: safeSearch, $options: 'i' } },
+      { cashfreeOrderId: { $regex: safeSearch, $options: 'i' } },
+      { cashfreePaymentId: { $regex: safeSearch, $options: 'i' } },
+    ];
+  }
   const status = `${req.query.paymentStatus || ''}`.trim();
   if (status) filter.paymentStatus = status;
   const range = istDayRange(req.query.date);
@@ -1060,11 +1478,14 @@ app.get('/api/admin/refunds', auth, allow('admin'), async (req, res) => {
   if (pagination?.error) return res.status(400).json({ error: pagination.error });
   const filter = {};
   const search = `${req.query.search || ''}`.trim();
-  if (search) filter.$or = [
-    { orderNumber: { $regex: search, $options: 'i' } },
-    { internalRefundId: { $regex: search, $options: 'i' } },
-    { cashfreeRefundId: { $regex: search, $options: 'i' } },
-  ];
+  if (search) {
+    const safeSearch = escapeRegex(search);
+    filter.$or = [
+      { orderNumber: { $regex: safeSearch, $options: 'i' } },
+      { internalRefundId: { $regex: safeSearch, $options: 'i' } },
+      { cashfreeRefundId: { $regex: safeSearch, $options: 'i' } },
+    ];
+  }
   const range = istDayRange(req.query.date);
   if (range) filter.createdAt = range;
   const query = RefundTransaction.find(pagination ? withCursorFilter(filter, pagination) : filter).sort({ createdAt: -1, _id: -1 });
@@ -1076,6 +1497,7 @@ app.get('/api/admin/refunds', auth, allow('admin'), async (req, res) => {
 // Admin can refresh/reconcile a payment, but can never manually mark an
 // unverified online payment as successful — only the gateway decides.
 app.post('/api/admin/payments/:id/refresh', auth, allow('admin'), async (req, res) => {
+  if (!isObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid payment ID' });
   try {
     const txn = await PaymentTransaction.findById(req.params.id);
     if (!txn) return res.status(404).json({ error: 'Payment transaction not found' });
@@ -1093,6 +1515,7 @@ app.post('/api/admin/payments/:id/refresh', auth, allow('admin'), async (req, re
 });
 
 app.post('/api/admin/refunds/:id/refresh', auth, allow('admin'), async (req, res) => {
+  if (!isObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid refund ID' });
   try {
     const refund = await RefundTransaction.findById(req.params.id);
     if (!refund) return res.status(404).json({ error: 'Refund transaction not found' });
@@ -1171,14 +1594,17 @@ function buildRefundFilter(req) {
   const tab = REFUND_TAB_FILTERS[`${req.query.tab || 'all'}`.toLowerCase()];
   Object.assign(filter, tab ?? {});
   const search = `${req.query.search || ''}`.trim();
-  if (search) filter.$or = [
-    { orderNo: { $regex: search, $options: 'i' } },
-    { 'returnRequest.refundReference': { $regex: search, $options: 'i' } },
-  ];
+  if (search) {
+    const safeSearch = escapeRegex(search);
+    filter.$or = [
+      { orderNo: { $regex: safeSearch, $options: 'i' } },
+      { 'returnRequest.refundReference': { $regex: safeSearch, $options: 'i' } },
+    ];
+  }
   const orderNumber = `${req.query.orderNumber || ''}`.trim();
-  if (orderNumber) filter.orderNo = { $regex: orderNumber, $options: 'i' };
+  if (orderNumber) filter.orderNo = { $regex: escapeRegex(orderNumber), $options: 'i' };
   const refundReference = `${req.query.refundReference || ''}`.trim();
-  if (refundReference) filter['returnRequest.refundReference'] = { $regex: refundReference, $options: 'i' };
+  if (refundReference) filter['returnRequest.refundReference'] = { $regex: escapeRegex(refundReference), $options: 'i' };
   const paymentMethod = `${req.query.paymentMethod || ''}`.trim().toLowerCase();
   if (paymentMethod) filter.paymentMethod = paymentMethod;
   const refundMethod = `${req.query.refundMethod || ''}`.trim().toLowerCase();
@@ -1190,8 +1616,8 @@ function buildRefundFilter(req) {
   const mobile = `${req.query.mobile || ''}`.replace(/[^0-9]/g, '');
   if (customer || mobile) {
     const userQuery = {};
-    if (customer) userQuery.name = { $regex: customer, $options: 'i' };
-    if (mobile) userQuery.phone = { $regex: mobile };
+    if (customer) userQuery.name = { $regex: escapeRegex(customer), $options: 'i' };
+    if (mobile) userQuery.phone = { $regex: escapeRegex(mobile) };
     // Admin filters by customer name/mobile — resolved through the users
     // collection so the order query stays indexed.
     return User.find(userQuery).select('_id').limit(200).lean()
@@ -1225,6 +1651,7 @@ app.get('/api/admin/refunds/records', auth, allow('admin'), async (req, res) => 
 });
 
 app.get('/api/admin/refunds/:orderId/details', auth, allow('admin'), async (req, res) => {
+  if (!isObjectId(req.params.orderId)) return res.status(400).json({ error: 'Invalid order ID' });
   try {
     const order = await Order.findOne({ _id: req.params.orderId, 'returnRequest.status': { $ne: 'none' } })
       .populate('retailer', 'name phone address area role state district city block')
@@ -1321,6 +1748,10 @@ app.get('/api/orders', auth, approvedDelivery, async (req, res) => {
   let query;
   if (['retailer', 'customer'].includes(req.user.role)) {
     query = { retailer: req.user.sub };
+  } else if (req.user.role === 'supplier') {
+    query = { supplier: req.user.sub, status: { $ne: 'payment_pending' } };
+    const stage = `${req.query.stage || ''}`.trim();
+    if (stage && orderStatuses.safeParse(stage).success) query.status = stage;
   } else if (req.user.role === 'delivery') {
     query = scope === 'returns'
       ? { 'returnRequest.pickupAgent': req.user.sub, 'returnRequest.status': { $in: ['accepted', 'picked_up'] } }
@@ -1345,17 +1776,19 @@ app.get('/api/orders', auth, approvedDelivery, async (req, res) => {
     else return res.status(400).json({error:'Invalid order filter'});
   }
   const search = `${req.query.search || ''}`.trim();
-  if (search && req.user.role === 'admin') {
-    query.$or = [{ orderNo: { $regex: search, $options: 'i' } }, { 'items.name': { $regex: search, $options: 'i' } }];
+  if (search && ['admin', 'supplier'].includes(req.user.role)) {
+    const safeSearch = escapeRegex(search);
+    query.$or = [{ orderNo: { $regex: safeSearch, $options: 'i' } }, { 'items.name': { $regex: safeSearch, $options: 'i' } }];
   }
   await applyOrderLocation(req,query);
   if(req.user.role==='admin' && req.query.work==='active' && scope!=='returns')
-    query.status={$in:['pending','confirmed','packed','assigned']};
+    query.status={$in:['pending','confirmed','packing_assigned','packed','assigned']};
   const filter = pagination ? withCursorFilter(query, pagination) : query;
   const ordersQuery = Order.find(filter)
     .populate('retailer', 'name phone address area role state district city block')
+    .populate('supplier', 'name phone address factoryName categories')
     .populate('deliveryAgent', 'name phone area address')
-    .populate('items.product', 'name imageUrl imageUrls');
+    .populate('items.product', 'name category imageUrl imageUrls');
   if (!pagination) return res.json(await ordersQuery.sort({ createdAt: -1 }).lean());
   const rows = await ordersQuery.sort({ createdAt: -1, _id: -1 }).limit(pagination.limit + 1).lean();
   res.json(pageFromRows(rows, pagination));
@@ -1382,15 +1815,38 @@ app.get('/api/orders/summary', auth, approvedDelivery, async (req, res) => {
     const activeCount = (byStatus.confirmed || 0) + (byStatus.packed || 0) + (byStatus.assigned || 0) + dispatchedCount;
     return res.json({ totalCount: activeCount + deliveredCount, activeCount, dispatchedCount, deliveredCount, cancelledCount: 0, returnsCount });
   }
+  if (req.user.role === 'supplier') {
+    const sup = Order.schema.path('supplier').cast(req.user.sub);
+    const counts = await Order.aggregate([
+      { $match: { supplier: sup, status: { $ne: 'payment_pending' } } },
+      { $group: { _id: '$status', count: { $sum: 1 } } },
+    ]);
+    const byStatus = Object.fromEntries(counts.map((c) => [c._id, c.count]));
+    const pendingPackingCount = byStatus.packing_assigned || 0;
+    const packedCount = byStatus.packed || 0;
+    const completedCount = (byStatus.assigned || 0) + (byStatus.dispatched || 0) + (byStatus.delivered || 0);
+    const totalCount = Object.values(byStatus).reduce((sum, n) => sum + n, 0);
+    return res.json({
+      totalCount,
+      pendingPackingCount,
+      packedCount,
+      completedCount,
+      activeCount: pendingPackingCount,
+      dispatchedCount: (byStatus.assigned || 0) + (byStatus.dispatched || 0),
+      deliveredCount: byStatus.delivered || 0,
+      cancelledCount: byStatus.cancelled || 0,
+      returnsCount: 0,
+    });
+  }
   const filter = ['retailer', 'customer'].includes(req.user.role)
     ? { retailer: Order.schema.path('retailer').cast(req.user.sub) }
     : { status: { $ne: 'payment_pending' }, ...dateFilter };
   await applyOrderLocation(req,filter);
   const rows = await Order.aggregate([
     { $match: filter },
-    { $group: { _id: null, totalCount: { $sum: 1 }, activeCount: { $sum: { $cond: [{ $in: ['$status', ['pending', 'confirmed', 'packed', 'assigned']] }, 1, 0] } }, dispatchedCount: { $sum: { $cond: [{ $eq: ['$status', 'dispatched'] }, 1, 0] } }, deliveredCount: { $sum: { $cond: [{ $eq: ['$status', 'delivered'] }, 1, 0] } }, cancelledCount: { $sum: { $cond: [{ $eq: ['$status', 'cancelled'] }, 1, 0] } }, returnsCount: { $sum: { $cond: [{ $ne: [{ $ifNull: ['$returnRequest.status', 'none'] }, 'none'] }, 1, 0] } } } },
+    { $group: { _id: null, totalCount: { $sum: 1 }, activeCount: { $sum: { $cond: [{ $in: ['$status', ['pending', 'confirmed', 'packing_assigned', 'packed', 'assigned']] }, 1, 0] } }, packingCount: { $sum: { $cond: [{ $eq: ['$status', 'packing_assigned'] }, 1, 0] } }, dispatchedCount: { $sum: { $cond: [{ $eq: ['$status', 'dispatched'] }, 1, 0] } }, deliveredCount: { $sum: { $cond: [{ $eq: ['$status', 'delivered'] }, 1, 0] } }, cancelledCount: { $sum: { $cond: [{ $eq: ['$status', 'cancelled'] }, 1, 0] } }, returnsCount: { $sum: { $cond: [{ $ne: [{ $ifNull: ['$returnRequest.status', 'none'] }, 'none'] }, 1, 0] } } } },
   ]);
-  const summary = rows[0] || { totalCount: 0, activeCount: 0, dispatchedCount: 0, deliveredCount: 0, cancelledCount: 0, returnsCount: 0 };
+  const summary = rows[0] || { totalCount: 0, activeCount: 0, packingCount: 0, dispatchedCount: 0, deliveredCount: 0, cancelledCount: 0, returnsCount: 0 };
   if (req.user.role === 'admin') {
     // The Returns tab is independent of the Orders date filter.
     summary.openReturnsCount = await Order.countDocuments({
@@ -1461,9 +1917,10 @@ async function checkoutOrder(req,res,quote) {
       return res.status(409).json({error:'Prices or offers changed. Please review the cart again.'});
     for (const [productId, units] of stockDemand) {
       const product = products.find((candidate) => candidate._id.toString() === productId);
-      const result = await Product.updateOne({ _id: productId, active: true, inStock: { $ne: false }, stockUnits: { $gte: units } }, { $inc: { stockUnits: -units } });
-      if (result.modifiedCount !== 1) throw Object.assign(new Error(`Not enough stock for ${product.name}. Refresh the catalog and try again.`), { statusCode: 409 });
-      decremented.push({ productId, units });
+      if (product.inStock === false) throw Object.assign(new Error(`${product.name} is currently marked out of stock.`), { statusCode: 409 });
+      // Stock unit counts are optional; decrement opportunistically only when tracked.
+      const dec = await Product.updateOne({ _id: productId, active: true, inStock: { $ne: false }, stockUnits: { $gte: units } }, { $inc: { stockUnits: -units } });
+      if (dec.modifiedCount === 1) decremented.push({ productId, units });
     }
 
     const orderNo = createOrderNumber();
@@ -1488,15 +1945,77 @@ async function checkoutOrder(req,res,quote) {
   }
 }
 
-const orderStatuses = z.enum(['confirmed', 'packed', 'assigned', 'dispatched', 'delivered', 'cancelled']);
+const orderStatuses = z.enum(['confirmed', 'packing_assigned', 'packed', 'assigned', 'dispatched', 'delivered', 'cancelled']);
+
+// Admin dispatches an accepted order to a Supplier / Farmhouse for packing.
+app.patch('/api/orders/:id/assign-supplier', auth, allow('admin'), async (req, res) => {
+  if (!isObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid order ID' });
+  try {
+    const supplierId = z.string().regex(/^[a-f\d]{24}$/i, 'Invalid supplier ID').parse(req.body?.supplierId);
+    const note = z.string().trim().max(300).optional().parse(req.body?.note) || '';
+    const supplier = await User.findOne({ _id: supplierId, role: 'supplier', accountStatus: 'active' });
+    if (!supplier) return res.status(409).json({ error: 'Selected supplier is not active.' });
+    const order = await Order.findOneAndUpdate(
+      { _id: req.params.id, status: { $in: ['confirmed', 'packing_assigned', 'packed'] } },
+      {
+        $set: { supplier: supplier._id, status: 'packing_assigned', packingAssignedAt: new Date(), packingNote: note },
+        $push: { statusHistory: { partner: supplier._id, status: 'packing_assigned', note: note || `Dispatched for packing to ${supplier.name}`, changedBy: req.user.sub, at: new Date() } },
+      },
+      { returnDocument: 'after', runValidators: true },
+    )
+      .populate('retailer', 'name phone address area role state district city block')
+      .populate('supplier', 'name phone address factoryName categories')
+      .populate('deliveryAgent', 'name phone area address')
+      .populate('items.product', 'name category imageUrl imageUrls');
+    if (!order) return res.status(409).json({ error: 'Order cannot be dispatched for packing in its current stage.' });
+    await notifySupplierOfPackingOrder(supplier._id, order, note)
+      .catch((err) => console.error('Supplier packing notification failed:', err.message));
+    res.json(order);
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// Supplier marks an assigned order as packed; notifies Admin immediately so
+// Admin can proceed to dispatch to a Delivery Man.
+app.patch('/api/orders/:id/supplier-packed', auth, allow('supplier'), async (req, res) => {
+  if (!isObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid order ID' });
+  try {
+    const note = z.string().trim().max(300).optional().parse(req.body?.note) || '';
+    const order = await Order.findOneAndUpdate(
+      { _id: req.params.id, supplier: req.user.sub, status: 'packing_assigned' },
+      {
+        $set: { status: 'packed', supplierPackedAt: new Date() },
+        $push: { statusHistory: { partner: req.user.sub, status: 'packed', note: note || `Packed by ${req.account.name}`, changedBy: req.user.sub, at: new Date() } },
+      },
+      { returnDocument: 'after', runValidators: true },
+    )
+      .populate('retailer', 'name phone address area role state district city block')
+      .populate('supplier', 'name phone address factoryName categories')
+      .populate('deliveryAgent', 'name phone area address')
+      .populate('items.product', 'name category imageUrl imageUrls');
+    if (!order) return res.status(409).json({ error: 'Order not found, not assigned to you, or already marked packed.' });
+    await Promise.all([
+      notifyAdminsOfSupplierPacked(order, req.account.name, note)
+        .catch((err) => console.error('Admin supplier-packed notification failed:', err.message)),
+      notifyRetailerOfOrderUpdate(order, 'packed')
+        .catch((err) => console.error('Retailer packed notification failed:', err.message)),
+    ]);
+    res.json(order);
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
 app.patch('/api/orders/:id/dispatch', auth, allow('admin'), async (req, res) => {
+  if (!isObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid order ID' });
   try {
     const deliveryAgentId = z.string().regex(/^[a-f\d]{24}$/i, 'Invalid delivery partner ID').parse(req.body?.deliveryAgentId);
     const note = z.string().trim().max(300).optional().parse(req.body?.note) || '';
     const agent = await User.findOne({ _id: deliveryAgentId, role: 'delivery', approvalStatus: { $in: ['approved', null] }, accountStatus: { $nin: ['suspended', 'deleted'] } });
     if (!agent) return res.status(409).json({ error: 'Selected delivery partner is not approved or active.' });
     // Update the assignee and history together. Never reopen a completed order.
-    const filter = { _id: req.params.id, status: { $in: ['confirmed','packed','assigned','dispatched'] },
+    const filter = { _id: req.params.id, status: { $in: ['confirmed','packing_assigned','packed','assigned','dispatched'] },
       deliveryAgent: { $ne: agent._id }, 'cashCollection.confirmed': { $ne: true } };
     if (req.body.previousAgentId !== undefined) {
       const previous = z.string().regex(/^[a-f\d]{24}$/i).nullable().parse(req.body.previousAgentId);
@@ -1624,6 +2143,7 @@ app.post('/api/payments/cashfree/cancel', paymentActionLimiter, auth, allow('ret
 });
 
 app.patch('/api/orders/:id/status', auth, allow('admin', 'delivery'), approvedDelivery, async (req, res) => {
+  if (!isObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid order ID' });
   try {
     const status = orderStatuses.parse(req.body?.status);
     const note = z.string().trim().max(300).optional().parse(req.body?.note) || '';
@@ -1634,8 +2154,8 @@ app.patch('/api/orders/:id/status', auth, allow('admin', 'delivery'), approvedDe
     if (status === 'cancelled') query.status = { $ne: 'cancelled' };
     if (req.user.role === 'admin' && req.body.expectedStatus !== undefined) {
       const expected = orderStatuses.parse(req.body.expectedStatus);
-      if (!(status === 'packed' && expected === 'confirmed') &&
-          !(status === 'cancelled' && ['confirmed','packed','assigned','dispatched'].includes(expected)))
+      if (!(status === 'packed' && ['confirmed', 'packing_assigned'].includes(expected)) &&
+          !(status === 'cancelled' && ['confirmed','packing_assigned','packed','assigned','dispatched'].includes(expected)))
         return res.status(409).json({error:'Refresh the order before changing its status'});
       query.status = expected;
     }
@@ -1697,7 +2217,7 @@ app.patch('/api/orders/:id/status', auth, allow('admin', 'delivery'), approvedDe
       // Pre-delivery cancellation of a paid online order: the refund is
       // initiated automatically to the original payment source. Unpaid COD
       // cancellations produce no financial refund.
-      if (req.user.role === 'admin' && priorStatus && ['confirmed', 'packed', 'assigned'].includes(priorStatus)) {
+      if (req.user.role === 'admin' && priorStatus && ['confirmed', 'packing_assigned', 'packed', 'assigned'].includes(priorStatus)) {
         try {
           const refundResult = await refundCancelledOrder({ order, actorId: req.user.sub, reason: 'Order cancelled before dispatch' });
           if (refundResult.status === 'error') console.error('Cancellation refund failed:', refundResult.reason);
@@ -1728,6 +2248,7 @@ app.patch('/api/orders/:id/status', auth, allow('admin', 'delivery'), approvedDe
 // Records the collection amount, collector and timestamp exactly once and
 // only then writes the cash revenue ledger entry.
 app.patch('/api/orders/:id/cod-collection', auth, allow('admin', 'delivery'), approvedDelivery, async (req, res) => {
+  if (!isObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid order ID' });
   try {
     const order = await Order.findOne({ _id: req.params.id, status: 'delivered', paymentMethod: 'cod' });
     if (!order) return res.status(404).json({ error: 'Delivered COD order not found' });
@@ -1801,6 +2322,7 @@ app.post('/api/orders/:id/return', auth, allow('retailer', 'customer'), async (r
 });
 
 app.patch('/api/orders/:id/return/review', auth, allow('admin'), async (req, res) => {
+  if (!isObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid order ID' });
   const decision = z.enum(['accepted', 'rejected']).safeParse(req.body?.status);
   if (!decision.success) return res.status(400).json({ error: 'status must be accepted or rejected' });
   const note = String(req.body?.note || '').slice(0, 300);
@@ -1821,6 +2343,7 @@ app.patch('/api/orders/:id/return/review', auth, allow('admin'), async (req, res
 });
 
 app.patch('/api/orders/:id/return/assign', auth, allow('admin'), async (req, res) => {
+  if (!isObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid order ID' });
   const id = z.string().regex(/^[a-f\d]{24}$/i).safeParse(req.body?.deliveryAgentId);
   if (!id.success) return res.status(400).json({ error: 'Invalid delivery partner ID' });
   const agent = await User.findOne({ _id: id.data, role: 'delivery', approvalStatus: 'approved', accountStatus: 'active' });
@@ -1843,6 +2366,7 @@ app.patch('/api/orders/:id/return/assign', auth, allow('admin'), async (req, res
 });
 
 app.patch('/api/orders/:id/return/status', auth, allow('admin', 'delivery'), async (req, res) => {
+  if (!isObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid order ID' });
   const action = z.enum(['picked_up', 'received', 'paid']).safeParse(req.body?.status);
   if (!action.success) return res.status(400).json({ error: 'Invalid return status' });
   const query = { _id: req.params.id };
@@ -1933,6 +2457,7 @@ app.patch('/api/orders/:id/return/status', auth, allow('admin', 'delivery'), asy
 // server records the administrator, amount, timestamp, optional note and a
 // unique refund reference, and duplicate confirmations are impossible.
 app.post('/api/orders/:id/return/cash-confirm', auth, allow('admin'), async (req, res) => {
+  if (!isObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid order ID' });
   try {
     const confirmed = z.boolean().safeParse(req.body?.confirmed);
     if (!confirmed.success || confirmed.data !== true) return res.status(400).json({ error: 'Cash refund confirmation is required' });
@@ -2046,6 +2571,13 @@ app.get('/api/admin/reports/export', auth, allow('admin'), async (req, res) => {
 
 app.use((error, _, res, next) => {
   if (res.headersSent) return next(error);
-  res.status(400).json({ error: error.message || 'Invalid request' });
+  if (error?.name === 'CastError') return res.status(400).json({ error: 'Invalid identifier format' });
+  if (error?.type === 'entity.parse.failed') return res.status(400).json({ error: 'Malformed JSON request body' });
+  const status = Number(error?.statusCode || error?.status) || 500;
+  if (status >= 500) {
+    console.error('Unhandled server error:', error?.message);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+  res.status(status).json({ error: error.message || 'Invalid request' });
 });
 app.use((_, res) => res.status(404).json({ error: 'Route not found' }));
