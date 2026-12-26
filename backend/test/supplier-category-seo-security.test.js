@@ -110,7 +110,7 @@ test('NoSQL operator keys are stripped and invalid ObjectIds return 400 cleanly'
   }
 });
 
-test('GET /api/categories merges managed Category docs and legacy Product.category names', async () => {
+test('GET /api/categories returns only Admin-managed Category docs without dummy/legacy product tags', async () => {
   const origCatFind = Category.find;
   const origProdAgg = Product.aggregate;
   Category.find = () => ({
@@ -123,24 +123,152 @@ test('GET /api/categories merges managed Category docs and legacy Product.catego
   });
   Product.aggregate = async () => [
     { _id: 'Namkeen', count: 5 },
-    { _id: 'Murabba', count: 2 },
+    { _id: '300g', count: 2 },
+    { _id: '400g', count: 3 },
   ];
   const { server, base } = await startServer();
   try {
     const res = await fetch(`${base}/api/categories?audience=customer`);
     assert.equal(res.status, 200);
     const body = await res.json();
-    assert.equal(body.categories.length, 3);
+    assert.equal(body.categories.length, 2);
     assert.equal(body.categories[0].name, 'Namkeen');
     assert.equal(body.categories[0].productCount, 5);
     assert.equal(body.categories[1].name, 'Sweets');
     assert.equal(body.categories[1].productCount, 0);
-    assert.equal(body.categories[2].name, 'Murabba');
-    assert.equal(body.categories[2].managed, false);
+    assert.equal(body.categories.some((c) => c.name === '300g' || c.name === '400g'), false);
   } finally {
     server.close();
     Category.find = origCatFind;
     Product.aggregate = origProdAgg;
+  }
+});
+
+test('POST /api/admin/suppliers normalizes Indian leading-0 phone, prevents active duplicates, and reactivates soft-deleted suppliers', async () => {
+  const origFindById = User.findById;
+  const origFindOne = User.findOne;
+  const origCreate = User.create;
+  const adminId = '507f1f77bcf86cd799439011';
+  User.findById = async () => ({
+    _id: adminId,
+    name: 'Admin',
+    role: 'admin',
+    approvalStatus: 'approved',
+    accountStatus: 'active',
+    sessionVersion: 0,
+  });
+  const adminToken = token({ _id: { toString: () => adminId }, role: 'admin', sessionVersion: 0 });
+  const { server, base } = await startServer();
+  try {
+    // 1. Leading-0 Indian phone normalized cleanly on create
+    User.findOne = async () => null;
+    User.create = async (doc) => ({ _id: '507f1f77bcf86cd799439091', ...doc });
+    const res1 = await fetch(`${base}/api/admin/suppliers`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Ramesh Factory',
+        factoryName: 'Samastipur Sweet Unit',
+        phone: '09876543210',
+        password: 'password123',
+        address: 'Chak Madhaul, Tajpur',
+        categories: ['Sweets', 'Sweets', ''],
+      }),
+    });
+    assert.equal(res1.status, 201);
+    const body1 = await res1.json();
+    assert.equal(body1.phone, '9876543210');
+    assert.deepEqual(body1.categories, ['Sweets']);
+    assert.equal(body1.role, 'supplier');
+
+    // 2. Duplicate active user returns clear 409 with role info
+    User.findOne = async () => ({ _id: '507f1f77bcf86cd799439092', role: 'retailer', accountStatus: 'active', phone: '9876543210' });
+    const res2 = await fetch(`${base}/api/admin/suppliers`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Another Supplier',
+        phone: '9876543210',
+        password: 'password123',
+        address: 'Tajpur Road',
+        categories: [],
+      }),
+    });
+    assert.equal(res2.status, 409);
+    const body2 = await res2.json();
+    assert.match(body2.error, /already registered.*retailer/i);
+
+    // 3. Previously soft-deleted supplier phone is cleanly reactivated
+    let savedReactivated = false;
+    User.findOne = async () => ({
+      _id: '507f1f77bcf86cd799439093',
+      role: 'supplier',
+      accountStatus: 'deleted',
+      phone: '9876543211',
+      sessionVersion: 2,
+      async save() {
+        savedReactivated = true;
+        return this;
+      },
+    });
+    const res3 = await fetch(`${base}/api/admin/suppliers`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Reopened Farmhouse',
+        phone: '9876543211',
+        password: 'newpassword123',
+        address: 'Motipur, Samastipur',
+        categories: ['Murabba'],
+      }),
+    });
+    assert.equal(res3.status, 201);
+    assert.equal(savedReactivated, true);
+    const body3 = await res3.json();
+    assert.equal(body3.accountStatus, 'active');
+    assert.deepEqual(body3.categories, ['Murabba']);
+  } finally {
+    server.close();
+    User.findById = origFindById;
+    User.findOne = origFindOne;
+    User.create = origCreate;
+  }
+});
+
+test('DELETE /api/admin/categories/:id deletes category and removes it from suppliers', async () => {
+  const origFindById = User.findById;
+  const origCatDel = Category.findByIdAndDelete;
+  const origUserUpdateMany = User.updateMany;
+  const adminId = '507f1f77bcf86cd799439011';
+  const catId = '507f1f77bcf86cd799439041';
+  let supplierPulled = false;
+  User.findById = async () => ({
+    _id: adminId,
+    name: 'Admin',
+    role: 'admin',
+    approvalStatus: 'approved',
+    accountStatus: 'active',
+    sessionVersion: 0,
+  });
+  Category.findByIdAndDelete = async () => ({ _id: catId, name: 'Sweets' });
+  User.updateMany = async () => {
+    supplierPulled = true;
+    return { modifiedCount: 1 };
+  };
+  const adminToken = token({ _id: { toString: () => adminId }, role: 'admin', sessionVersion: 0 });
+  const { server, base } = await startServer();
+  try {
+    const res = await fetch(`${base}/api/admin/categories/${catId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(supplierPulled, true);
+  } finally {
+    server.close();
+    User.findById = origFindById;
+    Category.findByIdAndDelete = origCatDel;
+    User.updateMany = origUserUpdateMany;
   }
 });
 

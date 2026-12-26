@@ -719,7 +719,7 @@ async function categoriesPage() {
   return (
     panel(
       `Product Categories · ${filtered.length}`,
-      '<small>Create categories once here (e.g., Namkeen, Sweets, Murabba, Soan Papdi). They automatically appear as category tabs at the top of Customer &amp; Retailer Shop on both Website and Mobile App, and as selectable options when creating Products or Suppliers.</small>' +
+      '<small>Only categories created here appear on Customer &amp; Retailer Home Page, Shop tabs, Product dropdowns, and Supplier assignment on both Website and Mobile App.</small>' +
         bar(search()) +
         table(
           'Category|Description|Products|Order|Status|Actions',
@@ -729,9 +729,7 @@ async function categoriesPage() {
             Number(c.productCount || 0),
             Number(c.sortOrder || 0),
             badge(c.active === false ? 'inactive' : 'active'),
-            c.managed !== false && c.id
-              ? btn('category', 'Edit', c.id) + btn('delCategory', 'Delete', c.id, 'danger')
-              : btn('category', 'Convert to Managed', 'new:' + c.name, 'primary'),
+            btn('category', 'Edit', c.id) + btn('delCategory', 'Delete', c.id, 'danger'),
           ]),
         ),
       btn('category', '＋ Add category', '', 'primary'),
@@ -838,7 +836,6 @@ A.product = async (key) => {
   const p = catalog.get(key) || {};
   await fetchManagedCategories().catch(() => {});
   const catOptions = [...new Set([...cachedCategoryNames, ...(p.category ? [p.category] : [])])];
-  if (!catOptions.length) catOptions.push('Namkeen', 'Sweets', 'Murabba', 'Soan Papdi');
   packIndex = 0;
   const urls = p.imageUrls?.length ? p.imageUrls : p.imageUrl ? [p.imageUrl] : [];
   dialog(
@@ -847,7 +844,7 @@ A.product = async (key) => {
       'editProduct',
       `<div class="columns">
         ${field('name', 'Product name', p.name, 'text', 'required')}
-        ${select('category', 'Category', catOptions, p.category || catOptions[0])}
+        ${catOptions.length ? select('category', 'Category', catOptions, p.category || catOptions[0]) : field('category', 'Category', p.category || '', 'text', 'required placeholder="Create categories first or type here"')}
         ${cash('mrp', 'MRP', p.mrpPaise)}
         ${cash('wholesale', 'Wholesale', p.wholesalePricePaise)}
         ${select('audience', 'Sell to', ['both', 'customer', 'retailer'], p.audience || 'retailer')}
@@ -965,7 +962,6 @@ A.supplier = async (key) => {
   const s = key ? supplierMap.get(key) || {} : {};
   await fetchManagedCategories().catch(() => {});
   const catChoices = [...new Set([...cachedCategoryNames, ...(s.categories || [])])];
-  if (!catChoices.length) catChoices.push('Namkeen', 'Sweets', 'Murabba', 'Soan Papdi');
   const selectedLower = new Set((s.categories || []).map((c) => c.toLowerCase()));
 
   dialog(
@@ -981,16 +977,16 @@ A.supplier = async (key) => {
       <label>Full Address<textarea name="address" required maxlength="400" placeholder="Factory / Farmhouse address">${esc(s.address || '')}</textarea></label>
       <div>
         <label style="margin-bottom:6px">Supplied Categories (check all this supplier handles)</label>
-        <div class="cat-checklist">
-          ${catChoices
-            .map(
-              (c) =>
-                `<label><input type="checkbox" name="catPick" value="${esc(c)}" ${selectedLower.has(c.toLowerCase()) ? 'checked' : ''} />${esc(c)}</label>`,
-            )
-            .join('')}
-        </div>
+        ${catChoices.length
+          ? `<div class="cat-checklist">${catChoices
+              .map(
+                (c) =>
+                  `<label><input type="checkbox" name="catPick" value="${esc(c)}" ${selectedLower.has(c.toLowerCase()) ? 'checked' : ''} />${esc(c)}</label>`,
+              )
+              .join('')}</div>`
+          : '<small style="display:block;color:var(--muted);margin-bottom:6px">No managed categories yet. Create them in Categories or enter below.</small>'}
       </div>
-      ${field('extraCategories', 'Additional categories (optional, comma-separated)', '', 'text', 'placeholder="e.g. Festive Boxes, Dry Fruits"')}`,
+      ${field('extraCategories', 'Additional categories (optional, comma-separated)', '', 'text', 'placeholder="Type category name (optional)"')}`,
       key ? 'Save supplier' : 'Create supplier account',
     ),
   );
@@ -1002,10 +998,12 @@ A.supplier = async (key) => {
       .map((x) => x.trim())
       .filter(Boolean);
     const categories = [...new Set([...picked, ...extras])];
+    let cleanPhone = String(v.phone || '').replace(/[\s().-]/g, '');
+    if (/^0[1-9]\d{9}$/.test(cleanPhone)) cleanPhone = cleanPhone.slice(1);
     const payload = {
       name: v.name.trim(),
       factoryName: (v.factoryName || '').trim(),
-      phone: v.phone.trim(),
+      phone: cleanPhone,
       address: v.address.trim(),
       categories,
     };

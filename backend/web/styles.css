@@ -590,6 +590,63 @@ main {
   align-items: start;
 }
 
+.product-grid.catalog-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+}
+
+.category-showcase {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.category-showcase-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 18px;
+  border-radius: 18px;
+  background: var(--glass);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--shadow-soft);
+}
+
+.category-showcase-head h3 {
+  margin: 0;
+  font-size: 1.25rem;
+  color: var(--ink);
+}
+
+.category-showcase-head small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 2px;
+}
+
+.category-view-btn,
+.category-count-pill {
+  border: 1px solid var(--glass-border);
+  background: var(--glass-strong);
+  color: var(--teal);
+  font-weight: 800;
+  font-size: 12px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.category-view-btn:hover {
+  background: var(--teal);
+  color: #fff;
+}
+
 .product-card {
   background: var(--glass);
   backdrop-filter: blur(18px);

@@ -132,18 +132,18 @@ function cartSavings() {
 function renderCategoryBar() {
   const tabsEl = $('#category-tabs');
   const selectEl = $('#category-filter');
+  const heroPillsEl = $('#hero-category-pills');
   const byName = new Map();
   for (const c of state.categories) {
     const key = String(c.name || '').trim().toLowerCase();
     if (!key) continue;
-    byName.set(key, { name: c.name, count: 0 });
+    byName.set(key, { name: c.name, description: c.description || '', count: 0 });
   }
   for (const p of state.products) {
     const raw = String(p.category || '').trim();
     if (!raw) continue;
     const key = raw.toLowerCase();
-    if (!byName.has(key)) byName.set(key, { name: raw, count: 0 });
-    byName.get(key).count += 1;
+    if (byName.has(key)) byName.get(key).count += 1;
   }
   const items = [...byName.values()];
   // Normalize initial selectedCategory against actual casing
@@ -158,6 +158,19 @@ function renderCategoryBar() {
       '<option value="all">All categories</option>' +
       items.map((c) => `<option value="${escW(c.name)}" ${state.selectedCategory === c.name ? 'selected' : ''}>${escW(c.name)}</option>`).join('');
     selectEl.value = state.selectedCategory;
+  }
+  if (heroPillsEl && items.length) {
+    heroPillsEl.innerHTML = items
+      .map((c) => `<a class="hero-pill" href="#catalog" data-hero-cat="${escW(c.name)}">${escW(c.name)}</a>`)
+      .join('');
+    heroPillsEl.querySelectorAll('[data-hero-cat]').forEach((link) => {
+      link.onclick = () => {
+        state.selectedCategory = link.dataset.heroCat;
+        if (selectEl) selectEl.value = state.selectedCategory;
+        renderCategoryBar();
+        renderProducts();
+      };
+    });
   }
   if (tabsEl) {
     const allPill = `<button type="button" class="category-pill ${state.selectedCategory === 'all' ? 'active' : ''}" data-cat-tab="all" role="tab" aria-selected="${state.selectedCategory === 'all'}">All <small>${state.products.length}</small></button>`;
@@ -179,6 +192,35 @@ function renderCategoryBar() {
   }
 }
 
+function renderProductCard(p) {
+  const pid = escW(idOf(p));
+  const packs = (p.packaging || []).filter((x) => x.enabled !== false);
+  const pack = packs[0];
+  const images = productImages(p);
+  const unavailable = p.inStock === false;
+  return `<article class="product-card" data-product="${pid}">
+    <div class="product-gallery" data-gallery="${pid}">
+      <div class="product-image">
+        ${dealLabel(p, true)}
+        ${images.length ? images.map((img, i) => `<img class="gallery-image ${i === 0 ? 'active' : ''}" src="${escW(img)}" alt="${escW(p.name)} photo ${i + 1}" loading="lazy" />`).join('') : ''}
+        <span class="product-tag">${escW(p.category || 'Shiv Special')}</span>
+        ${images.length > 1 ? `<button type="button" class="gallery-arrow gallery-prev" data-gallery-prev="${pid}" aria-label="Previous photo">‹</button><button type="button" class="gallery-arrow gallery-next" data-gallery-next="${pid}" aria-label="Next photo">›</button>` : ''}
+      </div>
+      ${images.length > 1 ? `<div class="gallery-dots">${images.map((_, i) => `<button type="button" class="gallery-dot ${i === 0 ? 'active' : ''}" data-gallery-dot="${pid}" data-index="${i}" aria-label="Photo ${i + 1}"></button>`).join('')}</div>` : ''}
+    </div>
+    <div class="product-body">
+      <h3>${escW(p.name)}</h3>
+      ${dealLabel(p, false)}
+      <p>${escW(p.description || 'Freshly prepared by Shiv Special Namkeen (S.S Food and Company), Samastipur.')}</p>
+      <div class="pack-row">${packs.map((x, i) => `<button type="button" class="pack-btn ${i === 0 ? 'active' : ''}" data-pack="${escW(x.name)}" data-price="${Number(x.pricePaise || 0)}">${escW(x.name)}</button>`).join('')}</div>
+      <div class="product-bottom">
+        <div class="price">${money(pack?.pricePaise)}<small>per ${escW(pack?.name || 'pack')}</small></div>
+        <button type="button" class="add-btn" data-add="${pid}" ${unavailable ? 'disabled title="Currently unavailable"' : ''} aria-label="Add ${escW(p.name)}">${unavailable ? '×' : '+'}</button>
+      </div>
+    </div>
+  </article>`;
+}
+
 function renderProducts() {
   const q = ($('#product-search')?.value || '').trim().toLowerCase();
   const cat = state.selectedCategory || 'all';
@@ -190,41 +232,55 @@ function renderProducts() {
   const grid = $('#product-grid');
   if (!grid) return;
   if (!ps.length) {
+    grid.classList.remove('catalog-sections');
     grid.innerHTML = state.products.length
       ? '<div class="empty-state">No products found in this category or search. Try selecting “All” categories.</div>'
       : '<div class="empty-state">The shop catalog is being prepared — fresh items will appear here soon.<br><small>Retailer catalogue items appear after signing in with a seller account.</small></div>';
     return;
   }
-  grid.innerHTML = ps
-    .map((p) => {
-      const pid = escW(idOf(p));
-      const packs = (p.packaging || []).filter((x) => x.enabled !== false);
-      const pack = packs[0];
-      const images = productImages(p);
-      const unavailable = p.inStock === false;
-      return `<article class="product-card" data-product="${pid}">
-        <div class="product-gallery" data-gallery="${pid}">
-          <div class="product-image">
-            ${dealLabel(p, true)}
-            ${images.length ? images.map((img, i) => `<img class="gallery-image ${i === 0 ? 'active' : ''}" src="${escW(img)}" alt="${escW(p.name)} photo ${i + 1}" loading="lazy" />`).join('') : ''}
-            <span class="product-tag">${escW(p.category || 'Shiv Special')}</span>
-            ${images.length > 1 ? `<button type="button" class="gallery-arrow gallery-prev" data-gallery-prev="${pid}" aria-label="Previous photo">‹</button><button type="button" class="gallery-arrow gallery-next" data-gallery-next="${pid}" aria-label="Next photo">›</button>` : ''}
-          </div>
-          ${images.length > 1 ? `<div class="gallery-dots">${images.map((_, i) => `<button type="button" class="gallery-dot ${i === 0 ? 'active' : ''}" data-gallery-dot="${pid}" data-index="${i}" aria-label="Photo ${i + 1}"></button>`).join('')}</div>` : ''}
+  const managedNames = state.categories.map((c) => String(c.name || '').trim()).filter(Boolean);
+  if (cat === 'all' && !q && managedNames.length > 0) {
+    const matchedIds = new Set();
+    const sections = [];
+    for (const c of state.categories) {
+      const cname = String(c.name || '').trim();
+      if (!cname) continue;
+      const group = ps.filter((p) => String(p.category || '').trim().toLowerCase() === cname.toLowerCase());
+      if (!group.length) continue;
+      group.forEach((p) => matchedIds.add(String(idOf(p))));
+      sections.push(`<section class="category-showcase">
+        <div class="category-showcase-head">
+          <div><h3>${escW(cname)}</h3>${c.description ? `<small>${escW(c.description)}</small>` : ''}</div>
+          <button type="button" class="category-view-btn" data-open-cat="${escW(cname)}">${group.length} item${group.length === 1 ? '' : 's'} →</button>
         </div>
-        <div class="product-body">
-          <h3>${escW(p.name)}</h3>
-          ${dealLabel(p, false)}
-          <p>${escW(p.description || 'Freshly prepared by Shiv Special Namkeen (S.S Food and Company), Samastipur.')}</p>
-          <div class="pack-row">${packs.map((x, i) => `<button type="button" class="pack-btn ${i === 0 ? 'active' : ''}" data-pack="${escW(x.name)}" data-price="${Number(x.pricePaise || 0)}">${escW(x.name)}</button>`).join('')}</div>
-          <div class="product-bottom">
-            <div class="price">${money(pack?.pricePaise)}<small>per ${escW(pack?.name || 'pack')}</small></div>
-            <button type="button" class="add-btn" data-add="${pid}" ${unavailable ? 'disabled title="Currently unavailable"' : ''} aria-label="Add ${escW(p.name)}">${unavailable ? '×' : '+'}</button>
-          </div>
+        <div class="product-grid">${group.map(renderProductCard).join('')}</div>
+      </section>`);
+    }
+    const remaining = ps.filter((p) => !matchedIds.has(String(idOf(p))));
+    if (remaining.length) {
+      sections.push(`<section class="category-showcase">
+        <div class="category-showcase-head">
+          <div><h3>${sections.length ? 'More Products' : 'All Products'}</h3></div>
+          <span class="category-count-pill">${remaining.length} item${remaining.length === 1 ? '' : 's'}</span>
         </div>
-      </article>`;
-    })
-    .join('');
+        <div class="product-grid">${remaining.map(renderProductCard).join('')}</div>
+      </section>`);
+    }
+    grid.classList.add('catalog-sections');
+    grid.innerHTML = sections.join('');
+    grid.querySelectorAll('[data-open-cat]').forEach((btn) => {
+      btn.onclick = () => {
+        state.selectedCategory = btn.dataset.openCat;
+        const selectEl = $('#category-filter');
+        if (selectEl) selectEl.value = state.selectedCategory;
+        renderCategoryBar();
+        renderProducts();
+      };
+    });
+  } else {
+    grid.classList.remove('catalog-sections');
+    grid.innerHTML = ps.map(renderProductCard).join('');
+  }
 
   $$('.pack-btn').forEach((b) => {
     b.onclick = () => {

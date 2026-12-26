@@ -1010,6 +1010,8 @@ class _AdminCategoriesPageState extends State<AdminCategoriesPage> {
     final sortCtrl =
         TextEditingController(text: '${existing?['sortOrder'] ?? 0}');
     var active = existing?['active'] != false;
+    var saving = false;
+    String? dialogError;
     final formKey = GlobalKey<FormState>();
 
     final saved = await showDialog<bool>(
@@ -1025,12 +1027,12 @@ class _AdminCategoriesPageState extends State<AdminCategoriesPage> {
                 children: [
                   TextFormField(
                     controller: nameCtrl,
-                    validator: (v) => v == null || v.trim().isEmpty
-                        ? 'Category name is required'
+                    validator: (v) => v == null || v.trim().length < 2
+                        ? 'Category name (min 2 letters) required'
                         : null,
                     decoration: const InputDecoration(
                       labelText: 'Category Name *',
-                      hintText: 'e.g. Namkeen, Sweets, Murabba, Soan Papdi',
+                      hintText: 'Enter new category name',
                     ),
                   ),
                   const SizedBox(height: 10),
@@ -1052,36 +1054,73 @@ class _AdminCategoriesPageState extends State<AdminCategoriesPage> {
                   const SizedBox(height: 6),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('Show on Shop'),
+                    title: const Text('Show on Home & Shop'),
                     value: active,
-                    onChanged: (v) => setDialog(() => active = v),
+                    onChanged: saving ? null : (v) => setDialog(() => active = v),
                   ),
+                  if (dialogError != null) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFFEEEE),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: Colors.redAccent),
+                      ),
+                      child: Text(
+                        dialogError!,
+                        style: const TextStyle(
+                            color: Colors.red,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
           ),
           actions: [
             TextButton(
-                onPressed: () => Navigator.pop(d, false),
+                onPressed: saving ? null : () => Navigator.pop(d, false),
                 child: const Text('Cancel')),
             FilledButton(
-              onPressed: () async {
-                if (!(formKey.currentState?.validate() ?? false)) return;
-                try {
-                  final id = existing?['id']?.toString() ??
-                      existing?['_id']?.toString();
-                  await Api.saveAdminCategory({
-                    'name': nameCtrl.text.trim(),
-                    'description': descCtrl.text.trim(),
-                    'sortOrder': int.tryParse(sortCtrl.text.trim()) ?? 0,
-                    'active': active,
-                  }, id != null && id.isNotEmpty ? id : null);
-                  if (d.mounted) Navigator.pop(d, true);
-                } catch (e) {
-                  if (mounted) _snack(context, '$e');
-                }
-              },
-              child: Text(existing == null ? 'Create' : 'Save'),
+              onPressed: saving
+                  ? null
+                  : () async {
+                      if (!(formKey.currentState?.validate() ?? false)) return;
+                      setDialog(() {
+                        saving = true;
+                        dialogError = null;
+                      });
+                      try {
+                        final id = existing?['id']?.toString() ??
+                            existing?['_id']?.toString();
+                        await Api.saveAdminCategory({
+                          'name': nameCtrl.text.trim(),
+                          'description': descCtrl.text.trim(),
+                          'sortOrder': int.tryParse(sortCtrl.text.trim()) ?? 0,
+                          'active': active,
+                        }, id != null && id.isNotEmpty ? id : null);
+                        if (d.mounted) Navigator.pop(d, true);
+                      } catch (e) {
+                        if (d.mounted) {
+                          setDialog(() {
+                            saving = false;
+                            dialogError =
+                                '$e'.replaceFirst('ApiException: ', '');
+                          });
+                        }
+                      }
+                    },
+              child: saving
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                          strokeWidth: 2, color: Colors.white))
+                  : Text(existing == null ? 'Create' : 'Save'),
             ),
           ],
         ),
@@ -1090,12 +1129,21 @@ class _AdminCategoriesPageState extends State<AdminCategoriesPage> {
     nameCtrl.dispose();
     descCtrl.dispose();
     sortCtrl.dispose();
-    if (saved == true) await load();
+    if (saved == true) {
+      if (mounted) {
+        _snack(context,
+            existing == null ? 'Category created!' : 'Category updated!');
+      }
+      await load();
+    }
   }
 
   Future<void> _deleteCategory(Map<String, dynamic> cat) async {
     final id = '${cat['id'] ?? cat['_id'] ?? ''}';
-    if (id.isEmpty) return;
+    if (id.isEmpty) {
+      _snack(context, 'Refresh categories list to sync.');
+      return;
+    }
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
@@ -1118,6 +1166,7 @@ class _AdminCategoriesPageState extends State<AdminCategoriesPage> {
     setState(() => busy = true);
     try {
       await Api.deleteAdminCategory(id);
+      if (mounted) _snack(context, 'Category "${cat['name']}" deleted.');
       await load();
     } catch (e) {
       if (mounted) _snack(context, '$e');
@@ -1159,7 +1208,7 @@ class _AdminCategoriesPageState extends State<AdminCategoriesPage> {
                         SizedBox(width: 10),
                         Expanded(
                           child: Text(
-                            'Yahan banayi gayi sabhi categories Customer aur Retailer Shop ke upar dynamically show hongi aur product / supplier add karte waqt dropdown me milengi.',
+                            'Yahan banayi gayi sabhi categories Customer aur Retailer ke Home Page aur Shop dono jagah dynamically show hongi, aur Product / Supplier form me milengi.',
                             style: TextStyle(
                                 color: navy,
                                 fontSize: 12,
@@ -1304,6 +1353,7 @@ class _AdminSuppliersPageState extends State<AdminSuppliersPage> {
     };
     final availableCats = <String>[
       ...managedCategories
+          .where((c) => '${c['id'] ?? c['_id'] ?? ''}'.trim().isNotEmpty)
           .map((c) => '${c['name'] ?? ''}'.trim())
           .where((c) => c.isNotEmpty),
       for (final c in selectedCats)
@@ -1313,6 +1363,15 @@ class _AdminSuppliersPageState extends State<AdminSuppliersPage> {
     ];
     final formKey = GlobalKey<FormState>();
     var saving = false;
+    String? sheetError;
+
+    String normalizePhoneInput(String raw) {
+      var cleaned = raw.trim().replaceAll(RegExp(r'[\s().-]'), '');
+      if (RegExp(r'^0[1-9]\d{9}$').hasMatch(cleaned)) {
+        cleaned = cleaned.substring(1);
+      }
+      return cleaned;
+    }
 
     final saved = await showModalBottomSheet<bool>(
       context: context,
@@ -1368,14 +1427,15 @@ class _AdminSuppliersPageState extends State<AdminSuppliersPage> {
                     controller: phoneCtrl,
                     keyboardType: TextInputType.phone,
                     validator: (v) {
-                      final digits =
-                          (v ?? '').replaceAll(RegExp(r'[^0-9]'), '');
-                      return digits.length < 10
-                          ? 'Valid 10-digit phone number required'
-                          : null;
+                      final normalized = normalizePhoneInput(v ?? '');
+                      if (!RegExp(r'^\+?[1-9]\d{7,14}$').hasMatch(normalized)) {
+                        return 'Valid 10-digit phone number required';
+                      }
+                      return null;
                     },
                     decoration: const InputDecoration(
                         labelText: 'Phone Number *',
+                        hintText: '10-digit mobile number',
                         prefixIcon: Icon(Icons.phone_outlined)),
                   ),
                   const SizedBox(height: 10),
@@ -1411,38 +1471,53 @@ class _AdminSuppliersPageState extends State<AdminSuppliersPage> {
                         prefixIcon: Icon(Icons.location_on_outlined)),
                   ),
                   const SizedBox(height: 14),
-                  const Text('Categories Supplied *',
+                  const Text('Categories Supplied',
                       style: TextStyle(
                           color: navy,
                           fontWeight: FontWeight.w800,
                           fontSize: 14)),
                   const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: [
-                      for (final c in availableCats)
-                        FilterChip(
-                          label: Text(c),
-                          selected: selectedCats.contains(c),
-                          onSelected: (v) => setSheet(() {
-                            if (v) {
-                              selectedCats.add(c);
-                            } else {
-                              selectedCats.remove(c);
-                            }
-                          }),
-                        ),
-                    ],
-                  ),
+                  if (availableCats.isEmpty)
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF3F6FC),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: const Text(
+                        'Abhi koi category nahi bani hai. Categories page me add karein ya neeche tag type karein.',
+                        style: TextStyle(color: Colors.black54, fontSize: 12),
+                      ),
+                    )
+                  else
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        for (final c in availableCats)
+                          FilterChip(
+                            label: Text(c),
+                            selected: selectedCats.contains(c),
+                            onSelected: (v) => setSheet(() {
+                              sheetError = null;
+                              if (v) {
+                                selectedCats.add(c);
+                              } else {
+                                selectedCats.remove(c);
+                              }
+                            }),
+                          ),
+                      ],
+                    ),
                   const SizedBox(height: 8),
                   Row(children: [
                     Expanded(
                       child: TextField(
                         controller: customCatCtrl,
                         decoration: const InputDecoration(
-                          labelText: 'Add another category tag',
-                          hintText: 'e.g. Sweets, Murabba',
+                          labelText: 'Add category tag (optional)',
+                          hintText: 'Type category name',
                           isDense: true,
                         ),
                       ),
@@ -1450,20 +1525,57 @@ class _AdminSuppliersPageState extends State<AdminSuppliersPage> {
                     const SizedBox(width: 8),
                     OutlinedButton(
                       onPressed: () {
-                        final tag = customCatCtrl.text.trim();
-                        if (tag.isEmpty) return;
+                        final parts = customCatCtrl.text
+                            .split(',')
+                            .map((x) => x.trim())
+                            .where((x) => x.isNotEmpty)
+                            .toList();
+                        if (parts.isEmpty) return;
                         setSheet(() {
-                          if (!availableCats.contains(tag)) {
-                            availableCats.add(tag);
+                          sheetError = null;
+                          for (final tag in parts) {
+                            if (!availableCats.any(
+                                (e) => e.toLowerCase() == tag.toLowerCase())) {
+                              availableCats.add(tag);
+                            }
+                            selectedCats.add(tag);
                           }
-                          selectedCats.add(tag);
                           customCatCtrl.clear();
                         });
                       },
                       child: const Text('Add'),
                     ),
                   ]),
-                  const SizedBox(height: 18),
+                  if (sheetError != null) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFFEEEE),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: Colors.redAccent),
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Icon(Icons.error_outline,
+                              color: Colors.red, size: 18),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              sheetError!,
+                              style: const TextStyle(
+                                  color: Colors.red,
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 16),
                   FilledButton.icon(
                     style: FilledButton.styleFrom(
                       backgroundColor: navy,
@@ -1472,25 +1584,69 @@ class _AdminSuppliersPageState extends State<AdminSuppliersPage> {
                     onPressed: saving
                         ? null
                         : () async {
-                            if (!(formKey.currentState?.validate() ?? false)) {
+                            // Auto-capture any typed category tag even if user did not tap Add.
+                            final pendingTags = customCatCtrl.text
+                                .split(',')
+                                .map((x) => x.trim())
+                                .where((x) => x.isNotEmpty)
+                                .toList();
+                            if (pendingTags.isNotEmpty) {
+                              setSheet(() {
+                                for (final tag in pendingTags) {
+                                  if (!availableCats.any((e) =>
+                                      e.toLowerCase() == tag.toLowerCase())) {
+                                    availableCats.add(tag);
+                                  }
+                                  selectedCats.add(tag);
+                                }
+                                customCatCtrl.clear();
+                              });
+                            }
+                            final cleanName = nameCtrl.text.trim();
+                            final cleanPhone =
+                                normalizePhoneInput(phoneCtrl.text);
+                            final cleanPass = passCtrl.text.trim();
+                            final cleanAddress = addressCtrl.text.trim();
+                            final validForm =
+                                formKey.currentState?.validate() ?? false;
+                            if (!validForm) {
+                              final issues = <String>[];
+                              if (cleanName.length < 2) {
+                                issues.add('Supplier name (min 2 letters)');
+                              }
+                              if (!RegExp(r'^\+?[1-9]\d{7,14}$')
+                                  .hasMatch(cleanPhone)) {
+                                issues.add('Valid 10-digit phone number');
+                              }
+                              if (existing == null && cleanPass.length < 6) {
+                                issues.add('Password (min 6 characters)');
+                              } else if (existing != null &&
+                                  cleanPass.isNotEmpty &&
+                                  cleanPass.length < 6) {
+                                issues.add('New password (min 6 characters)');
+                              }
+                              if (cleanAddress.length < 3) {
+                                issues.add('Factory / Farmhouse address');
+                              }
+                              setSheet(() => sheetError = issues.isEmpty
+                                  ? 'Please check all required fields above.'
+                                  : 'Please fill: ${issues.join(', ')}');
                               return;
                             }
-                            if (selectedCats.isEmpty) {
-                              _snack(context,
-                                  'Select at least one category for this supplier.');
-                              return;
-                            }
-                            setSheet(() => saving = true);
+                            setSheet(() {
+                              saving = true;
+                              sheetError = null;
+                            });
                             try {
                               final body = <String, dynamic>{
-                                'name': nameCtrl.text.trim(),
+                                'name': cleanName,
                                 'factoryName': factoryCtrl.text.trim(),
-                                'phone': phoneCtrl.text.trim(),
-                                'address': addressCtrl.text.trim(),
+                                'phone': cleanPhone,
+                                'address': cleanAddress,
                                 'categories': selectedCats.toList(),
                               };
-                              if (passCtrl.text.trim().isNotEmpty) {
-                                body['password'] = passCtrl.text.trim();
+                              if (cleanPass.isNotEmpty) {
+                                body['password'] = cleanPass;
                               }
                               final id = existing?['id']?.toString() ??
                                   existing?['_id']?.toString();
@@ -1498,14 +1654,23 @@ class _AdminSuppliersPageState extends State<AdminSuppliersPage> {
                                   body, id != null && id.isNotEmpty ? id : null);
                               if (sheet.mounted) Navigator.pop(sheet, true);
                             } catch (e) {
-                              if (mounted) _snack(context, '$e');
+                              if (sheet.mounted) {
+                                setSheet(() => sheetError =
+                                    '$e'.replaceFirst('ApiException: ', ''));
+                              }
                             } finally {
                               if (sheet.mounted) {
                                 setSheet(() => saving = false);
                               }
                             }
                           },
-                    icon: const Icon(Icons.save_outlined),
+                    icon: saving
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                                strokeWidth: 2, color: Colors.white))
+                        : const Icon(Icons.save_outlined),
                     label: Text(existing == null
                         ? 'Create Supplier Account'
                         : 'Save Supplier'),

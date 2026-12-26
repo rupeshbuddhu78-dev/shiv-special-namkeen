@@ -520,6 +520,13 @@ class Api {
         if (minPricePaise != null) 'minPricePaise': '$minPricePaise',
         if (maxPricePaise != null) 'maxPricePaise': '$maxPricePaise',
       });
+  static Future<List<Map<String, dynamic>>> allProducts() async {
+    final d = _decode(await http.get(Uri.parse('$apiRoot/products'), headers: headers));
+    final list = d is List ? d : (d is Map ? d['items'] : null);
+    return list is List
+        ? list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
+        : <Map<String, dynamic>>[];
+  }
   static Future<PagedResponse> ordersPage(String? cursor, {String? search, String? scope, String? date, Map<String,String> filters=const {}}) =>
       _fetchPage('$apiRoot/orders', cursor, query: {
         ...filters,
@@ -2082,7 +2089,17 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
   int orderHistoryVersion = 0;
   int supplierQueueVersion = 0;
   String supplierStage = 'packing_assigned';
+  int shopVersion = 0;
+  String shopCategory = '';
   bool busy = false;
+
+  void _openShopCategory([String category = '']) {
+    setState(() {
+      shopCategory = category.trim();
+      shopVersion++;
+      tab = 1;
+    });
+  }
   int newCouponCount = 0;
   String get role => (user['role'] ?? '').toString().toLowerCase();
   bool get admin => role == 'admin';
@@ -2194,7 +2211,8 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
                 key: ValueKey('dashboard-$dashboardVersion'),
                 admin: false,
                 delivery: delivery,
-                onProducts: () => setState(() => tab = 1),
+                onProducts: () => _openShopCategory(''),
+                onOpenCategory: _openShopCategory,
                 onOrders: delivery ? () => _openDeliveryQueue() : () => setState(() => tab = 2),
                 onReturns: () => _openDeliveryQueue(returns: true),
                 onNotifications: _showInbox,
@@ -2210,7 +2228,9 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
                   initialReturns: startWithReturns)
             else
               ProductListPage(
+                  key: ValueKey('shop-$shopVersion'),
                   readOnly: true,
+                  initialCategory: shopCategory,
                   onOrderCompleted: _showOrderHistory),
             if (!delivery)
               OrdersPage(
@@ -2363,6 +2383,7 @@ class DashboardHome extends StatefulWidget {
       this.onSuppliers,
       this.onCategories,
       this.onSeo,
+      this.onOpenCategory,
       required this.onLogout});
   final Map<String, dynamic> user;
   final bool admin, delivery;
@@ -2379,13 +2400,24 @@ class DashboardHome extends StatefulWidget {
   final VoidCallback? onSuppliers;
   final VoidCallback? onCategories;
   final VoidCallback? onSeo;
+  final ValueChanged<String>? onOpenCategory;
   @override
   State<DashboardHome> createState() => _DashboardHomeState();
 }
 
 class _DashboardHomeState extends State<DashboardHome> with WidgetsBindingObserver {
   late Future<List<dynamic>> products =
-      Api.productsPage(null).then((page) => page.items);
+      (!widget.admin && !widget.delivery)
+          ? Api.allProducts()
+          : Api.productsPage(null).then((page) => page.items);
+  late Future<List<Map<String, dynamic>>> homeCategories =
+      (!widget.admin && !widget.delivery)
+          ? Api.categories(
+              audience: widget.user['role'] == 'customer'
+                  ? 'customer'
+                  : 'retailer')
+          : Future.value(const <Map<String, dynamic>>[]);
+  String selectedHomeCategory = '';
   late Future<Map<String, dynamic>> summary =
       widget.admin ? Api.adminDashboardSummary() : Api.sellerDashboardSummary();
   late Future<Map<String, dynamic>> roleOrdersSummary =
@@ -2425,14 +2457,21 @@ class _DashboardHomeState extends State<DashboardHome> with WidgetsBindingObserv
         final roleSummaryFuture = Api.ordersSummary();
         final result = await Future.wait<dynamic>([
           roleSummaryFuture,
-          if (!widget.delivery) Api.productsPage(null),
+          if (!widget.delivery) Api.allProducts(),
+          if (!widget.delivery)
+            Api.categories(
+                audience: widget.user['role'] == 'customer'
+                    ? 'customer'
+                    : 'retailer'),
         ]);
         if (mounted) {
           setState(() {
             roleOrdersSummary = Future.value(result[0] as Map<String, dynamic>);
             if (!widget.delivery) {
               summary = Api.sellerDashboardSummary();
-              products = Future.value((result[1] as PagedResponse).items);
+              products = Future.value(result[1] as List<Map<String, dynamic>>);
+              homeCategories =
+                  Future.value(result[2] as List<Map<String, dynamic>>);
             }
           });
         }
@@ -3083,6 +3122,28 @@ class _DashboardHomeState extends State<DashboardHome> with WidgetsBindingObserv
                               color: Colors.white,
                               fontSize: 23,
                               fontWeight: FontWeight.w900))),
+                  ValueListenableBuilder<List<CartLine>>(
+                    valueListenable: CartStore.lines,
+                    builder: (_, lines, __) => _headerIcon(
+                      Icons.shopping_cart_outlined,
+                      badge: lines.isNotEmpty ? '${CartStore.count}' : null,
+                      onPressed: () {
+                        if (lines.isEmpty) {
+                          widget.onProducts();
+                          return;
+                        }
+                        Navigator.push<void>(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => CartPage(
+                              onOrderCompleted: widget.onOrders,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 2),
                   _inboxBell(),
                   const SizedBox(width: 3),
                   _userAvatar(name),
@@ -3160,13 +3221,7 @@ class _DashboardHomeState extends State<DashboardHome> with WidgetsBindingObserv
             padding: const EdgeInsets.fromLTRB(20, 22, 20, 30),
             child:
                 Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Row(children: [
-                Expanded(child: _sectionTitle('Shop Products', null, null)),
-                TextButton(
-                    onPressed: widget.onProducts, child: const Text('View all'))
-              ]),
-              const SizedBox(height: 11),
-              _retailerProductsPreview(),
+              _homeCategoriesAndProducts(),
               const SizedBox(height: 25),
               _sectionTitle('Quick Actions', null, null),
               const SizedBox(height: 12),
@@ -3203,7 +3258,7 @@ class _DashboardHomeState extends State<DashboardHome> with WidgetsBindingObserv
                         'Edit profile',
                         Icons.store_rounded,
                         const Color(0xFFF0E7FF),
-                        widget.onOrders))
+                        widget.onSettings))
               ]),
               const SizedBox(height: 25),
             ]))
@@ -3334,77 +3389,471 @@ class _DashboardHomeState extends State<DashboardHome> with WidgetsBindingObserv
                     fontWeight: FontWeight.w700))
           ]));
 
-  Widget _retailerProductsPreview() => FutureBuilder<List<dynamic>>(
-      future: products,
-      builder: (context, snap) {
-        final list = snap.data ?? const [];
-        if (list.isEmpty)
-          return _homeAction(
-              'Browse namkeen',
-              'Choose products and add them to your cart',
-              Icons.storefront_rounded,
-              widget.onProducts);
-        return SizedBox(
-            height: 184,
+  void _openShopForCategory(String cat) {
+    if (widget.onOpenCategory != null) {
+      widget.onOpenCategory!(cat);
+    } else {
+      widget.onProducts();
+    }
+  }
+
+  Future<void> _openHomeProduct(Map<String, dynamic> p) async {
+    final packs = p['packaging'] is List
+        ? (p['packaging'] as List)
+            .whereType<Map>()
+            .where((x) => x['enabled'] != false)
+            .toList()
+        : <Map>[];
+    final inStock = p['inStock'] != false;
+    final pid = '${p['id'] ?? p['_id'] ?? ''}';
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheet) => Padding(
+        padding: EdgeInsets.fromLTRB(
+            18, 4, 18, MediaQuery.of(sheet).viewInsets.bottom + 20),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(
+                height: 180,
+                width: double.infinity,
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF1F6FF),
+                    borderRadius: BorderRadius.circular(18),
+                  ),
+                  child: ProductPhoto(product: p, fit: BoxFit.contain),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(children: [
+                Expanded(
+                  child: Text(
+                    '${p['name'] ?? 'Product'}',
+                    style: const TextStyle(
+                        color: navy, fontSize: 20, fontWeight: FontWeight.w900),
+                  ),
+                ),
+                if ('${p['category'] ?? ''}'.trim().isNotEmpty)
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFE5EEFF),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      '${p['category']}',
+                      style: const TextStyle(
+                          color: navy,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800),
+                    ),
+                  ),
+              ]),
+              if ('${p['description'] ?? ''}'.trim().isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text('${p['description']}',
+                    style: const TextStyle(color: Colors.black54, fontSize: 13)),
+              ],
+              const SizedBox(height: 14),
+              const Text('Select Pack to Add to Cart',
+                  style: TextStyle(
+                      color: navy, fontWeight: FontWeight.w800, fontSize: 14)),
+              const SizedBox(height: 8),
+              if (!inStock)
+                const Text('Currently unavailable',
+                    style: TextStyle(
+                        color: Colors.red, fontWeight: FontWeight.w700))
+              else if (packs.isEmpty)
+                FilledButton(
+                  onPressed: () {
+                    Navigator.pop(sheet);
+                    _openShopForCategory('${p['category'] ?? ''}');
+                  },
+                  child: const Text('View in Shop'),
+                )
+              else
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final pack in packs)
+                      ActionChip(
+                        avatar: const Icon(Icons.add_shopping_cart,
+                            size: 17, color: navy),
+                        label: Text(
+                            '${pack['name']} • ${_money(pack['pricePaise'])}'),
+                        onPressed: pid.isEmpty
+                            ? null
+                            : () {
+                                CartStore.add(CartLine(
+                                  deal: _deal(p),
+                                  productId: pid,
+                                  name: '${p['name'] ?? 'Product'}',
+                                  packaging: '${pack['name']}',
+                                  piecesPerPack:
+                                      int.tryParse('${pack['units']}') ?? 1,
+                                  quantity: 1,
+                                  unitPricePaise:
+                                      int.tryParse('${pack['pricePaise']}') ??
+                                          0,
+                                  imageUrl: '${p['imageUrl'] ?? ''}',
+                                ));
+                                Navigator.pop(sheet);
+                                _snack(context,
+                                    'Added ${p['name']} (${pack['name']}) to cart');
+                              },
+                      ),
+                  ],
+                ),
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton(
+                  onPressed: () {
+                    Navigator.pop(sheet);
+                    _openShopForCategory('${p['category'] ?? ''}');
+                  },
+                  child: const Text('Open Full Shop'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _homeProductCard(Map<String, dynamic> p) {
+    final catLabel = '${p['category'] ?? ''}'.trim();
+    return InkWell(
+      onTap: () => unawaited(_openHomeProduct(p)),
+      borderRadius: BorderRadius.circular(19),
+      child: Container(
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(19),
+          boxShadow: const [
+            BoxShadow(
+                color: Color(0x160A3D90), blurRadius: 12, offset: Offset(0, 5))
+          ],
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Stack(
+                children: [
+                  Container(
+                    width: double.infinity,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF1F6FF),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: ProductPhoto(
+                        product: p, fit: BoxFit.contain, showArrows: false),
+                  ),
+                  if (catLabel.isNotEmpty)
+                    Positioned(
+                      left: 6,
+                      top: 6,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 7, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withOpacity(.92),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          catLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                              color: navy,
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w800),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              '${p['name'] ?? 'Product'}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: navy, fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 3),
+            Row(children: [
+              Expanded(
+                child: Text(
+                  _startingPrice(p),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                      color: blue, fontWeight: FontWeight.w900, fontSize: 12.5),
+                ),
+              ),
+              Container(
+                width: 26,
+                height: 26,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFE5EEFF),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: const Icon(Icons.add_shopping_cart_rounded,
+                    color: navy, size: 15),
+              ),
+            ]),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _homeCategoryShelf(String title, List<Map<String, dynamic>> items,
+          {String? categoryFilter}) =>
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(children: [
+            Expanded(
+              child: Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                    color: navy, fontSize: 18, fontWeight: FontWeight.w900),
+              ),
+            ),
+            TextButton(
+              onPressed: () => _openShopForCategory(categoryFilter ?? ''),
+              child: Text(
+                'View all (${items.length})',
+                style: const TextStyle(fontWeight: FontWeight.w800),
+              ),
+            ),
+          ]),
+          const SizedBox(height: 8),
+          SizedBox(
+            height: 196,
             child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: items.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 12),
+              itemBuilder: (_, i) =>
+                  SizedBox(width: 158, child: _homeProductCard(items[i])),
+            ),
+          ),
+        ],
+      );
+
+  Widget _homeCategoriesAndProducts() => FutureBuilder<List<dynamic>>(
+        future: Future.wait<dynamic>([homeCategories, products]),
+        builder: (context, snap) {
+          final cats = snap.hasData
+              ? (snap.data![0] as List<Map<String, dynamic>>)
+              : const <Map<String, dynamic>>[];
+          final rawProducts = snap.hasData
+              ? (snap.data![1] as List<dynamic>)
+              : const <dynamic>[];
+          final allItems = rawProducts
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+
+          if (!snap.hasData && snap.connectionState == ConnectionState.waiting) {
+            return const Padding(
+              padding: EdgeInsets.symmetric(vertical: 24),
+              child: Center(child: CircularProgressIndicator()),
+            );
+          }
+
+          if (selectedHomeCategory.isNotEmpty &&
+              !cats.any((c) =>
+                  '${c['name'] ?? ''}'.trim().toLowerCase() ==
+                  selectedHomeCategory.toLowerCase())) {
+            selectedHomeCategory = '';
+          }
+
+          final widgets = <Widget>[];
+
+          if (cats.isNotEmpty) {
+            widgets.add(Row(children: [
+              Expanded(child: _sectionTitle('Categories', null, null)),
+              TextButton(
+                onPressed: () => _openShopForCategory(selectedHomeCategory),
+                child: const Text('Open Shop'),
+              ),
+            ]));
+            widgets.add(const SizedBox(height: 8));
+            widgets.add(SizedBox(
+              height: 44,
+              child: ListView(
                 scrollDirection: Axis.horizontal,
-                itemCount: list.length.clamp(0, 6),
-                separatorBuilder: (_, __) => const SizedBox(width: 12),
-                itemBuilder: (_, i) {
-                  final p = list[i] is Map
-                      ? Map<String, dynamic>.from(list[i])
-                      : <String, dynamic>{};
-                  return SizedBox(
-                      width: 155,
-                      child: InkWell(
-                          onTap: widget.onProducts,
-                          borderRadius: BorderRadius.circular(19),
-                          child: Container(
-                              padding: const EdgeInsets.all(10),
-                              decoration: BoxDecoration(
-                                  color: Colors.white,
-                                  borderRadius: BorderRadius.circular(19),
-                                  boxShadow: const [
-                                    BoxShadow(
-                                        color: Color(0x160A3D90),
-                                        blurRadius: 12,
-                                        offset: Offset(0, 5))
-                                  ]),
-                              child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Expanded(
-                                        child: Container(
-                                            width: double.infinity,
-                                            decoration: BoxDecoration(
-                                                color: const Color(0xFFF1F6FF),
-                                                borderRadius:
-                                                    BorderRadius.circular(14)),
-                                            child: ProductPhoto(
-                                                product: p,
-                                                fit: BoxFit.contain,
-                                                showArrows: false))),
-                                    const SizedBox(height: 8),
-                                    Text('${p['name'] ?? 'Namkeen'}',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                            color: navy,
-                                            fontWeight: FontWeight.w800)),
-                                    const SizedBox(height: 3),
-                                    Row(children: [
-                                      Expanded(
-                                          child: Text(_startingPrice(p),
-                                              style: const TextStyle(
-                                                  color: blue,
-                                                  fontWeight:
-                                                      FontWeight.w900))),
-                                      const Icon(Icons.arrow_forward_rounded,
-                                          color: blue, size: 18)
-                                    ])
-                                  ]))));
-                }));
-      });
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ChoiceChip(
+                      label: Text('All (${allItems.length})'),
+                      selected: selectedHomeCategory.isEmpty,
+                      selectedColor: navy,
+                      labelStyle: TextStyle(
+                        color:
+                            selectedHomeCategory.isEmpty ? Colors.white : navy,
+                        fontWeight: FontWeight.w800,
+                      ),
+                      onSelected: (_) =>
+                          setState(() => selectedHomeCategory = ''),
+                    ),
+                  ),
+                  for (final c in cats)
+                    if ('${c['name'] ?? ''}'.trim().isNotEmpty)
+                      Builder(builder: (_) {
+                        final cname = '${c['name']}'.trim();
+                        final cnt = allItems
+                            .where((p) =>
+                                '${p['category'] ?? ''}'
+                                    .trim()
+                                    .toLowerCase() ==
+                                cname.toLowerCase())
+                            .length;
+                        final isSelected = selectedHomeCategory.toLowerCase() ==
+                            cname.toLowerCase();
+                        return Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: ChoiceChip(
+                            label: Text(cnt > 0 ? '$cname ($cnt)' : cname),
+                            selected: isSelected,
+                            selectedColor: navy,
+                            labelStyle: TextStyle(
+                              color: isSelected ? Colors.white : navy,
+                              fontWeight: FontWeight.w800,
+                            ),
+                            onSelected: (_) => setState(() {
+                              selectedHomeCategory = isSelected ? '' : cname;
+                            }),
+                          ),
+                        );
+                      }),
+                ],
+              ),
+            ));
+            widgets.add(const SizedBox(height: 16));
+          }
+
+          if (allItems.isEmpty) {
+            widgets.add(_homeAction(
+                'Browse products',
+                'Choose products and add them to your cart',
+                Icons.storefront_rounded,
+                widget.onProducts));
+            return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: widgets);
+          }
+
+          if (selectedHomeCategory.isNotEmpty) {
+            final filtered = allItems
+                .where((p) =>
+                    '${p['category'] ?? ''}'.trim().toLowerCase() ==
+                    selectedHomeCategory.toLowerCase())
+                .toList();
+            widgets.add(Row(children: [
+              Expanded(
+                child: Text(
+                  selectedHomeCategory,
+                  style: const TextStyle(
+                      color: navy, fontSize: 19, fontWeight: FontWeight.w900),
+                ),
+              ),
+              TextButton(
+                onPressed: () => _openShopForCategory(selectedHomeCategory),
+                child: const Text('Shop all →'),
+              ),
+            ]));
+            widgets.add(const SizedBox(height: 8));
+            if (filtered.isEmpty) {
+              widgets.add(Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(18),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(18),
+                ),
+                child: Text(
+                  '"$selectedHomeCategory" category me abhi koi product nahi hai.',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.black54),
+                ),
+              ));
+            } else {
+              widgets.add(GridView.builder(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                itemCount: filtered.length,
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 2,
+                  crossAxisSpacing: 12,
+                  mainAxisSpacing: 12,
+                  childAspectRatio: 0.78,
+                ),
+                itemBuilder: (_, i) => _homeProductCard(filtered[i]),
+              ));
+            }
+            return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: widgets);
+          }
+
+          // "All" view: show a dedicated shelf for every Admin category with products,
+          // followed by any remaining products so 100% of items appear on Home!
+          final matchedIds = <String>{};
+          var shelvesAdded = 0;
+          for (final c in cats) {
+            final cname = '${c['name'] ?? ''}'.trim();
+            if (cname.isEmpty) continue;
+            final group = allItems
+                .where((p) =>
+                    '${p['category'] ?? ''}'.trim().toLowerCase() ==
+                    cname.toLowerCase())
+                .toList();
+            if (group.isEmpty) continue;
+            for (final p in group) {
+              final pid = '${p['id'] ?? p['_id'] ?? p['name']}';
+              matchedIds.add(pid);
+            }
+            if (shelvesAdded > 0) widgets.add(const SizedBox(height: 18));
+            widgets.add(
+                _homeCategoryShelf(cname, group, categoryFilter: cname));
+            shelvesAdded++;
+          }
+
+          final remaining = allItems
+              .where((p) => !matchedIds.contains('${p['id'] ?? p['_id'] ?? p['name']}'))
+              .toList();
+          if (remaining.isNotEmpty) {
+            if (shelvesAdded > 0) widgets.add(const SizedBox(height: 18));
+            widgets.add(_homeCategoryShelf(
+                shelvesAdded > 0 ? 'More Products' : 'Shop Products',
+                remaining));
+          }
+
+          return Column(
+              crossAxisAlignment: CrossAxisAlignment.start, children: widgets);
+        },
+      );
 
   Widget _retailerStat(
           String label, Future<List<dynamic>> source, IconData icon) =>
@@ -6138,8 +6587,12 @@ class _NotificationsPageState extends State<NotificationsPage> {
 
 class ProductListPage extends StatefulWidget {
   const ProductListPage(
-      {super.key, this.readOnly = false, this.onOrderCompleted});
+      {super.key,
+      this.readOnly = false,
+      this.initialCategory = '',
+      this.onOrderCompleted});
   final bool readOnly;
+  final String initialCategory;
   final VoidCallback? onOrderCompleted;
   @override
   State<ProductListPage> createState() => _ProductListPageState();
@@ -6147,7 +6600,7 @@ class ProductListPage extends StatefulWidget {
 
 class _ProductListPageState extends State<ProductListPage> {
   String audience = '';
-  String selectedCategory = '';
+  late String selectedCategory = widget.initialCategory.trim();
   String search = '';
   int? minPricePaise, maxPricePaise;
   List<Map<String, dynamic>> categoryTabs = const [];

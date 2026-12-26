@@ -186,8 +186,38 @@ const profile = (user) => ({
 });
 
 export const normalizePhone = (value) => value.replace(/[\s().-]/g, '');
+const normalizeFlexiblePhone = (value) => {
+  const cleaned = normalizePhone(String(value ?? ''));
+  if (/^0[1-9]\d{9}$/.test(cleaned)) return cleaned.slice(1);
+  return cleaned;
+};
+const phoneLookupVariants = (normalized) => {
+  const variants = new Set([normalized]);
+  if (/^[6-9]\d{9}$/.test(normalized)) {
+    variants.add(`+91${normalized}`);
+    variants.add(`91${normalized}`);
+  } else if (/^\+91[6-9]\d{9}$/.test(normalized)) {
+    variants.add(normalized.slice(3));
+    variants.add(normalized.slice(1));
+  } else if (/^91[6-9]\d{9}$/.test(normalized)) {
+    variants.add(normalized.slice(2));
+    variants.add(`+${normalized}`);
+  }
+  return [...variants];
+};
+const formatApiError = (error) => {
+  if (error instanceof z.ZodError) {
+    const messages = error.issues
+      .map((issue) => (issue.message || '').trim())
+      .filter(Boolean);
+    if (messages.length) return [...new Set(messages)].join('. ');
+  }
+  return error?.message || 'Request failed';
+};
 export const phoneSchema = z.string().transform(normalizePhone)
   .refine((value) => /^\+?[1-9]\d{7,14}$/.test(value), 'phone must be a valid international number');
+const supplierPhoneSchema = z.string().transform(normalizeFlexiblePhone)
+  .refine((value) => /^\+?[1-9]\d{7,14}$/.test(value), 'Enter a valid 10-digit phone number');
 const locationSchema = z.object({ latitude: z.number().finite().min(-90).max(90), longitude: z.number().finite().min(-180).max(180) });
 const registrationSchema = z.object({
   name: z.string().trim().min(2), phone: phoneSchema, phoneVerificationToken: z.string().min(32), address: z.string().max(1000).optional(),
@@ -275,8 +305,12 @@ app.post('/api/auth/login', authLoginLimiter, async (req, res) => {
   const { phone, password } = req.body || {};
   if (typeof phone !== 'string' || typeof password !== 'string') return res.status(400).json({ error: 'phone and password are required' });
   let normalizedPhone;
-  try { normalizedPhone = phoneSchema.parse(phone); } catch { return res.status(400).json({ error: 'phone must be a valid international number' }); }
-  const user = await User.findOne({ phone: normalizedPhone });
+  try { normalizedPhone = supplierPhoneSchema.parse(phone); } catch { return res.status(400).json({ error: 'phone must be a valid international number' }); }
+  let user = await User.findOne({ phone: normalizedPhone });
+  if (!user) {
+    const alts = phoneLookupVariants(normalizedPhone).filter((p) => p !== normalizedPhone);
+    if (alts.length) user = await User.findOne({ phone: { $in: alts } });
+  }
   if (!user || !(await compare(password, user.passwordHash || ''))) return res.status(401).json({ error: 'Invalid credentials' });
   if ((user.accountStatus || 'active') !== 'active') return res.status(403).json({ error: 'This account is suspended or deleted', code: 'ACCOUNT_INACTIVE' });
   const accountPending = ['retailer', 'delivery'].includes(user.role) && (user.approvalStatus || 'approved') !== 'approved';
@@ -905,17 +939,17 @@ const productSchema = z.object({
 });
 
 // ---------------------------------------------------------------------------
-// Dynamic Categories (public read, admin CRUD). Legacy Product.category names
-// are automatically merged so existing products always appear under a tab.
+// Dynamic Categories (public read, admin CRUD). Only real Admin-created
+// Category documents are returned — no hardcoded or unmanaged dummy tags.
 // ---------------------------------------------------------------------------
 const categoryInputSchema = z.object({
   name: z.string().trim().min(2, 'Category name must be at least 2 characters').max(80),
-  description: z.string().trim().max(240).default(''),
+  description: z.preprocess((v) => (v == null ? '' : String(v)), z.string().trim().max(240)).default(''),
   sortOrder: z.coerce.number().int().min(0).max(9999).default(0),
   active: z.boolean().default(true),
 });
 
-async function listMergedCategories({ includeInactive = false, audience = '' } = {}) {
+async function listManagedCategories({ includeInactive = false, audience = '' } = {}) {
   const productFilter = { active: true };
   if (audience === 'customer') productFilter.audience = { $in: ['customer', 'both'] };
   else if (audience === 'retailer') productFilter.$or = [{ audience: 'retailer' }, { audience: 'both' }, { audience: { $exists: false } }];
@@ -927,53 +961,33 @@ async function listMergedCategories({ includeInactive = false, audience = '' } =
     ]),
   ]);
   const countBySlug = new Map();
-  const legacyNames = new Map();
   for (const entry of productCounts) {
     const raw = String(entry._id || '').trim();
     if (!raw) continue;
     const slug = slugifyCategory(raw);
     if (!slug) continue;
     countBySlug.set(slug, (countBySlug.get(slug) || 0) + entry.count);
-    if (!legacyNames.has(slug)) legacyNames.set(slug, raw);
   }
-  const seen = new Set();
-  const items = saved.map((cat) => {
-    seen.add(cat.slug);
-    return {
-      id: cat._id.toString(),
-      name: cat.name,
-      slug: cat.slug,
-      description: cat.description || '',
-      sortOrder: Number(cat.sortOrder || 0),
-      active: cat.active !== false,
-      productCount: countBySlug.get(cat.slug) || 0,
-      managed: true,
-    };
-  });
-  for (const [slug, name] of legacyNames) {
-    if (seen.has(slug)) continue;
-    items.push({
-      id: '',
-      name,
-      slug,
-      description: '',
-      sortOrder: 999,
-      active: true,
-      productCount: countBySlug.get(slug) || 0,
-      managed: false,
-    });
-  }
-  return items;
+  return saved.map((cat) => ({
+    id: cat._id.toString(),
+    name: cat.name,
+    slug: cat.slug,
+    description: cat.description || '',
+    sortOrder: Number(cat.sortOrder || 0),
+    active: cat.active !== false,
+    productCount: countBySlug.get(cat.slug) || 0,
+    managed: true,
+  }));
 }
 
 app.get('/api/categories', async (req, res) => {
   const audience = `${req.query.audience || ''}`.trim().toLowerCase();
-  const items = await listMergedCategories({ includeInactive: false, audience });
+  const items = await listManagedCategories({ includeInactive: false, audience });
   res.json({ categories: items });
 });
 
 app.get('/api/admin/categories', auth, allow('admin'), async (_, res) => {
-  const items = await listMergedCategories({ includeInactive: true });
+  const items = await listManagedCategories({ includeInactive: true });
   res.json({ categories: items });
 });
 
@@ -994,7 +1008,7 @@ app.post('/api/admin/categories', auth, allow('admin'), async (req, res) => {
     });
   } catch (error) {
     if (error?.code === 11000) return res.status(409).json({ error: 'A category with this name already exists' });
-    res.status(400).json({ error: error.message });
+    res.status(400).json({ error: formatApiError(error) });
   }
 });
 
@@ -1033,7 +1047,7 @@ app.patch('/api/admin/categories/:id', auth, allow('admin'), async (req, res) =>
     });
   } catch (error) {
     if (error?.code === 11000) return res.status(409).json({ error: 'A category with this name already exists' });
-    res.status(400).json({ error: error.message });
+    res.status(400).json({ error: formatApiError(error) });
   }
 });
 
@@ -1041,6 +1055,8 @@ app.delete('/api/admin/categories/:id', auth, allow('admin'), async (req, res) =
   if (!isObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid category ID' });
   const deleted = await Category.findByIdAndDelete(req.params.id);
   if (!deleted) return res.status(404).json({ error: 'Category not found' });
+  const nameRe = new RegExp(`^${escapeRegex(deleted.name)}$`, 'i');
+  await User.updateMany({ role: 'supplier' }, { $pull: { categories: nameRe } }).catch(() => {});
   res.json({ ok: true, id: deleted._id.toString(), name: deleted.name });
 });
 
@@ -1049,28 +1065,35 @@ app.delete('/api/admin/categories/:id', auth, allow('admin'), async (req, res) =
 // self-register; Admin creates their account with phone, password, name,
 // address, optional factory/farmhouse name and supplied categories.
 // ---------------------------------------------------------------------------
+const optTrimStr = (max) => z.preprocess((v) => (v == null ? '' : String(v)), z.string().trim().max(max));
 const supplierCreateSchema = z.object({
-  name: z.string().trim().min(2, 'Supplier name is required').max(120),
-  phone: phoneSchema,
+  name: z.string().trim().min(2, 'Supplier name must be at least 2 characters').max(120),
+  phone: supplierPhoneSchema,
   password: z.string().min(6, 'Password must be at least 6 characters').max(200),
-  address: z.string().trim().min(2, 'Address is required').max(1000),
-  factoryName: z.string().trim().max(140).optional().default(''),
-  city: z.string().trim().max(100).optional().default(''),
-  area: z.string().trim().max(100).optional().default(''),
-  categories: z.array(z.string().trim().min(1).max(80)).max(50).optional().default([]),
-  avatarUrl: cloudinaryUrl.or(z.literal('')).optional().default(''),
+  address: z.string().trim().min(2, 'Address must be at least 2 characters').max(1000),
+  factoryName: optTrimStr(140).optional().default(''),
+  city: optTrimStr(100).optional().default(''),
+  area: optTrimStr(100).optional().default(''),
+  categories: z.preprocess(
+    (v) => (Array.isArray(v) ? v.map((x) => String(x ?? '').trim()).filter(Boolean) : []),
+    z.array(z.string().min(1).max(80)).max(50),
+  ).optional().default([]),
+  avatarUrl: z.preprocess((v) => (v == null ? '' : String(v).trim()), cloudinaryUrl.or(z.literal(''))).optional().default(''),
 }).strict();
 
 const supplierUpdateSchema = z.object({
-  name: z.string().trim().min(2).max(120).optional(),
-  phone: phoneSchema.optional(),
-  password: z.string().min(6).max(200).optional(),
-  address: z.string().trim().min(2).max(1000).optional(),
-  factoryName: z.string().trim().max(140).optional(),
-  city: z.string().trim().max(100).optional(),
-  area: z.string().trim().max(100).optional(),
-  categories: z.array(z.string().trim().min(1).max(80)).max(50).optional(),
-  avatarUrl: cloudinaryUrl.or(z.literal('')).optional(),
+  name: z.string().trim().min(2, 'Supplier name must be at least 2 characters').max(120).optional(),
+  phone: supplierPhoneSchema.optional(),
+  password: z.string().min(6, 'Password must be at least 6 characters').max(200).optional(),
+  address: z.string().trim().min(2, 'Address must be at least 2 characters').max(1000).optional(),
+  factoryName: optTrimStr(140).optional(),
+  city: optTrimStr(100).optional(),
+  area: optTrimStr(100).optional(),
+  categories: z.preprocess(
+    (v) => (v === undefined ? undefined : (Array.isArray(v) ? v.map((x) => String(x ?? '').trim()).filter(Boolean) : [])),
+    z.array(z.string().min(1).max(80)).max(50).optional(),
+  ),
+  avatarUrl: z.preprocess((v) => (v === undefined ? undefined : (v == null ? '' : String(v).trim())), cloudinaryUrl.or(z.literal('')).optional()),
 }).strict();
 
 app.get('/api/admin/suppliers', auth, allow('admin'), async (req, res) => {
@@ -1112,6 +1135,29 @@ app.post('/api/admin/suppliers', auth, allow('admin'), async (req, res) => {
   try {
     const body = supplierCreateSchema.parse(req.body);
     const uniqueCats = [...new Set(body.categories.map((c) => c.trim()).filter(Boolean))];
+    const variants = phoneLookupVariants(body.phone);
+    const existing = await User.findOne({ phone: { $in: variants } });
+    if (existing) {
+      if (existing.role === 'supplier' && existing.accountStatus === 'deleted') {
+        existing.name = body.name;
+        existing.phone = body.phone;
+        existing.address = body.address;
+        existing.factoryName = body.factoryName;
+        existing.city = body.city;
+        existing.area = body.area;
+        existing.categories = uniqueCats;
+        existing.avatarUrl = body.avatarUrl;
+        existing.passwordHash = await hash(body.password);
+        existing.approvalStatus = 'approved';
+        existing.accountStatus = 'active';
+        existing.sessionVersion = (existing.sessionVersion || 0) + 1;
+        await existing.save();
+        return res.status(201).json(profile(existing));
+      }
+      return res.status(409).json({
+        error: `Phone number ${body.phone} is already registered (${existing.role} account). Please use a different phone number.`,
+      });
+    }
     const user = await User.create({
       name: body.name,
       phone: body.phone,
@@ -1129,7 +1175,7 @@ app.post('/api/admin/suppliers', auth, allow('admin'), async (req, res) => {
     res.status(201).json(profile(user));
   } catch (error) {
     if (error?.code === 11000) return res.status(409).json({ error: 'Phone number is already in use' });
-    res.status(400).json({ error: error.message });
+    res.status(400).json({ error: formatApiError(error) });
   }
 });
 
@@ -1155,7 +1201,7 @@ app.patch('/api/admin/suppliers/:id', auth, allow('admin'), async (req, res) => 
     res.json(profile(account));
   } catch (error) {
     if (error?.code === 11000) return res.status(409).json({ error: 'Phone number is already in use' });
-    res.status(400).json({ error: error.message });
+    res.status(400).json({ error: formatApiError(error) });
   }
 });
 
