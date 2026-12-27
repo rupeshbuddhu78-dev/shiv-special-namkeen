@@ -23,15 +23,25 @@ test('CORS configuration parses comma-separated origins into a strict allowlist'
   assert.deepEqual(parseCorsOrigins('https://evil.example/path,not-an-origin'), []);
 });
 
-test('website hosts permanently redirect to canonical HTTPS while preserving path and query', async () => {
+test('retired website hosts return 410 Gone without serving or redirecting the storefront', async () => {
   const { server, base } = await startServer();
   try {
-    for (const [host, forwardedProto] of [
-      ['shivspecialnamkeen.tech', 'https'],
-      ['www.shivspecialnamkeen.tech', 'https'],
-      ['www.shivspecial.in', 'https'],
-      ['shivspecial.in', 'http'],
-    ]) {
+    for (const host of ['shivspecialnamkeen.tech', 'www.shivspecialnamkeen.tech']) {
+      const response = await request(base, '/offers?category=Namkeen&sort=price', {
+        headers: { 'X-Forwarded-Host': host, 'X-Forwarded-Proto': 'https' },
+      });
+      assert.equal(response.status, 410, `${host} should be gone`);
+      assert.equal(response.headers.get('location'), null);
+    }
+  } finally {
+    server.close();
+  }
+});
+
+test('www and HTTP canonical website requests redirect while preserving path and query', async () => {
+  const { server, base } = await startServer();
+  try {
+    for (const [host, forwardedProto] of [['www.shivspecial.in', 'https'], ['shivspecial.in', 'http']]) {
       const response = await request(base, '/offers?category=Namkeen&sort=price', {
         headers: { 'X-Forwarded-Host': host, 'X-Forwarded-Proto': forwardedProto },
       });

@@ -13,9 +13,10 @@ For production Coolify, set `CORS_ORIGIN` exactly to:
 The backend parses this as an origin allowlist and returns only the matching
 request origin. Do not use `*`, include API hostnames, or leave the old website
 origins in the deployed variable. Requests without an `Origin` header (such as
-native Flutter traffic) remain functional. The old website hosts permanently
-redirect navigational GET/HEAD requests to `https://shivspecial.in`, while both
-API hostnames and `/api` payment/webhook paths remain available for compatibility.
+native Flutter traffic) remain functional. Retired website hosts return `410
+Gone` for ordinary storefront navigation; `www.shivspecial.in` and HTTP
+requests to `shivspecial.in` still redirect to the canonical HTTPS website.
+Both API hostnames and `/api` payment/webhook paths remain available for compatibility.
 
 ### New optional variables
 | Name | Default | Purpose |
@@ -45,17 +46,20 @@ API hostnames and `/api` payment/webhook paths remain available for compatibilit
 
 ## Domain and CORS verification
 
-After redeploying, verify the website redirects preserve paths and queries:
+After redeploying, verify retired hosts are gone, active redirects preserve paths
+and queries, and the API/CORS behavior remains correct:
 
 ```bash
 curl -I 'https://shivspecialnamkeen.tech/offers?category=Namkeen'
 curl -I 'https://www.shivspecialnamkeen.tech/offers?category=Namkeen'
 curl -I 'https://www.shivspecial.in/offers?category=Namkeen'
+curl -I 'https://shivspecial.in/offers?category=Namkeen'
 curl -i -H 'Origin: https://shivspecial.in' https://api.shivspecial.in/health
 curl -i -H 'Origin: https://evil.example' https://api.shivspecial.in/health
 ```
 
-The first three responses should be `301` with a canonical `Location`; the
+The first two responses should be `410`. The `www` response and an HTTP request
+to the canonical host should be `301` with a canonical `Location`; the
 allowed CORS response should contain only `Access-Control-Allow-Origin:
 https://shivspecial.in`, and the unauthorized response should contain no
 `Access-Control-Allow-Origin` header.

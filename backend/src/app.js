@@ -49,9 +49,8 @@ app.use(helmet({
     directives: {
       defaultSrc: ["'self'"],
       baseUri: ["'self'"],
-      // The storefront is also served from www.shivspecialnamkeen.tech while the
-      // API lives on api.shivspecialnamkeen.tech, so the API origin must be
-      // allowed here or every fetch from the website is blocked by the browser.
+      // The production API origin must be allowed here or browser fetches from
+      // the canonical storefront are blocked by the browser.
       connectSrc: ["'self'", 'https://*.cashfree.com', 'https://api.shivspecial.in'],
       fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
       formAction: ["'self'", 'https://*.cashfree.com'],
@@ -65,11 +64,15 @@ app.use(helmet({
   },
 }));
 const canonicalWebsiteHost = 'shivspecial.in';
-const websiteRedirectHosts = new Set(['shivspecialnamkeen.tech', 'www.shivspecialnamkeen.tech', 'www.shivspecial.in']);
+const retiredWebsiteHosts = new Set(['shivspecialnamkeen.tech', 'www.shivspecialnamkeen.tech']);
+const websiteRedirectHosts = new Set(['www.shivspecial.in']);
 app.use((req, res, next) => {
   const host = String(req.hostname || '').toLowerCase();
   const isNavigation = req.method === 'GET' || req.method === 'HEAD';
   const isApiOrCompatibilityPath = req.path === '/api' || req.path.startsWith('/api/');
+  if (retiredWebsiteHosts.has(host) && isNavigation && !isApiOrCompatibilityPath) {
+    return res.status(410).type('text').send('Gone');
+  }
   const shouldRedirectLegacyHost = websiteRedirectHosts.has(host);
   const shouldUpgradeCanonicalHost = host === canonicalWebsiteHost && req.protocol !== 'https';
   if (!isNavigation || isApiOrCompatibilityPath || (!shouldRedirectLegacyHost && !shouldUpgradeCanonicalHost)) return next();
