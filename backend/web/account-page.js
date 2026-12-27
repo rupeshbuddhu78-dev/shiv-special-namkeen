@@ -1,6 +1,6 @@
 const API = ['localhost', '127.0.0.1'].includes(location.hostname)
   ? '/api'
-  : 'https://api.shivspecialnamkeen.tech/api';
+  : 'https://api.shivspecial.in/api';
 const token = localStorage.getItem('shiv_token');
 let user = JSON.parse(localStorage.getItem('shiv_user') || 'null');
 let support = { phone: '9835638346', email: '' };

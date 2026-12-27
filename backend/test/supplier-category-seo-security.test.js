@@ -405,13 +405,13 @@ test('Samastipur SEO defaults include FSSAI 20419331000278, S.S Food and Company
     assert.match(DEFAULT_PAGE_SEO.home.keywords, /sompadi|soan papdi/i);
 
     const robots = await buildRobotsTxt();
-    assert.match(robots, /Sitemap: https:\/\/www\.shivspecialnamkeen\.tech\/sitemap\.xml/);
+    assert.match(robots, /Sitemap: https:\/\/shivspecial\.in\/sitemap\.xml/);
     assert.match(robots, /Disallow: \/admin/);
     assert.match(robots, /Disallow: \/supplier/);
 
     const sitemap = await buildSitemapXml();
     assert.match(sitemap, /<urlset/);
-    assert.match(sitemap, /https:\/\/www\.shivspecialnamkeen\.tech\//);
+    assert.match(sitemap, /https:\/\/shivspecial\.in\//);
     assert.match(sitemap, /category=Namkeen/);
   } finally {
     AppSetting.findOne = origSetting;

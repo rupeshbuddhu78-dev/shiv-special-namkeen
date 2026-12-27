@@ -9,7 +9,7 @@ export const DEFAULT_BUSINESS_SEO = Object.freeze({
   legalName: 'S.S Food and Company',
   fssaiNumber: '20419331000278',
   businessType: 'Manufacturer & Food Processing Unit',
-  siteUrl: (process.env.SITE_URL || 'https://www.shivspecialnamkeen.tech').replace(/\/+$/, ''),
+  siteUrl: (process.env.SITE_URL || 'https://shivspecial.in').replace(/\/+$/, ''),
   streetAddress: 'At-Chak Madhoul, P.O.-Motipur, Via-Tajpur',
   locality: 'Samastipur Sadar',
   city: 'Samastipur',
@@ -20,7 +20,7 @@ export const DEFAULT_BUSINESS_SEO = Object.freeze({
   longitude: '85.7810',
   phone: '+91-9835638346',
   serviceAreas: 'Samastipur, Tajpur, Motipur, Chak Madhoul, Pusa, Kalyanpur, Warisnagar, Rosera, Dalsinghsarai, Patori, Ujiarpur, Sarairanjan, Musri Gharari, Bihar',
-  ogImage: 'https://www.shivspecialnamkeen.tech/shiv-special-hero.png',
+  ogImage: 'https://shivspecial.in/shiv-special-hero.png',
   globalKeywords: 'Shiv Special Namkeen Samastipur, S.S Food and Company Samastipur, Namkeen Samastipur Bihar, Sweets Mithai Samastipur, Murabba Moraba Samastipur, Soan Papdi Sompadi Samastipur, Khane wala snacks Samastipur, Wholesale Namkeen Manufacturer Tajpur 848130',
   specialties: 'Namkeen, Sweets (Mithai), Murabba (Moraba), Soan Papdi (Sompadi), Bhujia, Mixture & Fresh Snacks',
 });

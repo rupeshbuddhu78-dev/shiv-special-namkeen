@@ -21,7 +21,7 @@
 
 1. Log in to the Cashfree merchant dashboard (production account).
 2. **Developers → Webhooks → Add Webhook**:
-   - URL: `https://api.shivspecialnamkeen.tech/api/webhooks/cashfree`
+   - URL: `https://api.shivspecial.in/api/webhooks/cashfree`
    - Events to subscribe:
      - `PAYMENT_SUCCESS`
      - `PAYMENT_FAILED`
@@ -29,7 +29,7 @@
      - All available `REFUND_*` events (refund status updates)
    - Copy the generated **secret** and set it as `CASHFREE_WEBHOOK_SECRET`
      in Coolify.
-3. Verify after deploy: `curl https://api.shivspecialnamkeen.tech/health` →
+3. Verify after deploy: `curl https://api.shivspecial.in/health` →
    `payments.webhook` should be `webhook-configured`.
 4. Test with a ₹1 sandbox order or Cashfree's webhook replay tool.
 
