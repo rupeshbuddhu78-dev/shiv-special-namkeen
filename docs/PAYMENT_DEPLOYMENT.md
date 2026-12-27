@@ -7,6 +7,16 @@
 - `CASHFREE_APP_ID`, `CASHFREE_SECRET_KEY`, `CASHFREE_ENVIRONMENT=production`
 - Cloudinary, Firebase, 2Factor variables
 
+For production Coolify, set `CORS_ORIGIN` exactly to:
+`https://shivspecial.in,https://www.shivspecial.in`
+
+The backend parses this as an origin allowlist and returns only the matching
+request origin. Do not use `*`, include API hostnames, or leave the old website
+origins in the deployed variable. Requests without an `Origin` header (such as
+native Flutter traffic) remain functional. The old website hosts permanently
+redirect navigational GET/HEAD requests to `https://shivspecial.in`, while both
+API hostnames and `/api` payment/webhook paths remain available for compatibility.
+
 ### New optional variables
 | Name | Default | Purpose |
 |---|---|---|
@@ -32,6 +42,23 @@
 3. Verify after deploy: `curl https://api.shivspecial.in/health` →
    `payments.webhook` should be `webhook-configured`.
 4. Test with a ₹1 sandbox order or Cashfree's webhook replay tool.
+
+## Domain and CORS verification
+
+After redeploying, verify the website redirects preserve paths and queries:
+
+```bash
+curl -I 'https://shivspecialnamkeen.tech/offers?category=Namkeen'
+curl -I 'https://www.shivspecialnamkeen.tech/offers?category=Namkeen'
+curl -I 'https://www.shivspecial.in/offers?category=Namkeen'
+curl -i -H 'Origin: https://shivspecial.in' https://api.shivspecial.in/health
+curl -i -H 'Origin: https://evil.example' https://api.shivspecial.in/health
+```
+
+The first three responses should be `301` with a canonical `Location`; the
+allowed CORS response should contain only `Access-Control-Allow-Origin:
+https://shivspecial.in`, and the unauthorized response should contain no
+`Access-Control-Allow-Origin` header.
 
 ## Deployment order
 
