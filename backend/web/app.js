@@ -1,6 +1,6 @@
 const API = ['localhost', '127.0.0.1'].includes(location.hostname)
   ? '/api'
-  : 'https://api.shivspecialnamkeen.tech/api';
+  : 'https://api.shivspecial.in/api';
 
 const state = {
   token: localStorage.getItem('shiv_token'),

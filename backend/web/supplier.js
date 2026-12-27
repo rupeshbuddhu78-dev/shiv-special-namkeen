@@ -3,7 +3,7 @@ const view = $('#view');
 const modal = $('#modal');
 const base = ['localhost', '127.0.0.1'].includes(location.hostname)
   ? '/api'
-  : 'https://api.shivspecialnamkeen.tech/api';
+  : 'https://api.shivspecial.in/api';
 
 let token = localStorage.getItem('shiv_token');
 let me = null;

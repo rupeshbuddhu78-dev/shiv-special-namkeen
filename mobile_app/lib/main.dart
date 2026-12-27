@@ -49,7 +49,7 @@ Future<void> main() async {
 const navy = Color(0xFF092F66);
 const blue = Color(0xFF1769AA);
 const gold = Color(0xFFFFC857);
-const apiRoot = 'https://api.shivspecialnamkeen.tech/api';
+const apiRoot = 'https://api.shivspecial.in/api';
 const defaultSupportPhone = '9835638346';
 
 Future<void> _openExternal(BuildContext context, String url) async {

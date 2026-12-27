@@ -2254,7 +2254,7 @@ class _AdminSeoPageState extends State<AdminSeoPage> {
                                     fontWeight: FontWeight.w800)),
                             const SizedBox(height: 4),
                             Text(
-                              '${siteUrlCtrl.text.trim().isEmpty ? 'https://shivspecialnamkeen.com' : siteUrlCtrl.text.trim()}/${selectedPage == 'home' ? '' : '$selectedPage.html'}',
+                              '${siteUrlCtrl.text.trim().isEmpty ? 'https://shivspecial.in' : siteUrlCtrl.text.trim()}/${selectedPage == 'home' ? '' : '$selectedPage.html'}',
                               style: TextStyle(
                                   color: Colors.green.shade800, fontSize: 11),
                             ),

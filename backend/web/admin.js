@@ -3,7 +3,7 @@ const $ = (s) => document.querySelector(s),
   modal = $('dialog'),
   base = ['localhost', '127.0.0.1'].includes(location.hostname)
     ? '/api'
-    : 'https://api.shivspecialnamkeen.tech/api',
+    : 'https://api.shivspecial.in/api',
   token = localStorage.getItem('shiv_token');
 let me,
   section,
@@ -1044,7 +1044,7 @@ async function seoPage() {
   const pageCards = seoPagesMeta
     .map(([key, label, defPath], idx) => {
       const pg = pgMap[key] || {};
-      const urlPreview = (b.siteUrl || 'https://www.shivspecialnamkeen.tech').replace(/\/+$/, '') + (pg.path || defPath);
+      const urlPreview = (b.siteUrl || 'https://shivspecial.in').replace(/\/+$/, '') + (pg.path || defPath);
       return `<details ${idx === 0 ? 'open' : ''} data-seo-page="${key}">
         <summary>${esc(label)} · <small>${esc(pg.robots || 'index, follow')}</small></summary>
         <div class="seo-preview" data-preview="${key}">

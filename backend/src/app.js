@@ -52,7 +52,7 @@ app.use(helmet({
       // The storefront is also served from www.shivspecialnamkeen.tech while the
       // API lives on api.shivspecialnamkeen.tech, so the API origin must be
       // allowed here or every fetch from the website is blocked by the browser.
-      connectSrc: ["'self'", 'https://*.cashfree.com', 'https://api.shivspecialnamkeen.tech'],
+      connectSrc: ["'self'", 'https://*.cashfree.com', 'https://api.shivspecial.in'],
       fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
       formAction: ["'self'", 'https://*.cashfree.com'],
       frameAncestors: ["'self'"],
@@ -2092,7 +2092,7 @@ const paymentActionLimiter = rateLimit({ windowMs: 60_000, limit: 20, standardHe
 // Return URLs are generated server-side. Client-supplied destinations are
 // accepted only when https and on a trusted storefront origin, and a
 // configured CASHFREE_RETURN_URL always overrides them.
-const allowedReturnHosts = new Set(['shivspecialnamkeen.tech', 'www.shivspecialnamkeen.tech', 'api.shivspecialnamkeen.tech']);
+const allowedReturnHosts = new Set(['shivspecial.in', 'www.shivspecial.in', 'api.shivspecial.in', 'shivspecialnamkeen.tech', 'www.shivspecialnamkeen.tech', 'api.shivspecialnamkeen.tech']);
 if (config.corsOrigin && config.corsOrigin !== '*') {
   String(config.corsOrigin).split(',').forEach((origin) => {
     try { allowedReturnHosts.add(new URL(origin.trim()).host); } catch {}
