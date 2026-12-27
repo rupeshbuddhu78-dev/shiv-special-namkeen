@@ -64,7 +64,25 @@ app.use(helmet({
     },
   },
 }));
-app.use(cors({ origin: config.corsOrigin === '*' ? true : config.corsOrigin }));
+const canonicalWebsiteHost = 'shivspecial.in';
+const websiteRedirectHosts = new Set(['shivspecialnamkeen.tech', 'www.shivspecialnamkeen.tech', 'www.shivspecial.in']);
+app.use((req, res, next) => {
+  const host = String(req.hostname || '').toLowerCase();
+  const isNavigation = req.method === 'GET' || req.method === 'HEAD';
+  const isApiOrCompatibilityPath = req.path === '/api' || req.path.startsWith('/api/');
+  const shouldRedirectLegacyHost = websiteRedirectHosts.has(host);
+  const shouldUpgradeCanonicalHost = host === canonicalWebsiteHost && req.protocol !== 'https';
+  if (!isNavigation || isApiOrCompatibilityPath || (!shouldRedirectLegacyHost && !shouldUpgradeCanonicalHost)) return next();
+  const originalUrl = String(req.originalUrl || '/');
+  const safePathAndQuery = originalUrl.startsWith('/') ? originalUrl : '/';
+  return res.redirect(301, `https://${canonicalWebsiteHost}${safePathAndQuery}`);
+});
+app.use(cors({
+  origin: (requestOrigin, callback) => {
+    if (!requestOrigin) return callback(null, true);
+    return callback(null, config.corsOrigins.includes(requestOrigin) ? requestOrigin : false);
+  },
+}));
 // Cashfree webhooks must receive the original raw body for HMAC signature
 // verification, so the webhook router is mounted BEFORE the global JSON parser.
 app.use('/api/webhooks', cashfreeWebhookRouter);

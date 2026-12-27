@@ -3,6 +3,19 @@ import { resolveCloudinaryCredentials } from './cloudinary-config.js';
 import { normalizeCashfreeEnvironment } from './cashfree-config.js';
 import { APPROVED_OTP_TEMPLATE } from './twofactor-sms.js';
 const cashfreeEnvironment = normalizeCashfreeEnvironment(process.env.CASHFREE_ENVIRONMENT);
+export function parseCorsOrigins(value) {
+  const raw = String(value ?? '').trim();
+  if (!raw || raw === '*') return [];
+  return [...new Set(raw.split(',').map((item) => item.trim()).filter(Boolean).map((origin) => {
+    try {
+      const parsed = new URL(origin);
+      if (!['http:', 'https:'].includes(parsed.protocol) || parsed.pathname !== '/' || parsed.search || parsed.hash) return null;
+      return parsed.origin;
+    } catch {
+      return null;
+    }
+  }).filter(Boolean))];
+}
 if (process.env.NODE_ENV === 'production' && (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32 || process.env.JWT_SECRET === 'dev-only-change-me')) {
   throw new Error('JWT_SECRET must be configured with at least 32 characters in production');
 }
@@ -11,6 +24,7 @@ export const config = {
   mongoUri: process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/shiv_special_namkeen',
   jwtSecret: process.env.JWT_SECRET || 'development-only-change-me',
   corsOrigin: process.env.CORS_ORIGIN || '*',
+  corsOrigins: parseCorsOrigins(process.env.CORS_ORIGIN),
   cloudinary: resolveCloudinaryCredentials(process.env),
   cashfree: {
     appId: (process.env.CASHFREE_APP_ID || '').trim(),
