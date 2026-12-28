@@ -3290,7 +3290,7 @@ class _DashboardHomeState extends State<DashboardHome> with WidgetsBindingObserv
               Icons.storefront_rounded,
               'Shiv Bhujia Bhandar',
               'Ahar Road, At-Chak Madhoul, P.O.-Motipur, Via-Tajpur, Samastipur-848130 (Bihar)',
-              'FSSAI Lic. No. 10416330000067'),
+              'FSSAI Reg. No. 10416330000067'),
         ]),
       );
 

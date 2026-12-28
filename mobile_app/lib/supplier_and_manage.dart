@@ -2214,7 +2214,7 @@ class _AdminSeoPageState extends State<AdminSeoPage> {
                     _seoField(legalCtrl, 'FSSAI Legal Entity Name'),
                     _seoField(fssaiCtrl, 'FSSAI Registration No.'),
                     _seoField(secondLegalCtrl, 'Second Business Name (Company 2)'),
-                    _seoField(secondFssaiCtrl, 'Second Business FSSAI Lic. No.'),
+                    _seoField(secondFssaiCtrl, 'Second Business FSSAI Reg. No.'),
                     _seoField(secondStreetCtrl, 'Second Business Address'),
                     _seoField(siteUrlCtrl, 'Website URL'),
                     _seoField(streetCtrl, 'Street Address (FSSAI)', lines: 2),

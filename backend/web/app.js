@@ -211,7 +211,7 @@ function renderProductCard(p) {
     <div class="product-body">
       <h3>${escW(p.name)}</h3>
       ${dealLabel(p, false)}
-      <p>${escW(p.description || 'Freshly prepared by Shiv Special Namkeen (S.S Food and Company), Samastipur.')}</p>
+      <p>${escW(p.description || 'Freshly prepared by Shiv Special Namkeen (operated by Shiv Bhujia Bhandar and S.S Food and Company), Samastipur.')}</p>
       <div class="pack-row">${packs.map((x, i) => `<button type="button" class="pack-btn ${i === 0 ? 'active' : ''}" data-pack="${escW(x.name)}" data-price="${Number(x.pricePaise || 0)}">${escW(x.name)}</button>`).join('')}</div>
       <div class="product-bottom">
         <div class="price">${money(pack?.pricePaise)}<small>per ${escW(pack?.name || 'pack')}</small></div>
