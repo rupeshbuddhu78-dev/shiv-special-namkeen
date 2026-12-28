@@ -3261,8 +3261,65 @@ class _DashboardHomeState extends State<DashboardHome> with WidgetsBindingObserv
                         widget.onSettings))
               ]),
               const SizedBox(height: 25),
+              _ourBusinessesCard(),
+              const SizedBox(height: 25),
             ]))
       ]));
+
+  Widget _ourBusinessesCard() => Container(
+        padding: const EdgeInsets.all(18),
+        decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(22),
+            border: Border.all(color: const Color(0xFFE2E8F0))),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('Our Two Businesses',
+              style: TextStyle(
+                  color: navy, fontSize: 16, fontWeight: FontWeight.w900)),
+          const SizedBox(height: 4),
+          const Text('Two FSSAI-registered food businesses in Samastipur, Bihar.',
+              style: TextStyle(color: Colors.black54, fontSize: 12)),
+          const SizedBox(height: 14),
+          _businessRow(
+              Icons.factory_rounded,
+              'S.S Food and Company',
+              'Ahar Road, At-Chak Madhoul, P.O.-Motipur, Via-Tajpur, Samastipur-848130 (Bihar)',
+              'FSSAI Reg. No. 20419331000278'),
+          const SizedBox(height: 14),
+          _businessRow(
+              Icons.storefront_rounded,
+              'Shiv Bhujia Bhandar',
+              'Ahar Road, At-Chak Madhoul, P.O.-Motipur, Via-Tajpur, Samastipur-848130 (Bihar)',
+              'FSSAI Lic. No. 10416330000067'),
+        ]),
+      );
+
+  Widget _businessRow(IconData icon, String name, String address, String fssai) =>
+      Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Container(
+            width: 42,
+            height: 42,
+            decoration: BoxDecoration(
+                color: const Color(0xFFE8F5F0),
+                borderRadius: BorderRadius.circular(12)),
+            child: Icon(icon, color: const Color(0xFF047663), size: 22)),
+        const SizedBox(width: 12),
+        Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(name,
+              style: const TextStyle(
+                  color: navy, fontSize: 14, fontWeight: FontWeight.w900)),
+          const SizedBox(height: 2),
+          Text(address,
+              style: const TextStyle(color: Colors.black54, fontSize: 12, height: 1.35)),
+          const SizedBox(height: 4),
+          Text(fssai,
+              style: const TextStyle(
+                  color: Color(0xFF047663),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w800)),
+        ])),
+      ]);
 
   Widget _deliveryHome(String name) => RefreshIndicator(
         color: blue,

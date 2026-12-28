@@ -8,9 +8,13 @@ export const DEFAULT_BUSINESS_SEO = Object.freeze({
   brandName: 'Shiv Special Namkeen',
   legalName: 'S.S Food and Company',
   fssaiNumber: '20419331000278',
+  secondLegalName: 'Shiv Bhujia Bhandar',
+  secondFssaiNumber: '10416330000067',
+  secondStreetAddress: 'Ahar Road, At-Chak Madhoul, P.O.-Motipur, Via-Tajpur',
+  secondBusinessType: 'Manufacturer — Namkeen & Bhujia (Family Mixture)',
   businessType: 'Manufacturer & Food Processing Unit',
   siteUrl: (process.env.SITE_URL || 'https://shivspecial.in').replace(/\/+$/, ''),
-  streetAddress: 'At-Chak Madhoul, P.O.-Motipur, Via-Tajpur',
+  streetAddress: 'Ahar Road, At-Chak Madhoul, P.O.-Motipur, Via-Tajpur',
   locality: 'Samastipur Sadar',
   city: 'Samastipur',
   state: 'Bihar',
@@ -21,7 +25,7 @@ export const DEFAULT_BUSINESS_SEO = Object.freeze({
   phone: '+91-9835638346',
   serviceAreas: 'Samastipur, Tajpur, Motipur, Chak Madhoul, Pusa, Kalyanpur, Warisnagar, Rosera, Dalsinghsarai, Patori, Ujiarpur, Sarairanjan, Musri Gharari, Bihar',
   ogImage: 'https://shivspecial.in/shiv-special-hero.png',
-  globalKeywords: 'Shiv Special Namkeen Samastipur, S.S Food and Company Samastipur, Namkeen Samastipur Bihar, Sweets Mithai Samastipur, Murabba Moraba Samastipur, Soan Papdi Sompadi Samastipur, Khane wala snacks Samastipur, Wholesale Namkeen Manufacturer Tajpur 848130',
+  globalKeywords: 'Shiv Special Namkeen Samastipur, S.S Food and Company Samastipur, Shiv Bhujia Bhandar Tajpur, Namkeen Samastipur Bihar, Sweets Mithai Samastipur, Murabba Moraba Samastipur, Soan Papdi Sompadi Samastipur, Khane wala snacks Samastipur, Wholesale Namkeen Manufacturer Tajpur 848130',
   specialties: 'Namkeen, Sweets (Mithai), Murabba (Moraba), Soan Papdi (Sompadi), Bhujia, Mixture & Fresh Snacks',
 });
 
@@ -31,8 +35,8 @@ export const DEFAULT_PAGE_SEO = Object.freeze({
     label: 'Home & Shop',
     path: '/',
     title: 'Shiv Special Namkeen Samastipur | Namkeen, Sweets, Murabba & Soan Papdi',
-    description: 'Buy fresh Namkeen, Sweets (Mithai), Murabba (Moraba), Soan Papdi (Sompadi) & snacks in Samastipur, Bihar from S.S Food and Company (FSSAI 20419331000278), Chak Madhoul, Tajpur.',
-    keywords: 'Namkeen Samastipur, Sweets Mithai Samastipur, Murabba Moraba Samastipur, Soan Papdi Sompadi Samastipur, Khane wala snacks Samastipur, Shiv Special Namkeen, S.S Food and Company Tajpur Bihar 848130',
+    description: 'Buy fresh Namkeen, Sweets (Mithai), Murabba (Moraba), Soan Papdi (Sompadi) & snacks in Samastipur, Bihar from S.S Food and Company (FSSAI 20419331000278) and Shiv Bhujia Bhandar (FSSAI Lic. 10416330000067), Tajpur.',
+    keywords: 'Namkeen Samastipur, Sweets Mithai Samastipur, Murabba Moraba Samastipur, Soan Papdi Sompadi Samastipur, Khane wala snacks Samastipur, Shiv Special Namkeen, S.S Food and Company Tajpur Bihar 848130, Shiv Bhujia Bhandar Tajpur Samastipur',
     robots: 'index, follow',
     ogImage: '',
   },
@@ -101,6 +105,10 @@ export const seoUpdateSchema = z.object({
     brandName: z.string().trim().min(2).max(120).optional(),
     legalName: z.string().trim().min(2).max(160).optional(),
     fssaiNumber: z.string().trim().max(40).optional(),
+    secondLegalName: z.string().trim().max(160).optional(),
+    secondFssaiNumber: z.string().trim().max(40).optional(),
+    secondStreetAddress: z.string().trim().max(240).optional(),
+    secondBusinessType: z.string().trim().max(160).optional(),
     businessType: z.string().trim().max(160).optional(),
     siteUrl: z.string().trim().url().optional(),
     streetAddress: z.string().trim().max(240).optional(),
@@ -220,7 +228,7 @@ export function buildStructuredData({ business, page, products = [], categories 
     '@id': `${siteUrl}/#business`,
     name: business.brandName,
     legalName: business.legalName,
-    alternateName: ['Shiv Special Namkeen', 'S.S Food and Company', 'Shiv Special Sweets & Namkeen Samastipur'],
+    alternateName: ['Shiv Special Namkeen', 'S.S Food and Company', 'Shiv Bhujia Bhandar', 'Shiv Special Sweets & Namkeen Samastipur'],
     url: siteUrl,
     logo: `${siteUrl}/brand-logo-small.webp`,
     image: ogImage,
@@ -258,6 +266,28 @@ export function buildStructuredData({ business, page, products = [], categories 
 
   const graph = [
     localBusiness,
+    {
+      '@type': ['LocalBusiness', 'FoodEstablishment', 'Organization'],
+      '@id': `${siteUrl}/#shiv-bhujia-bhandar`,
+      name: business.secondLegalName || 'Shiv Bhujia Bhandar',
+      legalName: business.secondLegalName || 'Shiv Bhujia Bhandar',
+      description: business.secondBusinessType || 'Manufacturer — Namkeen & Bhujia (Family Mixture)',
+      url: siteUrl,
+      identifier: {
+        '@type': 'PropertyValue',
+        name: 'FSSAI Licence Number',
+        value: business.secondFssaiNumber || '10416330000067',
+      },
+      address: {
+        '@type': 'PostalAddress',
+        streetAddress: business.secondStreetAddress || 'Ahar Road, At-Chak Madhoul, P.O.-Motipur, Via-Tajpur',
+        addressLocality: business.city,
+        addressRegion: business.state,
+        postalCode: business.postalCode,
+        addressCountry: business.country || 'IN',
+      },
+      parentOrganization: { '@id': `${siteUrl}/#business` },
+    },
     {
       '@type': 'WebSite',
       '@id': `${siteUrl}/#website`,
@@ -315,10 +345,10 @@ export function buildStructuredData({ business, page, products = [], categories 
       mainEntity: [
         {
           '@type': 'Question',
-          name: 'Where is Shiv Special Namkeen (S.S Food and Company) located in Samastipur?',
+          name: 'Which companies run Shiv Special Namkeen in Samastipur?',
           acceptedAnswer: {
             '@type': 'Answer',
-            text: `We are located at ${business.fullAddress}. We are an FSSAI registered food manufacturer and supplier (Reg. No. ${business.fssaiNumber}).`,
+            text: `Shiv Special Namkeen is operated by two FSSAI-registered food businesses in Samastipur, Bihar: ${business.legalName} (FSSAI Reg. No. ${business.fssaiNumber}), ${business.fullAddress}; and ${business.secondLegalName || 'Shiv Bhujia Bhandar'} (FSSAI Lic. No. ${business.secondFssaiNumber || '10416330000067'}), ${business.secondStreetAddress || 'Ahar Road, At-Chak Madhoul, P.O.-Motipur, Via-Tajpur'}, Samastipur-848130.`,
           },
         },
         {

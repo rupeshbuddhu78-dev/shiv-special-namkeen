@@ -994,6 +994,42 @@ main {
   color: #ffd37a;
 }
 
+.companies-heading {
+  text-align: center;
+  margin: 44px auto 24px;
+  max-width: 720px;
+}
+
+.companies-heading h2 {
+  font-size: clamp(26px, 3.4vw, 38px);
+  margin: 12px 0 8px;
+}
+
+.companies-heading em {
+  color: #047663;
+}
+
+.companies-heading p {
+  color: var(--muted);
+  line-height: 1.7;
+  font-size: 15px;
+  margin: 0;
+}
+
+.companies-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 24px;
+}
+
+.company-card {
+  height: 100%;
+}
+
+.company-card--second {
+  background: linear-gradient(150deg, #14532d, #16a34a);
+}
+
 /* Quote & Bottom Story */
 .quote-banner {
   max-width: 1184px;
@@ -2087,6 +2123,9 @@ footer a:hover {
   .local-seo-card {
     grid-template-columns: 1fr;
     padding: 24px 20px;
+  }
+  .companies-grid {
+    grid-template-columns: 1fr;
   }
   .quote-banner {
     margin: 18px 16px 46px;

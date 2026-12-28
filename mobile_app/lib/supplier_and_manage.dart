@@ -2001,6 +2001,9 @@ class _AdminSeoPageState extends State<AdminSeoPage> {
   final brandCtrl = TextEditingController();
   final legalCtrl = TextEditingController();
   final fssaiCtrl = TextEditingController();
+  final secondLegalCtrl = TextEditingController();
+  final secondFssaiCtrl = TextEditingController();
+  final secondStreetCtrl = TextEditingController();
   final siteUrlCtrl = TextEditingController();
   final streetCtrl = TextEditingController();
   final localityCtrl = TextEditingController();
@@ -2030,6 +2033,9 @@ class _AdminSeoPageState extends State<AdminSeoPage> {
       brandCtrl,
       legalCtrl,
       fssaiCtrl,
+      secondLegalCtrl,
+      secondFssaiCtrl,
+      secondStreetCtrl,
       siteUrlCtrl,
       streetCtrl,
       localityCtrl,
@@ -2098,6 +2104,10 @@ class _AdminSeoPageState extends State<AdminSeoPage> {
       brandCtrl.text = '${b['brandName'] ?? 'Shiv Special Namkeen'}';
       legalCtrl.text = '${b['legalName'] ?? 'S.S Food and Company'}';
       fssaiCtrl.text = '${b['fssaiNumber'] ?? '20419331000278'}';
+      secondLegalCtrl.text = '${b['secondLegalName'] ?? 'Shiv Bhujia Bhandar'}';
+      secondFssaiCtrl.text = '${b['secondFssaiNumber'] ?? '10416330000067'}';
+      secondStreetCtrl.text =
+          '${b['secondStreetAddress'] ?? 'Ahar Road, At-Chak Madhoul, P.O.-Motipur, Via-Tajpur'}';
       siteUrlCtrl.text = '${b['siteUrl'] ?? ''}';
       streetCtrl.text = '${b['streetAddress'] ?? ''}';
       localityCtrl.text = '${b['locality'] ?? ''}';
@@ -2130,6 +2140,9 @@ class _AdminSeoPageState extends State<AdminSeoPage> {
           'brandName': brandCtrl.text.trim(),
           'legalName': legalCtrl.text.trim(),
           'fssaiNumber': fssaiCtrl.text.trim(),
+          'secondLegalName': secondLegalCtrl.text.trim(),
+          'secondFssaiNumber': secondFssaiCtrl.text.trim(),
+          'secondStreetAddress': secondStreetCtrl.text.trim(),
           if (rawSiteUrl.isNotEmpty) 'siteUrl': rawSiteUrl,
           'streetAddress': streetCtrl.text.trim(),
           'locality': localityCtrl.text.trim(),
@@ -2200,6 +2213,9 @@ class _AdminSeoPageState extends State<AdminSeoPage> {
                     _seoField(brandCtrl, 'Brand Name'),
                     _seoField(legalCtrl, 'FSSAI Legal Entity Name'),
                     _seoField(fssaiCtrl, 'FSSAI Registration No.'),
+                    _seoField(secondLegalCtrl, 'Second Business Name (Company 2)'),
+                    _seoField(secondFssaiCtrl, 'Second Business FSSAI Lic. No.'),
+                    _seoField(secondStreetCtrl, 'Second Business Address'),
                     _seoField(siteUrlCtrl, 'Website URL'),
                     _seoField(streetCtrl, 'Street Address (FSSAI)', lines: 2),
                     _seoField(localityCtrl, 'Locality / Block'),
