@@ -27,7 +27,7 @@ test('public support contact falls back to the default number and rejects bad in
   await withServer(async (base) => {
     const response = await fetch(`${base}/api/support-contact`);
     assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { phone: '9835638346', email: '' });
+    assert.deepEqual(await response.json(), { phone: '9973094964', email: '' });
     const saved = await fetch(`${base}/api/admin/support-contact`, {
       method: 'PUT',
       headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
@@ -86,7 +86,7 @@ test('admin deletion request accept scrubs personal data and rejects non-admin c
   const otpDeletes = [];
   const scratchDeletes = [];
   let userDeletion;
-  const phone = '+919835638346';
+  const phone = '+919973094964';
   User.findById = async () => ({ _id: adminId, role: 'admin', sessionVersion: 0, accountStatus: 'active' });
   User.findOne = async (filter) => {
     assert.equal(String(filter._id), String(retailerId));

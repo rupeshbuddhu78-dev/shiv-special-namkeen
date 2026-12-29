@@ -3,7 +3,7 @@ const API = ['localhost', '127.0.0.1'].includes(location.hostname)
   : 'https://api.shivspecial.in/api';
 const token = localStorage.getItem('shiv_token');
 let user = JSON.parse(localStorage.getItem('shiv_user') || 'null');
-let support = { phone: '9835638346', email: '' };
+let support = { phone: '9973094964', email: '' };
 const $ = (s) => document.querySelector(s);
 const money = (p) => `₹${(Number(p || 0) / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 const idOf = (x) => x?.id || x?._id;
@@ -175,7 +175,7 @@ function openReturnModal(orderId, order) {
 async function loadSupport() {
   try {
     const d = await api('/support-contact');
-    support = { phone: d.phone || '9835638346', email: d.email || '' };
+    support = { phone: d.phone || '9973094964', email: d.email || '' };
   } catch {}
 }
 async function boot() {

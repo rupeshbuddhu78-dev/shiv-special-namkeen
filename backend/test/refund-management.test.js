@@ -354,6 +354,6 @@ test('PDF summary carries branding and Indian currency formatting', () => {
   const pdf = toPdfSummary({ title: 'Refund Report', subtitle: 'test', generatedAt: '23/12/2026', lines: [{ label: 'Net collected', value: 'Rs. 13,500.00' }] });
   const text = pdf.toString('latin1');
   assert.match(text, /^%PDF-1.4/);
-  assert.match(text, /Shiv Special Namkeen/);
+  assert.match(text, /Shiv Special/);
   assert.match(text, /%%EOF$/);
 });

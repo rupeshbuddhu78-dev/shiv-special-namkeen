@@ -2,7 +2,7 @@
 // branded PDF summary. All cells are sanitised against spreadsheet formula
 // injection (=, +, -, @ prefixes) before they reach any file.
 
-const BRAND = 'Shiv Special Namkeen';
+const BRAND = 'Shiv Special';
 
 export function sanitizeCell(value) {
   let text = String(value ?? '');

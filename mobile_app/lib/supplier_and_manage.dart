@@ -2101,7 +2101,7 @@ class _AdminSeoPageState extends State<AdminSeoPage> {
       if (!mounted) return;
       business = b;
       pages = nextPages;
-      brandCtrl.text = '${b['brandName'] ?? 'Shiv Special Namkeen'}';
+      brandCtrl.text = '${b['brandName'] ?? 'Shiv Special'}';
       legalCtrl.text = '${b['legalName'] ?? 'S.S Food and Company'}';
       fssaiCtrl.text = '${b['fssaiNumber'] ?? '20419331000278'}';
       secondLegalCtrl.text = '${b['secondLegalName'] ?? 'Shiv Bhujia Bhandar'}';

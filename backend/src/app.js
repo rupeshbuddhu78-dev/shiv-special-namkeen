@@ -548,7 +548,7 @@ app.patch('/api/admin/deletion-requests/:id/accept', auth, allow('admin'), async
 });
 
 // --- Customer support contact (public read, admin write) ---
-const DEFAULT_SUPPORT_PHONE = '9835638346';
+const DEFAULT_SUPPORT_PHONE = '9973094964';
 const DEFAULT_SUPPORT_EMAIL = '';
 app.get('/api/support-contact', async (_, res) => {
   const setting = await AppSetting.findOne({ key: 'support_contact' }).lean();

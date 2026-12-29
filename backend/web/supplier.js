@@ -156,7 +156,7 @@ async function renderInbox() {
 async function renderProfile() {
   return `<section class="panel stack">
     <h2>Supplier / Farmhouse Profile</h2>
-    <p class="muted">Account created and managed by Shiv Special Namkeen Admin.</p>
+    <p class="muted">Account created and managed by Shiv Special Admin.</p>
     <div class="stack" style="gap:10px;margin-top:6px">
       <div><small class="muted">Supplier Name</small><br /><b>${esc(me.name)}</b></div>
       ${me.factoryName ? `<div><small class="muted">Factory / Farmhouse Name</small><br /><b>${esc(me.factoryName)}</b></div>` : ''}

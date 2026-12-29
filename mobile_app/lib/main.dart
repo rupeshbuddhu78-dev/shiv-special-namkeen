@@ -50,7 +50,7 @@ const navy = Color(0xFF092F66);
 const blue = Color(0xFF1769AA);
 const gold = Color(0xFFFFC857);
 const apiRoot = 'https://api.shivspecial.in/api';
-const defaultSupportPhone = '9835638346';
+const defaultSupportPhone = '9973094964';
 
 Future<void> _openExternal(BuildContext context, String url) async {
   final uri = Uri.tryParse(url);
@@ -2639,7 +2639,7 @@ class _DashboardHomeState extends State<DashboardHome> with WidgetsBindingObserv
             const Icon(Icons.verified_user_outlined, color: gold, size: 21),
             const SizedBox(width: 8),
             const Flexible(
-                child: Text('SHIV SPECIAL NAMKEEN  •  ADMIN',
+                child: Text('SHIV SPECIAL  •  ADMIN',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -3283,7 +3283,7 @@ class _DashboardHomeState extends State<DashboardHome> with WidgetsBindingObserv
           _businessRow(
               Icons.factory_rounded,
               'S.S Food and Company',
-              'Ahar Road, At-Chak Madhoul, P.O.-Motipur, Via-Tajpur, Samastipur-848130 (Bihar)',
+              'At-Chak Madhoul, P.O.-Motipur, Via-Tajpur, Samastipur-848130 (Bihar)',
               'FSSAI Reg. No. 20419331000278'),
           const SizedBox(height: 14),
           _businessRow(
@@ -4825,7 +4825,7 @@ class InvoiceService {
                 pw.Column(
                     crossAxisAlignment: pw.CrossAxisAlignment.start,
                     children: [
-                      pw.Text('SHIV SPECIAL NAMKEEN',
+                      pw.Text('SHIV SPECIAL',
                           style: pw.TextStyle(
                               color: pdf.PdfColors.white,
                               fontSize: 19,

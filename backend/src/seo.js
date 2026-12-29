@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { AppSetting, Category, Product } from './models.js';
 
 export const DEFAULT_BUSINESS_SEO = Object.freeze({
-  brandName: 'Shiv Special Namkeen',
+  brandName: 'Shiv Special',
   legalName: 'S.S Food and Company',
   fssaiNumber: '20419331000278',
   secondLegalName: 'Shiv Bhujia Bhandar',
@@ -14,7 +14,7 @@ export const DEFAULT_BUSINESS_SEO = Object.freeze({
   secondBusinessType: 'Manufacturer — Namkeen & Bhujia (Family Mixture)',
   businessType: 'Manufacturer & Food Processing Unit',
   siteUrl: (process.env.SITE_URL || 'https://shivspecial.in').replace(/\/+$/, ''),
-  streetAddress: 'Ahar Road, At-Chak Madhoul, P.O.-Motipur, Via-Tajpur',
+  streetAddress: 'At-Chak Madhoul, P.O.-Motipur, Via-Tajpur',
   locality: 'Samastipur Sadar',
   city: 'Samastipur',
   state: 'Bihar',
@@ -22,10 +22,10 @@ export const DEFAULT_BUSINESS_SEO = Object.freeze({
   country: 'IN',
   latitude: '25.8629',
   longitude: '85.7810',
-  phone: '+91-9835638346',
+  phone: '+91-9973094964',
   serviceAreas: 'Samastipur, Tajpur, Motipur, Chak Madhoul, Pusa, Kalyanpur, Warisnagar, Rosera, Dalsinghsarai, Patori, Ujiarpur, Sarairanjan, Musri Gharari, Bihar',
   ogImage: 'https://shivspecial.in/shiv-special-hero.png',
-  globalKeywords: 'Shiv Special Namkeen Samastipur, S.S Food and Company Samastipur, Shiv Bhujia Bhandar Tajpur, Namkeen Samastipur Bihar, Sweets Mithai Samastipur, Murabba Moraba Samastipur, Soan Papdi Sompadi Samastipur, Khane wala snacks Samastipur, Wholesale Namkeen Manufacturer Tajpur 848130',
+  globalKeywords: 'Shiv Special Samastipur, S.S Food and Company Samastipur, Shiv Bhujia Bhandar Tajpur, Namkeen Samastipur Bihar, Sweets Mithai Samastipur, Murabba Moraba Samastipur, Soan Papdi Sompadi Samastipur, Khane wala snacks Samastipur, Wholesale Namkeen Manufacturer Tajpur 848130',
   specialties: 'Namkeen, Sweets (Mithai), Murabba (Moraba), Soan Papdi (Sompadi), Bhujia, Mixture & Fresh Snacks',
 });
 
@@ -34,9 +34,9 @@ export const DEFAULT_PAGE_SEO = Object.freeze({
     key: 'home',
     label: 'Home & Shop',
     path: '/',
-    title: 'Shiv Special Namkeen Samastipur | Namkeen, Sweets, Murabba & Soan Papdi',
+    title: 'Shiv Special Samastipur | Namkeen, Sweets, Murabba & Soan Papdi',
     description: 'Buy fresh Namkeen, Sweets (Mithai), Murabba (Moraba), Soan Papdi (Sompadi) & snacks in Samastipur, Bihar. Shiv Special is operated by Shiv Bhujia Bhandar (FSSAI Reg. 10416330000067) and S.S Food and Company (FSSAI Reg. 20419331000278), Tajpur.',
-    keywords: 'Namkeen Samastipur, Sweets Mithai Samastipur, Murabba Moraba Samastipur, Soan Papdi Sompadi Samastipur, Khane wala snacks Samastipur, Shiv Special Namkeen, S.S Food and Company Tajpur Bihar 848130, Shiv Bhujia Bhandar Tajpur Samastipur',
+    keywords: 'Namkeen Samastipur, Sweets Mithai Samastipur, Murabba Moraba Samastipur, Soan Papdi Sompadi Samastipur, Khane wala snacks Samastipur, Shiv Special, S.S Food and Company Tajpur Bihar 848130, Shiv Bhujia Bhandar Tajpur Samastipur',
     robots: 'index, follow',
     ogImage: '',
   },
@@ -44,8 +44,8 @@ export const DEFAULT_PAGE_SEO = Object.freeze({
     key: 'privacy',
     label: 'Privacy Policy',
     path: '/privacy.html',
-    title: 'Privacy Policy | Shiv Special Namkeen (Shiv Bhujia Bhandar & S.S Food and Company)',
-    description: 'Privacy Policy for Shiv Special Namkeen, operated by Shiv Bhujia Bhandar (FSSAI Reg. 10416330000067) and S.S Food and Company (FSSAI Reg. 20419331000278), Ahar Road, At-Chak Madhoul, Tajpur, Samastipur, Bihar - 848130.',
+    title: 'Privacy Policy | Shiv Special (Shiv Bhujia Bhandar & S.S Food and Company)',
+    description: 'Privacy Policy for Shiv Special, operated by Shiv Bhujia Bhandar (FSSAI Reg. 10416330000067) and S.S Food and Company (FSSAI Reg. 20419331000278), At-Chak Madhoul, Tajpur, Samastipur, Bihar - 848130.',
     keywords: 'Shiv Special privacy policy, Shiv Bhujia Bhandar Samastipur, S.S Food and Company Samastipur, FSSAI 10416330000067, FSSAI 20419331000278',
     robots: 'index, follow',
     ogImage: '',
@@ -54,8 +54,8 @@ export const DEFAULT_PAGE_SEO = Object.freeze({
     key: 'account-deletion',
     label: 'Account Deletion',
     path: '/delete-account',
-    title: 'Account Deletion | Shiv Special Namkeen Samastipur',
-    description: 'Request deletion of your Shiv Special Namkeen account and personal data from Shiv Bhujia Bhandar and S.S Food and Company, Samastipur, Bihar.',
+    title: 'Account Deletion | Shiv Special Samastipur',
+    description: 'Request deletion of your Shiv Special account and personal data from Shiv Bhujia Bhandar and S.S Food and Company, Samastipur, Bihar.',
     keywords: 'Shiv Special account deletion, Shiv Bhujia Bhandar Samastipur, S.S Food and Company Samastipur, data deletion',
     robots: 'index, follow',
     ogImage: '',
@@ -64,7 +64,7 @@ export const DEFAULT_PAGE_SEO = Object.freeze({
     key: 'orders',
     label: 'My Orders',
     path: '/orders.html',
-    title: 'My Orders | Shiv Special Namkeen Samastipur',
+    title: 'My Orders | Shiv Special Samastipur',
     description: 'Track your Namkeen, Sweets, Murabba and Soan Papdi orders across Samastipur, Bihar.',
     keywords: 'Shiv Special orders, Samastipur snacks delivery, order tracking',
     robots: 'noindex, nofollow',
@@ -74,8 +74,8 @@ export const DEFAULT_PAGE_SEO = Object.freeze({
     key: 'account',
     label: 'Account Details',
     path: '/account.html',
-    title: 'Account Details | Shiv Special Namkeen Samastipur',
-    description: 'Manage your customer or retailer profile and delivery address on Shiv Special Namkeen, Samastipur.',
+    title: 'Account Details | Shiv Special Samastipur',
+    description: 'Manage your customer or retailer profile and delivery address on Shiv Special, Samastipur.',
     keywords: 'Shiv Special account, Samastipur retailer profile, customer account',
     robots: 'noindex, nofollow',
     ogImage: '',
@@ -84,8 +84,8 @@ export const DEFAULT_PAGE_SEO = Object.freeze({
     key: 'coupons',
     label: 'My Coupons',
     path: '/coupons.html',
-    title: 'Coupons & Rewards | Shiv Special Namkeen Samastipur',
-    description: 'View coupons and scratch rewards on Namkeen, Sweets, Murabba & Soan Papdi orders from Shiv Special Namkeen.',
+    title: 'Coupons & Rewards | Shiv Special Samastipur',
+    description: 'View coupons and scratch rewards on Namkeen, Sweets, Murabba & Soan Papdi orders from Shiv Special.',
     keywords: 'Shiv Special coupons, Samastipur namkeen discounts, scratch rewards',
     robots: 'noindex, nofollow',
     ogImage: '',
@@ -228,7 +228,7 @@ export function buildStructuredData({ business, page, products = [], categories 
     '@id': `${siteUrl}/#business`,
     name: business.brandName,
     legalName: business.legalName,
-    alternateName: ['Shiv Special Namkeen', 'S.S Food and Company', 'Shiv Bhujia Bhandar', 'Shiv Special Sweets & Namkeen Samastipur'],
+    alternateName: ['Shiv Special', 'S.S Food and Company', 'Shiv Bhujia Bhandar', 'Shiv Special Sweets & Namkeen Samastipur'],
     url: siteUrl,
     logo: `${siteUrl}/brand-logo-small.webp`,
     image: ogImage,
@@ -313,7 +313,7 @@ export function buildStructuredData({ business, page, products = [], categories 
     if (products.length) {
       graph.push({
         '@type': 'ItemList',
-        name: 'Shiv Special Namkeen, Sweets, Murabba & Soan Papdi Catalogue - Samastipur',
+        name: 'Shiv Special, Sweets, Murabba & Soan Papdi Catalogue - Samastipur',
         numberOfItems: products.length,
         itemListElement: products.slice(0, 30).map((p, index) => {
           const prices = (p.packaging || []).filter((x) => x.enabled !== false).map((x) => Number(x.pricePaise || 0)).filter((x) => x > 0);
@@ -345,15 +345,15 @@ export function buildStructuredData({ business, page, products = [], categories 
       mainEntity: [
         {
           '@type': 'Question',
-          name: 'Which companies run Shiv Special Namkeen in Samastipur?',
+          name: 'Which companies run Shiv Special in Samastipur?',
           acceptedAnswer: {
             '@type': 'Answer',
-            text: `Shiv Special Namkeen is operated by two FSSAI-registered food businesses in Samastipur, Bihar: ${business.legalName} (FSSAI Reg. No. ${business.fssaiNumber}), ${business.fullAddress}; and ${business.secondLegalName || 'Shiv Bhujia Bhandar'} (FSSAI Reg. No. ${business.secondFssaiNumber || '10416330000067'}), ${business.secondStreetAddress || 'Ahar Road, At-Chak Madhoul, P.O.-Motipur, Via-Tajpur'}, Samastipur-848130.`,
+            text: `Shiv Special is operated by two FSSAI-registered food businesses in Samastipur, Bihar: ${business.legalName} (FSSAI Reg. No. ${business.fssaiNumber}), ${business.fullAddress}; and ${business.secondLegalName || 'Shiv Bhujia Bhandar'} (FSSAI Reg. No. ${business.secondFssaiNumber || '10416330000067'}), ${business.secondStreetAddress || 'Ahar Road, At-Chak Madhoul, P.O.-Motipur, Via-Tajpur'}, Samastipur-848130.`,
           },
         },
         {
           '@type': 'Question',
-          name: 'What food items are available at Shiv Special Namkeen Samastipur?',
+          name: 'What food items are available at Shiv Special Samastipur?',
           acceptedAnswer: {
             '@type': 'Answer',
             text: `We supply fresh ${categories.length ? categories.map((c) => c.name).join(', ') : business.specialties} for both retail customers and wholesale shopkeepers across Samastipur, Tajpur, Motipur and nearby Bihar blocks.`,
@@ -422,7 +422,7 @@ export async function renderSeoPage(webRoot, filename, pageKey) {
   if (canQuery(AppSetting, 'findOne')) {
     try {
       const supportDoc = await AppSetting.findOne({ key: 'support_contact' }).lean();
-      support = { phone: supportDoc?.supportPhone || '9835638346', email: supportDoc?.supportEmail || '' };
+      support = { phone: supportDoc?.supportPhone || '9973094964', email: supportDoc?.supportEmail || '' };
       if (pageKey === 'home' && canQuery(Product, 'find') && canQuery(Category, 'find')) {
         [products, categories] = await Promise.all([
         Product.find({ active: true, audience: { $in: ['customer', 'both'] } })

@@ -14,7 +14,7 @@ const state = {
   otpRequest: null,
   phoneVerified: false,
   cashfreePrepared: null,
-  supportContact: { phone: '9835638346', email: '' },
+  supportContact: { phone: '9973094964', email: '' },
 };
 
 const $ = (s) => document.querySelector(s);
@@ -211,7 +211,7 @@ function renderProductCard(p) {
     <div class="product-body">
       <h3>${escW(p.name)}</h3>
       ${dealLabel(p, false)}
-      <p>${escW(p.description || 'Freshly prepared by Shiv Special Namkeen (operated by Shiv Bhujia Bhandar and S.S Food and Company), Samastipur.')}</p>
+      <p>${escW(p.description || 'Freshly prepared by Shiv Special (operated by Shiv Bhujia Bhandar and S.S Food and Company), Samastipur.')}</p>
       <div class="pack-row">${packs.map((x, i) => `<button type="button" class="pack-btn ${i === 0 ? 'active' : ''}" data-pack="${escW(x.name)}" data-price="${Number(x.pricePaise || 0)}">${escW(x.name)}</button>`).join('')}</div>
       <div class="product-bottom">
         <div class="price">${money(pack?.pricePaise)}<small>per ${escW(pack?.name || 'pack')}</small></div>
@@ -943,19 +943,19 @@ function openWebReturnModal(orderId, order) {
 async function loadWebSupportContact() {
   try {
     const d = await api('/support-contact');
-    state.supportContact = { phone: d.phone || '9835638346', email: d.email || '' };
+    state.supportContact = { phone: d.phone || '9973094964', email: d.email || '' };
   } catch {
-    state.supportContact = state.supportContact || { phone: '9835638346', email: '' };
+    state.supportContact = state.supportContact || { phone: '9973094964', email: '' };
   }
 }
 function supportCardHtml() {
-  const c = state.supportContact || { phone: '9835638346', email: '' };
+  const c = state.supportContact || { phone: '9973094964', email: '' };
   return `<div class="profile-card support-card"><h3>Customer support</h3><p>Need help with an order? Call us directly or send an email. Support hours: 9 AM - 7 PM.</p><div class="account-actions"><a class="btn btn-primary" href="tel:${String(c.phone).replace(/[^0-9+]/g, '')}">Call ${escW(c.phone)}</a>${c.email ? `<a class="btn btn-outline" href="mailto:${escW(c.email)}">${escW(c.email)}</a>` : ''}</div></div>`;
 }
 function renderFooterSupport() {
   const f = $('#footer-support');
   if (!f) return;
-  const c = state.supportContact || { phone: '9835638346', email: '' };
+  const c = state.supportContact || { phone: '9973094964', email: '' };
   f.innerHTML = `<span>Support:</span><a href="tel:${String(c.phone).replace(/[^0-9+]/g, '')}">📞 ${escW(c.phone)}</a>${c.email ? `<a href="mailto:${escW(c.email)}">✉ ${escW(c.email)}</a>` : ''}`;
 }
 
