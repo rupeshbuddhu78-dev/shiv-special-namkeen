@@ -121,10 +121,10 @@ function productImages(p) {
 function dealFor(product) {
   return product?.deals?.[state.user?.role || 'customer'];
 }
-function dealText(product, applied = false) {
+function dealText(product) {
   const rule = dealFor(product);
   if (!rule) return '';
-  return applied ? `${money(rule.offPaise)} offer, once per order` : `${money(rule.offPaise)} off on ${money(rule.minPaise)}+ of this product`;
+  return `${money(rule.offPaise)} off on ${money(rule.minPaise)}+`;
 }
 // When one pack alone reaches the offer's minimum spend, show the price with
 // the offer already taken off, as at checkout.
@@ -218,10 +218,9 @@ function renderProductCard(p) {
     </button>
     <div class="pcard-body">
       <h3><button type="button" data-open="${id}">${escW(p.name)}</button></h3>
-      <p class="pcard-desc">${escW(p.description || 'Freshly packed by Shiv Special, Samastipur.')}</p>
+      <p class="pcard-desc ${dealText(p) && !offer ? 'extra-offer' : ''}">${dealText(p) && !offer ? dealText(p) : escW(p.description || p.category || '')}</p>
       ${packs.length > 1 ? `<select data-pack-for="${id}" aria-label="Choose pack of ${escW(p.name)}">${packs.map((x) => `<option value="${escW(x.name)}" ${x.name === pack.name ? 'selected' : ''}>${escW(x.name)}</option>`).join('')}</select>` : `<span class="pack-one">${escW(pack?.name || '')}</span>`}
       ${pack ? priceHtml(price, mrp) : ''}
-      ${dealText(p) ? `<span class="extra-offer">${dealText(p, offer)}</span>` : ''}
       <div class="pcard-action">${actionHtml(p, pack?.name)}</div>
     </div>
   </article>`;
@@ -290,7 +289,7 @@ function openProduct(id, image = 0) {
       ${pack ? priceHtml(buyerPrice(p, pack).price, buyerPrice(p, pack).mrp) : ''}
       <div class="pd-packs">${enabledPacks(p).map((x) => `<button type="button" class="${x.name === pack?.name ? 'active' : ''}" data-choose-pack="${escW(x.name)}"><b>${escW(x.name)}</b>${money(buyerPrice(p, x).price)}</button>`).join('')}</div>
       <div class="pd-buy"><div class="pd-add">${actionHtml(p, pack?.name)}</div>${p.inStock === false || !pack ? '' : '<button type="button" class="buy" data-buy>Buy now</button>'}</div>
-      ${dealText(p) ? `<div class="offer-box">${dealText(p)}</div>` : ''}
+      ${dealText(p) ? `<div class="offer-box">${dealText(p)} of this product. Given once per order.</div>` : ''}
       ${offer?.enabled && Number(offer.rewardPaise) > 0 ? `<div class="offer-box">Pay online and get a ${money(offer.rewardPaise)} scratch coupon after ${[Number(offer.minQuantity) > 0 ? `${offer.minQuantity} packs` : '', Number(offer.minSpendPaise) > 0 ? `${money(offer.minSpendPaise)} spend on this product` : ''].filter(Boolean).join(' or ')}.</div>` : ''}
       ${p.nonRefundable === true ? '<div class="warn-box">No return or refund on this product.</div>' : ''}
       <p class="pd-desc">${escW(p.description || 'Freshly prepared by Shiv Special, Samastipur.')}</p>

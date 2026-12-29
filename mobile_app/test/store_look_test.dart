@@ -70,9 +70,20 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(find.text('₹140'), findsOneWidget);
       expect(find.text('₹10 off'), findsOneWidget);
-      expect(find.textContaining('Soft and fresh'), findsNWidgets(2));
-      final description = tester.getBottomLeft(find.textContaining('Soft and fresh').first).dy;
-      expect(description, lessThan(tester.getTopLeft(find.text('₹140')).dy));
+      expect(find.textContaining('Soft and fresh'), findsOneWidget);
+      expect(find.text('₹10 off on ₹500+'), findsOneWidget);
+      // Little empty space between the price and the button.
+      final gap = tester.getTopLeft(find.text('Add to cart').first).dy -
+          tester.getBottomLeft(find.text('₹140')).dy;
+      expect(gap, lessThan(40));
+      await tester.tap(find.textContaining('Soft and fresh'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ProductDetailPage), findsOneWidget);
+      await tester.scrollUntilVisible(find.textContaining('Soft and fresh'), 200,
+          scrollable: find.byType(Scrollable).first);
+      expect(
+          tester.widget<Text>(find.textContaining('Soft and fresh')).maxLines, isNull);
+      expect(tester.takeException(), isNull);
     });
   }
 

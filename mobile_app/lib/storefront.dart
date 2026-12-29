@@ -53,12 +53,10 @@ int packMrpPaise(Map product, Map pack) {
   return (price: price - off, mrp: math.max(mrp, price), offer: true);
 }
 
-/// The offer is given once per product in an order, however many packs.
-String offerNote(Map product, bool applied) {
+String offerNote(Map product) {
   final deal = _deal(product);
-  if (deal == null) return '';
-  return applied
-      ? '${rupees(deal['offPaise'])} offer, once per order'
+  return deal == null
+      ? ''
       : '${rupees(deal['offPaise'])} off on ${rupees(deal['minPaise'])}+';
 }
 
@@ -239,7 +237,10 @@ class QuantityStepper extends StatelessWidget {
 }
 
 double _tileHeight(BuildContext context) =>
-    146 + 208 * math.max(1, MediaQuery.textScalerOf(context).scale(1)).toDouble();
+    146 + 68 + 96 * _textScale(context);
+
+double _textScale(BuildContext context) =>
+    math.max(1, MediaQuery.textScalerOf(context).scale(1)).toDouble();
 
 class ProductTile extends StatefulWidget {
   const ProductTile({super.key, required this.product, this.onOrderCompleted});
@@ -265,8 +266,15 @@ class _ProductTileState extends State<ProductTile> {
     final price = cost?.price ?? 0;
     final mrp = cost?.mrp ?? 0;
     final off = mrp > price ? mrp - price : 0;
-    final note = offerNote(p, cost?.offer ?? false);
+    // An offer that needs a bigger order is worth more than the description.
+    final note = offerNote(p);
+    final pendingOffer = note.isNotEmpty && cost?.offer != true;
     final about = '${p['description'] ?? ''}'.trim();
+    final line = pendingOffer
+        ? note
+        : about.isEmpty
+            ? '${p['category'] ?? ''}'
+            : about.replaceAll(RegExp(r'\s+'), ' ');
     final sold = p['inStock'] == false || pack == null;
     final photo = firstPhotoOf(p);
     void open() => Navigator.of(context).push<void>(MaterialPageRoute(
@@ -327,71 +335,58 @@ class _ProductTileState extends State<ProductTile> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  // Every row takes one line, so all cards are the same size.
+                  // The full description is on the product page.
                   Text('${p['name'] ?? 'Product'}',
-                      maxLines: 2,
+                      maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                           fontSize: 14,
                           height: 1.25,
                           fontWeight: FontWeight.w600,
                           color: storeInk)),
-                  const SizedBox(height: 4),
-                  // The description fills whatever space the card has left.
-                  Expanded(
-                    child: LayoutBuilder(builder: (context, box) {
-                      const style = TextStyle(
-                          fontSize: 12.5, height: 1.35, color: Colors.black54);
-                      final line =
-                          MediaQuery.textScalerOf(context).scale(12.5) * 1.35;
-                      final lines = (box.maxHeight / line).floor();
-                      if (lines < 1) return const SizedBox.shrink();
-                      return Text(
-                          about.isEmpty
-                              ? 'Freshly packed by Shiv Special, Samastipur.'
-                              : about.replaceAll(RegExp(r'\s+'), ' '),
-                          maxLines: lines,
-                          overflow: TextOverflow.ellipsis,
-                          style: style);
-                    }),
-                  ),
-                  if (packs.length > 1)
-                    DropdownButtonHideUnderline(
-                      child: DropdownButton<String>(
-                        isExpanded: true,
-                        isDense: true,
-                        padding: const EdgeInsets.symmetric(vertical: 5),
-                        value: '${pack?['name']}',
-                        style:
-                            const TextStyle(fontSize: 13, color: storeInk),
-                        items: [
-                          for (final item in packs)
-                            DropdownMenuItem(
-                                value: '${item['name']}',
-                                child: Text('${item['name']}',
-                                    overflow: TextOverflow.ellipsis)),
-                        ],
-                        onChanged: (value) => setState(() => packName = value),
-                      ),
-                    )
-                  else
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 5),
-                      child: Text('${pack?['name'] ?? ''}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                              fontSize: 13, color: Colors.black54)),
+                  const SizedBox(height: 2),
+                  Text(line,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: 12.5,
+                          height: 1.35,
+                          fontWeight:
+                              pendingOffer ? FontWeight.w600 : FontWeight.w400,
+                          color: pendingOffer ? storeGreen : Colors.black54)),
+                  SizedBox(
+                    height: 30 * _textScale(context),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: packs.length > 1
+                          ? DropdownButtonHideUnderline(
+                              child: DropdownButton<String>(
+                                isExpanded: true,
+                                isDense: true,
+                                value: '${pack?['name']}',
+                                style: const TextStyle(
+                                    fontSize: 13, color: storeInk),
+                                items: [
+                                  for (final item in packs)
+                                    DropdownMenuItem(
+                                        value: '${item['name']}',
+                                        child: Text('${item['name']}',
+                                            overflow: TextOverflow.ellipsis)),
+                                ],
+                                onChanged: (value) =>
+                                    setState(() => packName = value),
+                              ),
+                            )
+                          : Text('${pack?['name'] ?? ''}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                  fontSize: 13, color: Colors.black54)),
                     ),
+                  ),
                   if (pack != null) PriceLine(price, mrp),
-                  if (note.isNotEmpty)
-                    Text(note,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                            fontSize: 12,
-                            color: storeGreen,
-                            fontWeight: FontWeight.w600)),
-                  const SizedBox(height: 8),
+                  const Spacer(),
                   CartAction(product: p, pack: pack),
                 ],
               ),
