@@ -3,7 +3,6 @@ import path from 'node:path';
 import mongoose from 'mongoose';
 import { z } from 'zod';
 import { AppSetting, Category, Product } from './models.js';
-import { packMrpPaise } from './costing.js';
 
 export const DEFAULT_BUSINESS_SEO = Object.freeze({
   brandName: 'Shiv Special',
@@ -408,9 +407,7 @@ function renderSsrCatalogHtml(products = []) {
     const price = `₹${(Number(first.pricePaise || 0) / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
     const img = p.imageUrl || p.imageUrls?.[0] || '';
     const imgTag = img && /^https?:\/\//i.test(img) ? `<img src="${escAttr(img)}" alt="${escAttr(p.name)} - Shiv Special Samastipur" loading="lazy" />` : '';
-    const mrp = packMrpPaise(p, first);
-    const was = mrp ? `<s>₹${(mrp / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 })}</s>` : '';
-    return `<article class="pcard ssr-card"><div class="pcard-img">${imgTag}</div><div class="pcard-body"><h3>${escAttr(p.name)}</h3><span class="pack-one">${escAttr(first.name)}</span><div class="price-row"><b>${price}</b>${was}</div><small>${escAttr(p.category || 'Namkeen')}</small></div></article>`;
+    return `<article class="product-card ssr-card"><div class="product-image">${imgTag}<span class="product-tag">${escAttr(p.category || 'Namkeen')}</span></div><div class="product-body"><h3>${escAttr(p.name)}</h3><p>${escAttr(p.description || 'Freshly prepared in Samastipur, Bihar.')}</p><div class="product-bottom"><div class="price">${price}<small>${escAttr(first.name)}</small></div></div></div></article>`;
   }).join('');
 }
 

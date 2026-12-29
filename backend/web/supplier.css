@@ -162,39 +162,11 @@ dialog::backdrop { background: rgba(6, 31, 40, 0.56); backdrop-filter: blur(5px)
   main { margin: 0; padding: 0 16px 48px; }
 }
 
-/* ---- Marketplace theme shared with the storefront ---- */
-:root {
-  --ink: #17233c;
-  --teal: #1257d6;
-  --line: #dfe5ee;
-  color: #1c2636;
-}
-body { background: #f1f3f6; }
-.panel, .metric, .quick-tile, .glass-card, dialog {
-  background: #fff;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-  border: 1px solid #e6eaf1;
-  border-radius: 10px;
-  box-shadow: 0 1px 3px rgba(23, 35, 60, 0.06);
-}
-button, input, select, textarea, .btn { border-radius: 8px; }
-.primary { background: #1257d6; }
-button:hover, .btn:hover { border-color: #9db8ee; }
-#shell > aside { background: #0c2f78; color: #fff; border-color: transparent; }
-#shell > aside a, #shell > aside small, #shell > aside .logo { color: #dfe8fb; }
-#shell > aside nav a.active { background: #fff; color: #0c2f78; }
-#shell > aside button { background: transparent; color: #fff; border-color: rgba(255, 255, 255, 0.35); }
-.gain { color: #14793c; }
-.loss { color: #c02a37; }
+/* Supplier amounts and My Bill */
 .line-money { display: grid; justify-items: end; gap: 2px; white-space: nowrap; }
-.order-money { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 8px; background: #eaf7ee; color: #14532d; }
+.order-money { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 12px; background: rgba(4, 118, 99, 0.08); }
 .order-money strong { font-size: 18px; }
 .scroll { overflow-x: auto; }
-table { width: 100%; border-collapse: collapse; }
-th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--line); }
-th { font-size: 13px; color: #5a6678; }
-.metric:first-child { background: #1257d6; color: #fff; }
-.metric:first-child small { color: #dfe8fb; }
-th { background: #f3f6fb; }
-.bill-total small, .panel.between b + small { margin-left: 6px; }
+.scroll table { width: 100%; border-collapse: collapse; }
+.scroll th, .scroll td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--line); }
+.scroll th { font-size: 13px; }
