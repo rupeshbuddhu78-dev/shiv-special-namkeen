@@ -40,6 +40,7 @@ const paths = {
   categories: 'M4 6h16M4 12h10M4 18h14M18 10l3 3-3 3',
   coupons: 'M3 4h18v5a3 3 0 000 6v5H3v-5a3 3 0 000-6zM14 5v3m0 3v2m0 3v3',
   suppliers: 'M3 21h18M4 21V9l6-4v4l6-4v16M9 21v-4h3v4M14 13h2M14 17h2',
+  supplierBills: 'M5 2h14v20l-3-2-2 2-2-2-2 2-2-2-3 2zM9 7h6M9 11h6M9 15h4',
   approvals: 'M3 12l6 6L21 6',
   customers: 'M16 21v-2a7 7 0 00-14 0v2M13 6a4 4 0 11-8 0 4 4 0 018 0M17 3a4 4 0 010 7M18 13q4 1 4 8',
   sellers: 'M3 10l2-7h14l2 7H3zM5 10v11h14V10M9 21v-6h6v6',
@@ -62,6 +63,7 @@ const pages = {
   categories: ['Categories', categoriesPage],
   coupons: ['Coupons', coupons],
   suppliers: ['Suppliers / Farmhouse', suppliersPage],
+  supplierBills: ['Supplier Bills & Profit', supplierBills],
   approvals: ['Approvals', approvals],
   customers: ['Customers', buyerReport],
   sellers: ['Sellers', buyerReport],
@@ -481,19 +483,35 @@ A.order = (k) => {
  <small>${date(o.createdAt)} · ${pretty(o.paymentMethod)} ${o.cashCollection?.confirmed ? ' · Cash collected ' + money(o.cashCollection.amountPaise) : ''} ${o.deliveryAgent?.name ? ' · Delivery: ' + esc(o.deliveryAgent.name) : ''}</small>
  ${supplierCard}
  ${table(
-   'Item|Qty|Price',
+   'Item|Qty|Selling value|Supplier rate|Supplier amount',
    o.items.map((i) => [
      picture(i.imageUrl || i.product?.imageUrl) + esc(i.name) + ' · ' + esc(i.packaging) + (i.product?.category ? `<small>${esc(i.product.category)}</small>` : ''),
      Number(i.quantity),
      money(i.quantity * i.unitPricePaise),
+     i.unitCostPaise ? money(i.unitCostPaise) : '<small>Not set</small>',
+     i.unitCostPaise ? money(i.unitCostPaise * i.quantity) : '—',
    ]),
  )}
+ ${orderProfit(o)}
  <div class="between">Discount ${money(o.discountPaise)}<h2>Total ${money(o.totalPaise)}</h2></div>
  <div><h3>Order tracking</h3>${timeline(o.statusHistory)}</div>
  ${r.status && r.status !== 'none' ? `<div><h3>Return · ${pretty(r.status)}</h3>${esc(r.reason)}<p>Refund ${money(r.refundAmountPaise ?? o.totalPaise)} · ${pretty(r.refundMethod)} · ${esc(r.refundReference)}</p>${timeline(r.events)}</div>` : ''}
  <div class="actions">${btn('print', 'Print / PDF')}${ops.join('')}</div></div>`,
   );
 };
+
+// Same rule as the server: refunds lower the value, and an order with any
+// missing supplier rate shows no profit instead of a wrong one.
+function orderProfit(o) {
+  if (o.status === 'cancelled') return '';
+  const cost = o.items.reduce((sum, i) => sum + (i.unitCostPaise || 0) * i.quantity, 0);
+  if (!o.items.length || o.items.some((i) => !i.unitCostPaise))
+    return `<div class="between"><span>Supplier total ${money(cost)}</span><small>Set the supplier rate on every item to see profit</small></div>`;
+  const r = o.returnRequest || {};
+  const refund = ['refunded', 'paid'].includes(r.status) ? r.refundAmountPaise || o.totalPaise : 0;
+  const profit = o.totalPaise - refund - cost;
+  return `<div class="between"><span>Supplier total <b>${money(cost)}</b></span><span>${profit < 0 ? 'Loss' : 'Profit'} <b class="${profit < 0 ? 'loss' : 'gain'}">${money(Math.abs(profit))}</b></span></div>`;
+}
 
 A.pickSupplier = async () => {
   const o = current;
@@ -769,6 +787,13 @@ A.delCategory = (k) => {
 
 /* ---------- Products (No Stock Clutter + Dynamic Category Dropdown) ---------- */
 const catalog = new Map();
+const packSummary = (p) =>
+  (p.packaging || [])
+    .map((x) => {
+      const base = packBase(x, p), cost = packCost(x, p), off = base - x.pricePaise;
+      return `<div class="pack-line"><span>${esc(x.name)}</span><span>${off > 0 ? `<s>${money(base)}</s> ` : ''}<b>${money(x.pricePaise)}</b>${off > 0 ? ` <em>${Math.round((off * 100) / base)}% off</em>` : ''}</span></div><small>${cost ? `Supplier rate ${money(cost)} · Profit ${money(x.pricePaise - cost)}` : 'Supplier rate not set'}</small>`;
+    })
+    .join('');
 async function products() {
   const [d, cats] = await Promise.all([
     page('/products', { ...F, search: literal(F.search) }),
@@ -784,7 +809,7 @@ async function products() {
         return `<small>${role === 'customer' ? 'Customer' : 'Retailer'} · ${money(deal.offPaise)} off on ${money(deal.minPaise)}+</small>`;
       })
       .join('');
-    return `<article class="panel product">${picture(p.imageUrl || p.imageUrls?.[0])}<div class="between">${badge(p.inStock ? 'available' : 'unavailable')}<span class="chip">${esc(p.category || 'Uncategorized')}</span></div><h3>${esc(p.name)}</h3><small>Audience: ${pretty(p.audience || 'retailer')}</small><b>MRP ${money(p.mrpPaise)}</b>${tags}<div class="actions">${btn('delProduct', 'Delete', id(p), 'danger')}${btn('product', 'Edit', id(p), 'primary')}</div></article>`;
+    return `<article class="panel product">${picture(p.imageUrl || p.imageUrls?.[0])}<div class="between">${badge(p.inStock ? 'available' : 'unavailable')}<span class="chip">${esc(p.category || 'Uncategorized')}</span></div><h3>${esc(p.name)}</h3><small>Audience: ${pretty(p.audience || 'retailer')}</small>${packSummary(p)}${tags}<div class="actions">${btn('delProduct', 'Delete', id(p), 'danger')}${btn('product', 'Edit', id(p), 'primary')}</div></article>`;
   });
   return (
     panel(
@@ -811,11 +836,46 @@ const readOffer = (v, k) => ({
   rewardPaise: paise(v[k + 'Reward']),
 });
 let packIndex;
-function pack(p = {}) {
-  const k = 'p' + packIndex++;
-  return `<fieldset class="stack pack" data-prefix="${k}"><div class="between">${check(k + 'Enabled', 'Pack enabled', p.enabled !== false)}${btn('removePack', 'Remove pack')}</div><div class="columns">${field(k + 'Name', 'Pack name', p.name, 'text', 'required')}${field(k + 'Units', 'Units', p.units ?? 1, 'number', 'min="1" required')}${cash(k + 'Price', 'Selling price', p.pricePaise)}</div>${offer(k + 'O', 'Online', p.onlineScratchOffer)}${offer(k + 'C', 'COD', p.codScratchOffer)}</fieldset>`;
+// Price before discount and supplier rate. Older single-pack products kept
+// these on the product itself, so they are read from there as a fallback.
+const packBase = (p, product) => {
+  const own = Number(p.mrpPaise || 0) || (product?.packaging?.length === 1 ? Number(product.mrpPaise || 0) : 0);
+  return Math.max(own, Number(p.pricePaise || 0));
+};
+const packCost = (p, product) =>
+  Number(p.costPaise || 0) || (product?.packaging?.length === 1 ? Number(product.wholesalePricePaise || 0) : 0);
+function packPrice(el) {
+  const get = (name) => Number(el.querySelector(`[name="${el.dataset.prefix}${name}"]`)?.value || 0);
+  const base = paise(get('Price'));
+  const percent = el.querySelector(`[name="${el.dataset.prefix}OffType"]`)?.value === 'percent';
+  const off = percent ? Math.round((base * get('Off')) / 100) : paise(get('Off'));
+  return { base, off, price: base - off, cost: paise(get('Cost')) };
 }
-A.addPack = () => $('#packs').insertAdjacentHTML('beforeend', pack());
+function showPackPrice(el) {
+  const { base, off, price, cost } = packPrice(el);
+  const out = el.querySelector('.pack-result');
+  if (!out) return;
+  if (base <= 0) out.textContent = 'Enter a price to see what the buyer pays.';
+  else if (off < 0 || price <= 0) out.textContent = 'Discount must be less than the price.';
+  else
+    out.innerHTML =
+      `Buyer pays ${off ? `<s>${money(base)}</s> ` : ''}<b>${money(price)}</b>` +
+      (cost > 0
+        ? ` · ${price >= cost ? 'Profit' : 'Loss'} <b class="${price >= cost ? 'gain' : 'loss'}">${money(Math.abs(price - cost))}</b> per pack`
+        : ' · Add the supplier rate to see profit');
+}
+document.addEventListener('input', (e) => {
+  const el = e.target.closest('.pack');
+  if (el) showPackPrice(el);
+});
+function pack(p = {}, product) {
+  const k = 'p' + packIndex++;
+  return `<fieldset class="stack pack" data-prefix="${k}"><div class="between">${check(k + 'Enabled', 'Pack enabled', p.enabled !== false)}${btn('removePack', 'Remove pack')}</div><div class="columns">${field(k + 'Name', 'Pack name', p.name, 'text', 'required')}${field(k + 'Units', 'Units', p.units ?? 1, 'number', 'min="1" required')}${cash(k + 'Price', 'Price', packBase(p, product))}${field(k + 'Off', 'Discount', (packBase(p, product) - Number(p.pricePaise || 0)) / 100, 'number', 'min="0" step=".01"')}${select(k + 'OffType', 'Discount in', [['rupees', '₹ Rupees'], ['percent', '% Percent']], 'rupees')}${cash(k + 'Cost', 'Supplier rate per pack', packCost(p, product))}</div><p class="pack-result" aria-live="polite"></p>${offer(k + 'O', 'Online', p.onlineScratchOffer)}${offer(k + 'C', 'COD', p.codScratchOffer)}</fieldset>`;
+}
+A.addPack = () => {
+  $('#packs').insertAdjacentHTML('beforeend', pack());
+  document.querySelectorAll('.pack').forEach(showPackPrice);
+};
 A.removePack = (_, el) => {
   if (document.querySelectorAll('.pack').length > 1) el.closest('fieldset').remove();
   else notice('Keep at least one pack');
@@ -845,31 +905,34 @@ A.product = async (key) => {
       `<div class="columns">
         ${field('name', 'Product name', p.name, 'text', 'required')}
         ${catOptions.length ? select('category', 'Category', catOptions, p.category || catOptions[0]) : field('category', 'Category', p.category || '', 'text', 'required placeholder="Create categories first or type here"')}
-        ${cash('mrp', 'MRP', p.mrpPaise)}
-        ${cash('wholesale', 'Wholesale', p.wholesalePricePaise)}
-        ${select('audience', 'Sell to', ['both', 'customer', 'retailer'], p.audience || 'retailer')}
+        ${select('audience', 'Sell to', [['customer', 'Customer only'], ['retailer', 'Retailer only'], ['both', 'Both (same price)']], p.audience || (key ? 'retailer' : 'customer'))}
         <div class="stack" style="gap:8px;justify-content:center">${check('stocked', 'Available in shop', p.inStock !== false)}${check('nonRefundable', 'Non-refundable', p.nonRefundable)}</div>
       </div>
  <label>Description<textarea name="description">${esc(p.description)}</textarea></label>
  <div class="row">${urls.map((url) => `<span data-photo="${esc(url)}">${picture(url)}${btn('removePhoto', 'Remove')}</span>`).join('')}</div>
  ${field('photos', 'Product images · up to 3', '', 'file', 'multiple accept="image/png,image/jpeg,image/webp"')}
- <h3>Instant product discount</h3><small>Applies once across all packs of this product, before coupons. Set both values to zero to disable.</small>
+ <h3>Extra discount on bigger spend</h3><small>Optional. Applies once when the buyer spends the minimum on this product. The normal discount is set on each pack below. Set both values to zero to disable.</small>
  ${['customer', 'retailer'].map((role) => `<div class="columns">${cash(role + 'Min', role + ' minimum', p.deals?.[role]?.minPaise)}${cash(role + 'Off', role + ' flat discount', p.deals?.[role]?.offPaise)}</div>`).join('')}
  ${offer('fallback', 'Product', p.scratchOffer)}
- <h3>Packaging & pricing</h3><div id="packs" class="stack">${(p.packaging?.length ? p.packaging : [{}]).map(pack).join('')}</div>${btn('addPack', '＋ Add pack')}`,
+ <h3>Packaging & pricing</h3><div id="packs" class="stack">${(p.packaging?.length ? p.packaging : [{}]).map((x) => pack(x, p)).join('')}</div>${btn('addPack', '＋ Add pack')}`,
       'Save product',
     ),
   );
+  document.querySelectorAll('.pack').forEach(showPackPrice);
   A.editProduct = async (v, f) => {
     const imageUrls = [...f.querySelectorAll('[data-photo]')].map((e) => e.dataset.photo);
     const files = f.elements.photos.files;
     if (imageUrls.length + files.length > 3) throw Error('Maximum 3 images');
     const packaging = [...f.querySelectorAll('.pack')].map((el) => {
       const k = el.dataset.prefix;
+      const { base, off, price, cost } = packPrice(el);
+      if (off < 0 || (off > 0 && price <= 0)) throw Error('Discount must be less than the price');
       return {
         name: v[k + 'Name'],
         units: +v[k + 'Units'],
-        pricePaise: paise(v[k + 'Price']),
+        pricePaise: price,
+        mrpPaise: off > 0 ? base : 0,
+        costPaise: cost,
         enabled: !!v[k + 'Enabled'],
         onlineScratchOffer: readOffer(v, k + 'O'),
         codScratchOffer: readOffer(v, k + 'C'),
@@ -893,8 +956,8 @@ A.product = async (key) => {
       imageUrls,
       ...(!key && imageUrls.length ? { imageUrl: imageUrls[0] } : {}),
       audience: v.audience,
-      mrpPaise: paise(v.mrp),
-      wholesalePricePaise: paise(v.wholesale),
+      mrpPaise: packaging[0].mrpPaise || packaging[0].pricePaise,
+      wholesalePricePaise: packaging[0].costPaise,
       nonRefundable: !!v.nonRefundable,
       inStock: !!v.stocked,
       deals,
@@ -948,6 +1011,7 @@ async function suppliersPage() {
               `<small>Pending: <b>${Number(s.pendingPacking || 0)}</b> · Packed: <b>${Number(s.packedCount || 0)}</b></small>`,
               badge(active ? 'active' : 'suspended'),
               btn('supplier', 'Edit', k) +
+                `<a class="btn" href="#supplierBills">Bill</a>` +
                 btn('toggleSupplier', active ? 'Suspend' : 'Activate', k) +
                 btn('delSupplier', 'Delete', k, 'danger'),
             ];
@@ -1036,6 +1100,57 @@ const seoPagesMeta = [
   ['account', 'My Account (/account.html)', '/account.html'],
   ['coupons', 'Coupons & Offers (/coupons.html)', '/coupons.html'],
 ];
+
+/* ---------- Supplier bills & profit ---------- */
+const profitText = (r) =>
+  r.missingRateLines && r.amountPaise === 0
+    ? '<small>Rate not set</small>'
+    : `<b class="${r.profitPaise < 0 ? 'loss' : 'gain'}">${money(r.profitPaise)}</b>${r.missingRateLines ? `<small>${r.missingRateLines} without rate</small>` : ''}`;
+async function supplierBills() {
+  const all = (await api('/admin/suppliers')).suppliers || [];
+  const [y, m] = today().split('-');
+  if (!F.from && !F.to) F = { ...F, from: `${y}-${m}-01`, to: today() };
+  const d = await api('/admin/supplier-report?' + query({ from: F.from, to: F.to, supplierId: F.supplierId }));
+  const t = d.totals;
+  return (
+    panel(
+      'Period · packing assigned date (IST)',
+      bar(dates() + select('supplierId', 'Supplier', [['', 'All suppliers'], ...all.map((s) => [id(s), s.name])], F.supplierId)),
+    ) +
+    metrics([
+      ['Orders sent', t.orders, 'orders'],
+      ['Packs ordered', t.packs, 'products'],
+      ['Supplier total', money(t.amountPaise), 'supplierBills'],
+      [t.profitPaise < 0 ? 'Gross loss' : 'Gross profit', money(Math.abs(t.profitPaise)), 'finance'],
+    ]) +
+    (t.missingRateLines
+      ? `<section class="panel between"><span><b>${t.missingRateLines} item lines have no supplier rate.</b><small>They are left out of the total and the profit. Set the rate in Products, then fill them here.</small></span><div class="row">${link('products', 'Set rates')}${btn('fillRates', 'Fill missing rates', '', 'primary')}</div></section>`
+      : '') +
+    (d.truncated ? '<section class="panel">Only the latest 5,000 orders are included. Choose a shorter period.</section>' : '') +
+    (d.suppliers
+      .map((s) =>
+        panel(
+          s.name + (s.factoryName ? ' · ' + s.factoryName : ''),
+          `<div class="bill-total"><span>${s.orders} orders · ${s.packs} packs</span><span>Supplier total <b>${money(s.amountPaise)}</b></span><span>Profit ${profitText(s)}</span></div>` +
+            table(
+              'Item|Pack|Qty|Supplier amount|Selling value|Profit',
+              s.items.map((i) => [`<b>${esc(i.name)}</b>`, esc(i.packaging), i.packs, i.amountPaise ? money(i.amountPaise) : '—', money(i.revenuePaise), profitText(i)]),
+            ) +
+            `<details><summary>Orders (${s.orderRows.length})</summary>${table(
+              'Order|Status|Packs|Supplier amount|Profit',
+              s.orderRows.map((o) => [`<b>${esc(o.orderNo)}</b><small>${date(o.assignedAt)}</small>`, badge(o.status), o.packs, o.amountPaise ? money(o.amountPaise) : '—', profitText(o)]),
+            )}</details>`,
+        ),
+      )
+      .join('') || panel('No supplier orders', 'Orders appear here after you use “Dispatch for Packing”.')) +
+    '<p><small>Gross profit = selling value after discounts and refunds − supplier amount. Delivery and other expenses are in Finance. Cancelled orders are not counted.</small></p>'
+  );
+}
+A.fillRates = async () => {
+  const { filled } = await api('/admin/supplier-report/fill-missing', 'POST');
+  notice(filled ? `${filled} item lines updated` : 'No matching rate found. Set the supplier rate in Products first.');
+  await render();
+};
 
 async function seoPage() {
   const d = await api('/admin/seo');

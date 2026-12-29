@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart' show listEquals;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
@@ -28,6 +29,7 @@ import 'package:url_launcher/url_launcher.dart';
 part 'buyer_report.dart';
 part 'sales.dart';
 part 'supplier_and_manage.dart';
+part 'storefront.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -527,6 +529,27 @@ class Api {
         ? list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
         : <Map<String, dynamic>>[];
   }
+  /// Customer catalogue for people who are not signed in.
+  static Future<List<Map<String, dynamic>>> publicProducts() async {
+    final list = _decode(await http.get(Uri.parse('$apiRoot/products/public')));
+    return list is List
+        ? list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
+        : <Map<String, dynamic>>[];
+  }
+  static Future<Map<String, dynamic>> supplierReport(
+      {required bool admin, Map<String, String> range = const {}}) async {
+    final path = admin ? 'admin/supplier-report' : 'supplier/report';
+    final uri = Uri.parse('$apiRoot/$path')
+        .replace(queryParameters: range.isEmpty ? null : range);
+    return Map<String, dynamic>.from(
+        _decode(await http.get(uri, headers: headers)));
+  }
+  static Future<int> fillSupplierRates() async {
+    final d = _decode(await http.post(
+        Uri.parse('$apiRoot/admin/supplier-report/fill-missing'),
+        headers: headers));
+    return d is Map && d['filled'] is int ? d['filled'] as int : 0;
+  }
   static Future<PagedResponse> ordersPage(String? cursor, {String? search, String? scope, String? date, Map<String,String> filters=const {}}) =>
       _fetchPage('$apiRoot/orders', cursor, query: {
         ...filters,
@@ -972,7 +995,7 @@ class _SplashPageState extends State<SplashPage> {
     final prefs = await SharedPreferences.getInstance();
     final savedToken = prefs.getString('auth_token');
     final savedUser = prefs.getString('auth_user');
-    Widget destination = const LoginPage();
+    Widget destination = const GuestShell();
     if (savedToken != null && savedUser != null) {
       try {
         Api.token = savedToken;
@@ -1047,13 +1070,13 @@ class _SplashPageState extends State<SplashPage> {
       );
 }
 
-Widget accountDestination(Map<String, dynamic> user) {
+Widget accountDestination(Map<String, dynamic> user, {bool openCart = false}) {
   final role = '${user['role'] ?? ''}'.toLowerCase();
   final approval = '${user['approvalStatus'] ?? 'approved'}'.toLowerCase();
   if ((role == 'delivery' || role == 'retailer') && approval != 'approved') {
     return PendingApprovalPage(user: user);
   }
-  return DashboardPage(user: user);
+  return DashboardPage(user: user, openCart: openCart);
 }
 
 class PendingApprovalPage extends StatefulWidget {
@@ -1123,9 +1146,11 @@ class _PendingApprovalPageState extends State<PendingApprovalPage> {
     await prefs.remove('auth_token');
     await prefs.remove('auth_user');
     Api.token = null;
+    StoreCatalogue.clear();
+    CartStore.clear();
     if (context.mounted) {
       Navigator.of(context).pushAndRemoveUntil(
-          MaterialPageRoute(builder: (_) => const LoginPage()), (_) => false);
+          MaterialPageRoute(builder: (_) => const GuestShell()), (_) => false);
     }
   }
 
@@ -1182,7 +1207,10 @@ class _PendingApprovalPageState extends State<PendingApprovalPage> {
 }
 
 class LoginPage extends StatefulWidget {
-  const LoginPage({super.key});
+  const LoginPage({super.key, this.openCart = false});
+
+  /// Opened from the cart: return to the same cart after signing in.
+  final bool openCart;
   @override
   State<LoginPage> createState() => _LoginPageState();
 }
@@ -1217,9 +1245,13 @@ class _LoginPageState extends State<LoginPage> {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('auth_token', token);
       await prefs.setString('auth_user', jsonEncode(user));
+      StoreCatalogue.clear();
       if (!mounted) return;
-      Navigator.of(context).pushReplacement(
-          MaterialPageRoute(builder: (_) => accountDestination(user)));
+      Navigator.of(context).pushAndRemoveUntil(
+          MaterialPageRoute(
+              builder: (_) =>
+                  accountDestination(user, openCart: widget.openCart)),
+          (_) => false);
     } catch (e) {
       if (mounted) setState(() => error = e.toString());
     } finally {
@@ -1237,9 +1269,9 @@ class _LoginPageState extends State<LoginPage> {
                           begin: Alignment.topLeft,
                           end: Alignment.bottomRight,
                           colors: [
-                Color(0xFF071D3B),
-                Color(0xFF114B81),
-                Color(0xFF167C91)
+                Color(0xFF0C2F78),
+                storeBlue,
+                Color(0xFF2F6FE4)
               ])))),
           Positioned(right: -90, top: -75, child: _orb(260)),
           Positioned(left: -105, bottom: -110, child: _orb(270)),
@@ -1272,14 +1304,14 @@ class _LoginPageState extends State<LoginPage> {
                                     height: 112,
                                     fit: BoxFit.cover)))),
                     const SizedBox(height: 25),
-                    const Text('Welcome back',
+                    Text(widget.openCart ? 'Login to place your order' : 'Welcome back',
                         textAlign: TextAlign.center,
-                        style: TextStyle(
+                        style: const TextStyle(
                             color: Colors.white,
                             fontSize: 30,
                             fontWeight: FontWeight.w800)),
                     const SizedBox(height: 5),
-                    Text('Your business, all in one place',
+                    Text('Customers, retailers and partners use the same login',
                         textAlign: TextAlign.center,
                         style: TextStyle(
                             color: Colors.white.withOpacity(.78),
@@ -1382,17 +1414,19 @@ class _LoginPageState extends State<LoginPage> {
                                     ? null
                                     : () => Navigator.of(context).push(
                                         MaterialPageRoute(
-                                            builder: (_) =>
-                                                const RegistrationPage())),
+                                            builder: (_) => RegistrationPage(
+                                                openCart: widget.openCart))),
                                 child: const Text('Create Account'),
                               ),
                             ])),
                     const SizedBox(height: 18),
-                    Text('Secure access for Shiv Special',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                            color: Colors.white.withOpacity(.74),
-                            fontSize: 12)),
+                    if (Navigator.of(context).canPop())
+                      TextButton(
+                        onPressed:
+                            busy ? null : () => Navigator.of(context).pop(),
+                        child: const Text('Continue shopping without login',
+                            style: TextStyle(color: Colors.white)),
+                      ),
                   ],
                 )),
           ))),
@@ -1536,7 +1570,8 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
 }
 
 class RegistrationPage extends StatefulWidget {
-  const RegistrationPage({super.key});
+  const RegistrationPage({super.key, this.openCart = false});
+  final bool openCart;
   @override
   State<RegistrationPage> createState() => _RegistrationPageState();
 }
@@ -1547,7 +1582,7 @@ class _RegistrationPageState extends State<RegistrationPage> {
   final address = TextEditingController();
   final password = TextEditingController(), otp = TextEditingController();
   String partnerCity = '';
-  String role = 'retailer', area = '', stateName = '', districtName = '';
+  String role = 'customer', area = '', stateName = '', districtName = '';
   List<dynamic> locationOptions = const [];
   @override
   void initState() {
@@ -1795,11 +1830,14 @@ class _RegistrationPageState extends State<RegistrationPage> {
           'phoneVerificationToken': registrationToken,
         'password': password.text,
         'role': role,
-        if (area.isNotEmpty) 'area': area,
-        if (stateName.isNotEmpty) 'state': stateName,
+        // Customers are not asked for a service area.
+        if (role != 'customer') ...{
+          'area': area,
+          'state': stateName,
+          'district': districtName,
+          'block': area,
+        },
         if (partnerCity.isNotEmpty) 'city': partnerCity,
-        if (districtName.isNotEmpty) 'district': districtName,
-        if (area.isNotEmpty) 'block': area,
         if (latitude != null && longitude != null) 'latitude': latitude,
         if (longitude != null) 'longitude': longitude,
       });
@@ -1818,9 +1856,12 @@ class _RegistrationPageState extends State<RegistrationPage> {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('auth_token', token);
       await prefs.setString('auth_user', jsonEncode(user));
+      StoreCatalogue.clear();
       if (mounted)
         Navigator.of(context).pushAndRemoveUntil(
-            MaterialPageRoute(builder: (_) => accountDestination(user)),
+            MaterialPageRoute(
+                builder: (_) =>
+                    accountDestination(user, openCart: widget.openCart)),
             (_) => false);
     } catch (e) {
       if (mounted) setState(() => error = e.toString());
@@ -1917,6 +1958,7 @@ class _RegistrationPageState extends State<RegistrationPage> {
                       ? null
                       : (v) => setState(() => role = v ?? 'customer')),
               const SizedBox(height: 12),
+              if (role != 'customer') ...[
               DropdownButtonFormField<String>(
                   value: locationOptions.any((e) => e['state'] == stateName)
                       ? stateName
@@ -1975,6 +2017,7 @@ class _RegistrationPageState extends State<RegistrationPage> {
                   onChanged:
                       busy ? null : (v) => setState(() => area = v ?? '')),
               const SizedBox(height: 12),
+              ],
               _field(address, 'Address', Icons.location_on,
                   required: true,
                   lines: 3,
@@ -2022,8 +2065,9 @@ class _RegistrationPageState extends State<RegistrationPage> {
 }
 
 class DashboardPage extends StatefulWidget {
-  const DashboardPage({super.key, required this.user});
+  const DashboardPage({super.key, required this.user, this.openCart = false});
   final Map<String, dynamic> user;
+  final bool openCart;
   @override
   State<DashboardPage> createState() => _DashboardPageState();
 }
@@ -2089,28 +2133,36 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
   int orderHistoryVersion = 0;
   int supplierQueueVersion = 0;
   String supplierStage = 'packing_assigned';
-  int shopVersion = 0;
-  String shopCategory = '';
   bool busy = false;
 
-  void _openShopCategory([String category = '']) {
-    setState(() {
-      shopCategory = category.trim();
-      shopVersion++;
-      tab = 1;
-    });
-  }
   int newCouponCount = 0;
   String get role => (user['role'] ?? '').toString().toLowerCase();
   bool get admin => role == 'admin';
   bool get delivery => role == 'delivery';
   bool get supplier => role == 'supplier';
+  bool get buyer => role == 'customer' || role == 'retailer';
+
+  // The catalogue load also refreshes cart prices for this account.
+  Future<void> _continueWithCart() async {
+    try {
+      await StoreCatalogue.load(retailer: role == 'retailer');
+    } catch (_) {
+      return;
+    }
+    if (!mounted || CartStore.lines.value.isEmpty) return;
+    await Navigator.of(context).push<void>(MaterialPageRoute(
+        builder: (_) => CartPage(onOrderCompleted: _showOrderHistory)));
+  }
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     AppPushNotifications.openInbox = _showInbox;
     inboxChanges.addListener(_syncInbox);
+    if (widget.openCart && buyer) {
+      WidgetsBinding.instance
+          .addPostFrameCallback((_) => unawaited(_continueWithCart()));
+    }
     _inboxTimer = Timer.periodic(const Duration(seconds: 45), (_) {
       if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed && !busy) {
         _syncInbox();
@@ -2147,9 +2199,12 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
     await prefs.remove('auth_token');
     await prefs.remove('auth_user');
     Api.token = null;
+    // Retailer rates must not stay visible to the next person on this phone.
+    StoreCatalogue.clear();
+    CartStore.clear();
     if (mounted)
       Navigator.of(context).pushAndRemoveUntil(
-          MaterialPageRoute(builder: (_) => const LoginPage()), (_) => false);
+          MaterialPageRoute(builder: (_) => const GuestShell()), (_) => false);
   }
 
   @override
@@ -2159,8 +2214,8 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
         : delivery
             ? const ['Home', 'Deliveries', 'Account']
             : supplier
-                ? const ['Home', 'Packing', 'Account']
-                : const ['Home', 'Shop', 'Orders', 'Coupons', 'Account'];
+                ? const ['Home', 'Packing', 'My bill', 'Account']
+                : const ['Home', 'Categories', 'Orders', 'Coupons', 'Account'];
     void openPage(Widget page) => Navigator.of(context)
         .push<void>(MaterialPageRoute(builder: (_) => page));
     final views = admin
@@ -2198,22 +2253,29 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
                           tab = 1;
                         }),
                     onNotifications: _showInbox,
-                    onAccount: () => setState(() => tab = 2),
+                    onBill: () => setState(() => tab = 2),
+                    onAccount: () => setState(() => tab = 3),
                     onLogout: logout),
                 SupplierPackingQueuePage(
                     key: ValueKey('supplier-queue-$supplierQueueVersion'),
                     initialStage: supplierStage),
+                SupplierBillView(key: ValueKey('supplier-bill-$dashboardVersion')),
                 ProfilePage(user: user, onSaved: (v) => setState(() => user = v)),
               ]
         : <Widget>[
-            DashboardHome(
+            if (buyer)
+              StorefrontView(
+                  user: user,
+                  onNotifications: _showInbox,
+                  onOrderCompleted: _showOrderHistory)
+            else
+              DashboardHome(
                 user: user,
                 key: ValueKey('dashboard-$dashboardVersion'),
                 admin: false,
                 delivery: delivery,
-                onProducts: () => _openShopCategory(''),
-                onOpenCategory: _openShopCategory,
-                onOrders: delivery ? () => _openDeliveryQueue() : () => setState(() => tab = 2),
+                onProducts: () => setState(() => tab = 1),
+                onOrders: () => _openDeliveryQueue(),
                 onReturns: () => _openDeliveryQueue(returns: true),
                 onNotifications: _showInbox,
                 onFinance: () => setState(() => tab = 0),
@@ -2227,11 +2289,7 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
                   deliveryMode: true,
                   initialReturns: startWithReturns)
             else
-              ProductListPage(
-                  key: ValueKey('shop-$shopVersion'),
-                  readOnly: true,
-                  initialCategory: shopCategory,
-                  onOrderCompleted: _showOrderHistory),
+              StoreCategoriesView(onOrderCompleted: _showOrderHistory),
             if (!delivery)
               OrdersPage(
                   key: ValueKey('retailer-order-history-$orderHistoryVersion'),
@@ -2243,51 +2301,12 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
       appBar: tab == 0
           ? null
           : AppBar(
-              backgroundColor: navy,
+              backgroundColor: storeBlue,
               foregroundColor: Colors.white,
               title: Text(destinations[tab]),
               actions: [
                   if (!admin && !delivery && !supplier && tab == 1)
-                    ValueListenableBuilder<List<CartLine>>(
-                      valueListenable: CartStore.lines,
-                      builder: (_, lines, __) => Stack(
-                        clipBehavior: Clip.none,
-                        children: [
-                          IconButton(
-                            tooltip: 'Open cart',
-                            onPressed: lines.isEmpty
-                                ? null
-                                : () => Navigator.push<void>(
-                                      context,
-                                      MaterialPageRoute(
-                                          builder: (_) => CartPage(
-                                                onOrderCompleted:
-                                                    _showOrderHistory,
-                                              )),
-                                    ),
-                            icon: const Icon(Icons.shopping_cart_outlined),
-                          ),
-                          if (lines.isNotEmpty)
-                            Positioned(
-                              right: 3,
-                              top: 5,
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 5, vertical: 2),
-                                decoration: const BoxDecoration(
-                                    color: gold, shape: BoxShape.circle),
-                                child: Text(
-                                  '${CartStore.count}',
-                                  style: const TextStyle(
-                                      color: navy,
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.w900),
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
+                    CartIconButton(onOrderCompleted: _showOrderHistory),
                   IconButton(
                       tooltip: 'Sign out',
                       onPressed: busy ? null : logout,
@@ -2307,6 +2326,7 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
                   if (v == 3 && !admin && !delivery && !supplier) unawaited(_openCoupons());
                           if (v == 0) dashboardVersion++;
                           if (v == 1 && supplier) supplierQueueVersion++;
+                          if (v == 2 && supplier) dashboardVersion++;
                           if (v == 2 && !admin && !delivery && !supplier) orderHistoryVersion++;
                 }),
             destinations: admin
@@ -2338,6 +2358,10 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
                             selectedIcon: Icon(Icons.inventory_2),
                             label: 'Packing'),
                         NavigationDestination(
+                            icon: Icon(Icons.receipt_long_outlined),
+                            selectedIcon: Icon(Icons.receipt_long),
+                            label: 'My bill'),
+                        NavigationDestination(
                             icon: Icon(Icons.person_outline), label: 'Account'),
                       ]
                 : [
@@ -2348,8 +2372,8 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
                     NavigationDestination(
                         icon: Icon(delivery
                             ? Icons.local_shipping_outlined
-                            : Icons.storefront_outlined),
-                        label: delivery ? 'Deliveries' : 'Shop'),
+                            : Icons.grid_view_outlined),
+                        label: delivery ? 'Deliveries' : 'Categories'),
                     if (!delivery)
                       const NavigationDestination(
                           icon: Icon(Icons.receipt_long_outlined),
@@ -5999,7 +6023,8 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
                           const SizedBox(height: 10),
                           _contactRow(Icons.person_outline, 'Name',
                               '${retailer['name'] ?? 'Seller'}'),
-                          _phoneRow('${retailer['phone'] ?? ''}'),
+                          if (!widget.supplierMode)
+                            _phoneRow('${retailer['phone'] ?? ''}'),
                           _contactRow(Icons.map_outlined,'Delivery area',_routeText(retailer)),
                           if ('${retailer['address'] ?? ''}'.trim().isNotEmpty)
                             _contactRow(Icons.home_outlined, 'Address',
@@ -6055,6 +6080,7 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
                               ),
                             const Divider(height: 24),
                           ],
+                          if (!widget.supplierMode) ...[
                           const Text('Delivery partner',
                               style: TextStyle(
                                   color: navy,
@@ -6082,7 +6108,8 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
                                   : 'Payment: Cash on delivery',
                               style: const TextStyle(
                                   color: Colors.black54,
-                                  fontWeight: FontWeight.w700))
+                                  fontWeight: FontWeight.w700)),
+                          ],
                         ]))),
             const SizedBox(height: 12),
             Card(
@@ -6091,8 +6118,8 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
                     child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text('Items & price',
-                              style: TextStyle(
+                          Text(widget.supplierMode ? 'Items & your amount' : 'Items & price',
+                              style: const TextStyle(
                                   color: navy,
                                   fontSize: 17,
                                   fontWeight: FontWeight.w900)),
@@ -6125,11 +6152,11 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
                                   const SizedBox(width: 10),
                                   Expanded(
                                       child: Text(
-                                          '${item['name'] ?? 'Product'}\n${item['packaging'] ?? ''} • Qty ${item['quantity'] ?? 1}${item['nonRefundable'] == true ? '\nNon-refundable' : ''}',
+                                          '${item['name'] ?? 'Product'}\n${item['packaging'] ?? ''} • Qty ${item['quantity'] ?? 1}${item['nonRefundable'] == true ? '\nNon-refundable' : ''}${widget.adminMode ? '\nSupplier: ${supplierAmountLabel(paiseOf(item['unitCostPaise']) * paiseOf(item['quantity']))}' : ''}',
                                           style: const TextStyle(
                                               fontWeight: FontWeight.w600))),
                                   Text(
-                                      _money((num.tryParse(
+                                      widget.supplierMode ? supplierAmountLabel(item['supplierAmountPaise']) : _money((num.tryParse(
                                                   '${item['unitPricePaise'] ?? 0}') ??
                                               0) *
                                           (num.tryParse(
@@ -6143,11 +6170,11 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
                           Row(
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
-                                const Text('Total',
-                                    style: TextStyle(
+                                Text(widget.supplierMode ? 'Your total' : 'Total',
+                                    style: const TextStyle(
                                         fontSize: 18,
                                         fontWeight: FontWeight.w900)),
-                                Text(_money(order['totalPaise'] ?? 0),
+                                Text(widget.supplierMode ? rupees(order['supplierTotalPaise']) : _money(order['totalPaise'] ?? 0),
                                     style: const TextStyle(
                                         color: navy,
                                         fontSize: 20,
@@ -6157,7 +6184,7 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
             const SizedBox(height: 12),
             _timeline(),
             const SizedBox(height: 14),
-            OutlinedButton.icon(
+            if (!widget.supplierMode) OutlinedButton.icon(
                 onPressed: busy
                     ? null
                     : () async {
@@ -7132,8 +7159,8 @@ class _ProductListPageState extends State<ProductListPage> {
   }
 
   String _productPrice(dynamic p) {
-    final paise =
-        num.tryParse('${p['mrpPaise'] ?? p['wholesalePricePaise'] ?? 0}') ?? 0;
+    final packs = p is Map ? enabledPacksOf(p) : <Map>[];
+    final paise = packs.isEmpty ? paiseOf(p['mrpPaise']) : paiseOf(packs.first['pricePaise']);
     return (paise / 100).toStringAsFixed(paise % 100 == 0 ? 0 : 2);
   }
 }
@@ -7146,8 +7173,11 @@ class CartLine {
       required this.piecesPerPack,
       required this.quantity,
       required this.unitPricePaise,
+      this.mrpPaise = 0,
       required this.imageUrl});
   final Map? deal;
+  /// Price of one pack before discount, or 0 when there is no discount.
+  final int mrpPaise;
   final String productId, name, packaging, imageUrl;
   final int piecesPerPack, quantity, unitPricePaise;
   CartLine copyWith({int? quantity}) => CartLine(
@@ -7157,6 +7187,7 @@ class CartLine {
       piecesPerPack: piecesPerPack,
       quantity: quantity ?? this.quantity,
       unitPricePaise: unitPricePaise,
+      mrpPaise: mrpPaise,
       imageUrl: imageUrl);
 }
 
@@ -7175,12 +7206,12 @@ class CartStore {
         lines.value = rows.whereType<Map>().map((row) => CartLine(
           deal:row['deal'] as Map?,productId: '${row['productId'] ?? ''}', name: '${row['name'] ?? 'Namkeen'}', packaging: '${row['packaging'] ?? ''}',
           piecesPerPack: int.tryParse('${row['piecesPerPack'] ?? 1}') ?? 1, quantity: int.tryParse('${row['quantity'] ?? 1}') ?? 1,
-          unitPricePaise: int.tryParse('${row['unitPricePaise'] ?? 0}') ?? 0, imageUrl: '${row['imageUrl'] ?? ''}')).where((line) => line.productId.isNotEmpty && line.quantity > 0).toList();
+          unitPricePaise: int.tryParse('${row['unitPricePaise'] ?? 0}') ?? 0, mrpPaise: int.tryParse('${row['mrpPaise'] ?? 0}') ?? 0, imageUrl: '${row['imageUrl'] ?? ''}')).where((line) => line.productId.isNotEmpty && line.quantity > 0).toList();
       }
     } catch (_) {}
   }
   static void _save() {
-    final rows = lines.value.map((line) => {'deal':line.deal,'productId': line.productId, 'name': line.name, 'packaging': line.packaging, 'piecesPerPack': line.piecesPerPack, 'quantity': line.quantity, 'unitPricePaise': line.unitPricePaise, 'imageUrl': line.imageUrl}).toList();
+    final rows = lines.value.map((line) => {'deal':line.deal,'productId': line.productId, 'name': line.name, 'packaging': line.packaging, 'piecesPerPack': line.piecesPerPack, 'quantity': line.quantity, 'unitPricePaise': line.unitPricePaise, 'mrpPaise': line.mrpPaise, 'imageUrl': line.imageUrl}).toList();
     SharedPreferences.getInstance().then((prefs) => prefs.setString('saved_cart', jsonEncode(rows)));
   }
   static int get count =>
@@ -7198,6 +7229,39 @@ class CartStore {
     return off;
   }
   static int get netPaise=>totalPaise-savings;
+  static int get fullPaise => lines.value.fold(
+      0,
+      (sum, line) =>
+          sum + line.quantity * math.max(line.mrpPaise, line.unitPricePaise));
+
+  /// Refreshes prices from the loaded catalogue and drops anything this
+  /// account cannot buy. Returns how many lines were removed.
+  static int sync(List<Map<String, dynamic>> products) {
+    if (lines.value.isEmpty) return 0;
+    final byId = {for (final p in products) productIdOf(p): p};
+    final next = <CartLine>[];
+    for (final line in lines.value) {
+      final product = byId[line.productId];
+      if (product == null || product['inStock'] == false) continue;
+      for (final pack in enabledPacksOf(product)) {
+        if ('${pack['name']}' != line.packaging) continue;
+        next.add(CartLine(
+            deal: _deal(product),
+            productId: line.productId,
+            name: '${product['name'] ?? line.name}',
+            packaging: line.packaging,
+            piecesPerPack: int.tryParse('${pack['units']}') ?? 1,
+            quantity: line.quantity,
+            unitPricePaise: paiseOf(pack['pricePaise']),
+            mrpPaise: packMrpPaise(product, pack),
+            imageUrl: firstPhotoOf(product) ?? ''));
+      }
+    }
+    final removed = lines.value.length - next.length;
+    lines.value = next;
+    _save();
+    return removed;
+  }
   static void add(CartLine item) {
     final next = [...lines.value];
     final i = next.indexWhere((line) =>
@@ -7404,6 +7468,7 @@ class _CartPageState extends State<CartPage> {
   }
 
   Future<void> _loadCoupons() async {
+    if (Api.token == null) return;
     try {
       final latest = await Api.availableCoupons();
       if (!mounted) return;
@@ -7483,14 +7548,23 @@ class _CartPageState extends State<CartPage> {
   }
 
   Future<void> placeOrder() async {
+    if (Api.token == null) {
+      await Navigator.of(context).push<void>(MaterialPageRoute(
+          builder: (_) => const LoginPage(openCart: true)));
+      return;
+    }
     setState(() => busy = true);
     try {
       final profile = await Api.me();
       final user = profile['user'] is Map ? profile['user'] as Map : profile;
       if ('${user['address'] ?? ''}'.trim().isEmpty) {
-        if (mounted) await showDialog<void>(context: context, builder: (c) => AlertDialog(title: const Text('Address required'), content: const Text('Order place karne se pehle Account/Profile section me delivery address save karein.'), actions: [FilledButton(onPressed: () => Navigator.pop(c), child: const Text('OK'))]));
-        if(mounted)setState(()=>busy=false);
-      return;
+        if (!mounted) return;
+        final saved = await askDeliveryAddress(context);
+        if (!mounted) return;
+        if (!saved) {
+          setState(() => busy = false);
+          return;
+        }
       }
     } catch (e) {
       if (mounted) _snack(context, 'Address verify nahi ho paaya. Please try again.');
@@ -7636,20 +7710,20 @@ class _CartPageState extends State<CartPage> {
         builder: (c) => OrderSuccessDialog(title: title, message: message));
     if (mounted) {
       widget.onOrderCompleted?.call();
-      Navigator.pop(context);
+      Navigator.of(context).popUntil((route) => route.isFirst);
     }
   }
 
   @override
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(
-            title: const Text('Your cart'),
-            backgroundColor: navy,
+            title: const Text('My cart'),
+            backgroundColor: storeBlue,
             foregroundColor: Colors.white),
         body: ValueListenableBuilder<List<CartLine>>(
           valueListenable: CartStore.lines,
           builder: (context, lines, _) => lines.isEmpty
-              ? _state('Cart is empty', 'Add a bag or packet from the shop.',
+              ? _state('Your cart is empty', 'Add a product to start your order.',
                   icon: Icons.shopping_cart_outlined)
               : ListView(
                   padding: const EdgeInsets.fromLTRB(16, 16, 16, 150),
@@ -7680,13 +7754,30 @@ class _CartPageState extends State<CartPage> {
                                     mainAxisAlignment:
                                         MainAxisAlignment.spaceBetween,
                                     children: [
-                                      const Text('Subtotal',
-                                          style:
-                                              TextStyle(color: Colors.black54)),
-                                      Text(_moneyFmt(CartStore.totalPaise),
+                                      Text('Price (${CartStore.count} packs)',
+                                          style: const TextStyle(
+                                              color: Colors.black54)),
+                                      Text(_moneyFmt(CartStore.fullPaise),
                                           style: const TextStyle(
                                               fontWeight: FontWeight.w800))
                                     ]),
+                                if (CartStore.fullPaise > CartStore.totalPaise)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 9),
+                                    child: Row(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.spaceBetween,
+                                        children: [
+                                          const Text('Discount',
+                                              style: TextStyle(
+                                                  color: storeGreen)),
+                                          Text(
+                                              '- ${_moneyFmt(CartStore.fullPaise - CartStore.totalPaise)}',
+                                              style: const TextStyle(
+                                                  color: storeGreen,
+                                                  fontWeight: FontWeight.w800)),
+                                        ]),
+                                  ),
                                 if(CartStore.savings>0) Text('Product offer  − ${_moneyFmt(CartStore.savings)}',style:const TextStyle(color:Colors.green,fontWeight:FontWeight.bold)),
                                 if (couponDiscountPaise > 0) ...[
                                   const SizedBox(height: 9),
@@ -7721,7 +7812,7 @@ class _CartPageState extends State<CartPage> {
                                     ])
                               ]))),
                       const SizedBox(height: 14),
-                      Card(
+                      if (Api.token != null) Card(
                           color: const Color(0xFFFFF8E7),
                           child: Padding(
                               padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
@@ -7812,7 +7903,7 @@ class _CartPageState extends State<CartPage> {
                     builder: (_, lines, __) => FilledButton.icon(
                           onPressed: busy || lines.isEmpty ? null : placeOrder,
                           style: FilledButton.styleFrom(
-                              backgroundColor: navy,
+                              backgroundColor: storeCta,
                               padding:
                                   const EdgeInsets.symmetric(vertical: 16)),
                           icon: Icon(paymentMethod == 'upi'
@@ -7824,7 +7915,9 @@ class _CartPageState extends State<CartPage> {
                                   height: 22,
                                   child: CircularProgressIndicator(
                                       strokeWidth: 2, color: Colors.white))
-                              : Text(paymentMethod == 'upi'
+                              : Text(Api.token == null
+                                  ? 'Login to place order  •  ${_moneyFmt(payablePaise)}'
+                                  : paymentMethod == 'upi'
                                   ? 'Pay securely  •  ${_moneyFmt(payablePaise)}'
                                   : 'Place COD order  •  ${_moneyFmt(payablePaise)}'),
                         )))),
@@ -7882,10 +7975,11 @@ class _CartPageState extends State<CartPage> {
                               icon: const Icon(Icons.add, size: 17),
                               visualDensity: VisualDensity.compact)
                         ])),
-                    const Spacer(),
-                    Text(_money(line.quantity * line.unitPricePaise),
-                        style: const TextStyle(
-                            color: navy, fontWeight: FontWeight.w900))
+                    const SizedBox(width: 12),
+                    Expanded(
+                        child: PriceLine(line.quantity * line.unitPricePaise,
+                            line.quantity * line.mrpPaise,
+                            size: 16))
                   ])
                 ]))
           ])));
@@ -7940,10 +8034,12 @@ class ProductEditorPage extends StatefulWidget {
 }
 
 class _PackInput {
-  _PackInput({String name = '', String units = '', String price = '', Map? online, Map? cod, Map? legacy})
+  _PackInput({String name = '', String units = '', String price = '', String discount = '', String cost = '', Map? online, Map? cod, Map? legacy})
       : name = TextEditingController(text: name),
         units = TextEditingController(text: units),
         price = TextEditingController(text: price),
+        discount = TextEditingController(text: discount),
+        cost = TextEditingController(text: cost),
         onlineEnabled = (online ?? legacy ?? const {})['enabled'] == true,
         onlineMinQuantity = TextEditingController(text: '${(online ?? legacy ?? const {})['minQuantity'] ?? ''}'),
         onlineMinSpend = TextEditingController(text: _formatPaise((online ?? legacy ?? const {})['minSpendPaise'])),
@@ -7953,14 +8049,22 @@ class _PackInput {
         codMinSpend = TextEditingController(text: _formatPaise((cod ?? legacy ?? const {})['minSpendPaise'])),
         codReward = TextEditingController(text: _formatPaise((cod ?? legacy ?? const {})['rewardPaise']));
   static String _formatPaise(dynamic value) { final n = (num.tryParse('$value') ?? 0) / 100; return n == 0 ? '' : n.toStringAsFixed(n == n.roundToDouble() ? 0 : 2); }
-  final TextEditingController name, units, price, onlineMinQuantity, onlineMinSpend, onlineReward, codMinQuantity, codMinSpend, codReward;
+  // price is before discount; discount and cost are for one pack.
+  int get basePaise => ((num.tryParse(price.text.trim()) ?? 0) * 100).round();
+  int get offPaise => percent
+      ? (basePaise * (num.tryParse(discount.text.trim()) ?? 0) / 100).round()
+      : ((num.tryParse(discount.text.trim()) ?? 0) * 100).round();
+  int get finalPaise => basePaise - offPaise;
+  int get costPaise => ((num.tryParse(cost.text.trim()) ?? 0) * 100).round();
+  bool percent = false;
+  final TextEditingController name, units, price, discount, cost, onlineMinQuantity, onlineMinSpend, onlineReward, codMinQuantity, codMinSpend, codReward;
   bool onlineEnabled, codEnabled;
-  void dispose() { for (final c in [name, units, price, onlineMinQuantity, onlineMinSpend, onlineReward, codMinQuantity, codMinSpend, codReward]) { c.dispose(); } }
+  void dispose() { for (final c in [name, units, price, discount, cost, onlineMinQuantity, onlineMinSpend, onlineReward, codMinQuantity, codMinSpend, codReward]) { c.dispose(); } }
 }
 
 class _ProductEditorPageState extends State<ProductEditorPage> {
   final form = GlobalKey<FormState>();
-  late final TextEditingController name, category, description, mrp, wholesale;
+  late final TextEditingController name, category, description;
   List<String> managedCategories = [];
   late List<_PackInput> packs;
   final Set<String> audienceSelection = <String>{};
@@ -7992,10 +8096,8 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
     name = TextEditingController(text: '${p['name'] ?? ''}');
     category = TextEditingController(text: '${p['category'] ?? ''}');
     description = TextEditingController(text: '${p['description'] ?? ''}');
-    mrp = TextEditingController(text: _rupees(p['mrpPaise']));
-    wholesale = TextEditingController(text: _rupees(p['wholesalePricePaise']));
     unawaited(_loadCategories());
-    final savedAudience = '${p['audience'] ?? 'retailer'}';
+    final savedAudience = '${p['audience'] ?? (widget.product == null ? 'customer' : 'retailer')}';
     if (savedAudience == 'both') {
       audienceSelection.addAll(const ['retailer', 'customer']);
     } else {
@@ -8011,13 +8113,13 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
     final offer = p['scratchOffer'] is Map ? Map<String, dynamic>.from(p['scratchOffer']) : <String, dynamic>{};
     final saved = p['packaging'];
     packs = saved is List && saved.isNotEmpty
-        ? saved.whereType<Map>().map((x) => _PackInput(name: '${x['name'] ?? ''}', units: '${x['units'] ?? ''}', price: _rupees(x['pricePaise']), online: x['onlineScratchOffer'] is Map && x['onlineScratchOffer']['enabled'] == true ? Map<String,dynamic>.from(x['onlineScratchOffer']) : null, cod: x['codScratchOffer'] is Map && x['codScratchOffer']['enabled'] == true ? Map<String,dynamic>.from(x['codScratchOffer']) : null, legacy: offer)).toList()
+        ? saved.whereType<Map>().map((x) => _PackInput(name: '${x['name'] ?? ''}', units: '${x['units'] ?? ''}', price: _rupees(math.max(packMrpPaise(p, x), paiseOf(x['pricePaise']))), discount: packMrpPaise(p, x) > 0 ? _rupees(packMrpPaise(p, x) - paiseOf(x['pricePaise'])) : '', cost: paiseOf(x['costPaise']) > 0 ? _rupees(x['costPaise']) : (saved.length == 1 && paiseOf(p['wholesalePricePaise']) > 0 ? _rupees(p['wholesalePricePaise']) : ''), online: x['onlineScratchOffer'] is Map && x['onlineScratchOffer']['enabled'] == true ? Map<String,dynamic>.from(x['onlineScratchOffer']) : null, cod: x['codScratchOffer'] is Map && x['codScratchOffer']['enabled'] == true ? Map<String,dynamic>.from(x['codScratchOffer']) : null, legacy: offer)).toList()
         : [_PackInput(name: '1 bag', units: '30', price: '220')];
   }
   @override
   void dispose() {
     for(final f in _deals.values){f.dispose();}
-    for (final c in [name, category, description, mrp, wholesale]) { c.dispose(); }
+    for (final c in [name, category, description]) { c.dispose(); }
     for (final pack in packs) { pack.dispose(); }
     super.dispose();
   }
@@ -8069,18 +8171,19 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
       for (final pack in packs) {
         final parsedUnits = int.tryParse(pack.units.text.trim()) ?? 1;
         final units = parsedUnits > 0 ? parsedUnits : 1;
-        final price = ((num.tryParse(pack.price.text.trim()) ?? 0) * 100).round();
+        final price = pack.finalPaise;
+        if (pack.offPaise < 0 || pack.offPaise > 0 && price <= 0) throw ApiException('Discount must be less than the price.');
         if (pack.name.text.trim().isEmpty || price <= 0) throw ApiException('Each package needs a name and a valid price.');
         Map<String,dynamic> offer(bool enabled, TextEditingController qty, TextEditingController spend, TextEditingController reward) { final minQty = int.tryParse(qty.text.trim()) ?? 0; final minSpend = ((num.tryParse(spend.text.trim()) ?? 0) * 100).round(); final rewardP = ((num.tryParse(reward.text.trim()) ?? 0) * 100).round(); if (enabled && (minQty <= 0 && minSpend <= 0 || rewardP <= 0)) throw ApiException('Har enabled scratch offer ke liye threshold aur reward amount set karein.'); return {'enabled': enabled, 'minQuantity': enabled ? minQty : 0, 'minSpendPaise': enabled ? minSpend : 0, 'rewardPaise': enabled ? rewardP : 0}; }
-        packageRows.add({'name': pack.name.text.trim(), 'units': units, 'pricePaise': price, 'onlineScratchOffer': offer(pack.onlineEnabled, pack.onlineMinQuantity, pack.onlineMinSpend, pack.onlineReward), 'codScratchOffer': offer(pack.codEnabled, pack.codMinQuantity, pack.codMinSpend, pack.codReward)});
+        packageRows.add({'name': pack.name.text.trim(), 'units': units, 'pricePaise': price, 'mrpPaise': pack.offPaise > 0 ? pack.basePaise : 0, 'costPaise': math.max(0, pack.costPaise), 'onlineScratchOffer': offer(pack.onlineEnabled, pack.onlineMinQuantity, pack.onlineMinSpend, pack.onlineReward), 'codScratchOffer': offer(pack.codEnabled, pack.codMinQuantity, pack.codMinSpend, pack.codReward)});
       }
       final selectedUrls = imageUrls.where((u) => u.isNotEmpty).take(3).toList();
       final body = <String, dynamic>{
         'name': name.text.trim(), 'category': category.text.trim(), 'description': description.text.trim(),
         'deals':_deals.map((k,f)=>MapEntry(k,f.read())),
         'audience': audienceSelection.length > 1 ? 'both' : audienceSelection.first, 'nonRefundable': nonRefundable,
-        'mrpPaise': ((num.tryParse(mrp.text.trim()) ?? 0) * 100).round(),
-        'wholesalePricePaise': ((num.tryParse(wholesale.text.trim()) ?? 0) * 100).round(),
+        'mrpPaise': packs.first.basePaise,
+        'wholesalePricePaise': math.max(0, packs.first.costPaise),
         'packaging': packageRows, 'imageUrls': selectedUrls,
         'scratchOffer': {'enabled': false, 'minQuantity': 0, 'minSpendPaise': 0, 'rewardPaise': 0},
       };
@@ -8142,12 +8245,67 @@ class _ProductEditorPageState extends State<ProductEditorPage> {
       const Text('Once per product across all packs. Clear both amounts to disable.',style:TextStyle(fontSize:12)),
       const SizedBox(height:10), SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('Non-refundable product'),subtitle:const Text('On karo to is product ka order return ya refund available nahi hoga. Ye order lagne ke waqt order mein save hota hai.'),value:nonRefundable,onChanged:busy?null:(v)=>setState(()=>nonRefundable=v)),
       if (nonRefundable) Padding(padding:const EdgeInsets.only(left:4,bottom:6,top:0),child:Row(children:const [Icon(Icons.block,color:Colors.redAccent,size:17),SizedBox(width:6),Expanded(child:Text('Non-refundable badge product card par dikhega',style:TextStyle(color:Colors.redAccent,fontSize:12,fontWeight:FontWeight.w700)))])),
-      const SizedBox(height:10), Row(children:[Expanded(child:_input(mrp,'MRP (₹)',numeric:true,required:true)),const SizedBox(width:10),Expanded(child:_input(wholesale,'Wholesale price (₹)',numeric:true,required:true))]),
       const SizedBox(height:18), Row(children:[const Expanded(child:Text('Package options / prices',style:TextStyle(fontWeight:FontWeight.bold,fontSize:16))),TextButton.icon(onPressed:busy?null:()=>setState(()=>packs.add(_PackInput(name:'',units:'',price:''))),icon:const Icon(Icons.add),label:const Text('Add option'))]),
       for(var i=0;i<packs.length;i++) ...[
-        Card(margin:const EdgeInsets.only(top:10), child:Padding(padding:const EdgeInsets.all(12), child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Row(children:[Expanded(child:_input(packs[i].name,'Package type / version',required:true)),IconButton(tooltip:'Remove package',onPressed:packs.length<=1?null:()=>setState(()=>packs.removeAt(i).dispose()),icon:const Icon(Icons.delete_outline,color:Colors.redAccent))]),Row(children:[Expanded(child:_input(packs[i].units,'Pack qty (optional)',numeric:true)),const SizedBox(width:10),Expanded(child:_input(packs[i].price,'Price (₹)',numeric:true,required:true))]),const Divider(),SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('Online payment scratch offer'),value:packs[i].onlineEnabled,onChanged:busy?null:(v)=>setState(()=>packs[i].onlineEnabled=v)),if(packs[i].onlineEnabled)...[Row(children:[Expanded(child:_input(packs[i].onlineMinQuantity,'Min quantity',numeric:true)),const SizedBox(width:8),Expanded(child:_input(packs[i].onlineMinSpend,'Min spend ₹',numeric:true))]),_input(packs[i].onlineReward,'Online reward ₹',numeric:true,required:true)],SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('Cash / COD scratch offer'),subtitle:const Text('Cash order reward can be configured separately.'),value:packs[i].codEnabled,onChanged:busy?null:(v)=>setState(()=>packs[i].codEnabled=v)),if(packs[i].codEnabled)...[Row(children:[Expanded(child:_input(packs[i].codMinQuantity,'Min quantity',numeric:true)),const SizedBox(width:8),Expanded(child:_input(packs[i].codMinSpend,'Min spend ₹',numeric:true))]),_input(packs[i].codReward,'COD reward ₹',numeric:true,required:true)]])))],
+        Card(margin:const EdgeInsets.only(top:10), child:Padding(padding:const EdgeInsets.all(12), child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Row(children:[Expanded(child:_input(packs[i].name,'Package type / version',required:true)),IconButton(tooltip:'Remove package',onPressed:packs.length<=1?null:()=>setState(()=>packs.removeAt(i).dispose()),icon:const Icon(Icons.delete_outline,color:Colors.redAccent))]),Row(children:[Expanded(child:_input(packs[i].units,'Pack qty (optional)',numeric:true)),const SizedBox(width:10),Expanded(child:_input(packs[i].price,'Price (₹)',numeric:true,required:true))]),_packPricing(packs[i]),const Divider(),SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('Online payment scratch offer'),value:packs[i].onlineEnabled,onChanged:busy?null:(v)=>setState(()=>packs[i].onlineEnabled=v)),if(packs[i].onlineEnabled)...[Row(children:[Expanded(child:_input(packs[i].onlineMinQuantity,'Min quantity',numeric:true)),const SizedBox(width:8),Expanded(child:_input(packs[i].onlineMinSpend,'Min spend ₹',numeric:true))]),_input(packs[i].onlineReward,'Online reward ₹',numeric:true,required:true)],SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('Cash / COD scratch offer'),subtitle:const Text('Cash order reward can be configured separately.'),value:packs[i].codEnabled,onChanged:busy?null:(v)=>setState(()=>packs[i].codEnabled=v)),if(packs[i].codEnabled)...[Row(children:[Expanded(child:_input(packs[i].codMinQuantity,'Min quantity',numeric:true)),const SizedBox(width:8),Expanded(child:_input(packs[i].codMinSpend,'Min spend ₹',numeric:true))]),_input(packs[i].codReward,'COD reward ₹',numeric:true,required:true)]])))],
       if(error!=null) Padding(padding:const EdgeInsets.only(top:12),child:Text(error!,style:const TextStyle(color:Colors.red))),const SizedBox(height:20),FilledButton(onPressed:busy?null:save,child:busy?const SizedBox(width:20,height:20,child:CircularProgressIndicator(strokeWidth:2)):Text(widget.product==null?'Create product':'Save changes'))
     ])));
+  Widget _packPricing(_PackInput pack) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const SizedBox(height: 8),
+          Row(children: [
+            Expanded(
+                child: _input(pack.discount,
+                    pack.percent ? 'Discount (%)' : 'Discount (₹)',
+                    numeric: true)),
+            const SizedBox(width: 8),
+            SegmentedButton<bool>(
+              showSelectedIcon: false,
+              segments: const [
+                ButtonSegment(value: false, label: Text('₹')),
+                ButtonSegment(value: true, label: Text('%')),
+              ],
+              selected: {pack.percent},
+              onSelectionChanged: (value) =>
+                  setState(() => pack.percent = value.first),
+            ),
+          ]),
+          const SizedBox(height: 8),
+          _input(pack.cost, 'Supplier rate for this pack (₹)', numeric: true),
+          const SizedBox(height: 8),
+          AnimatedBuilder(
+            animation:
+                Listenable.merge([pack.price, pack.discount, pack.cost]),
+            builder: (context, _) {
+              if (pack.basePaise <= 0) return const SizedBox.shrink();
+              if (pack.offPaise < 0 || pack.finalPaise <= 0) {
+                return const Text('Discount must be less than the price.',
+                    style: TextStyle(color: Colors.red));
+              }
+              final gain = pack.finalPaise - pack.costPaise;
+              return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(children: [
+                      const Text('Buyer pays  '),
+                      Flexible(
+                          child: PriceLine(pack.finalPaise,
+                              pack.offPaise > 0 ? pack.basePaise : 0)),
+                    ]),
+                    Text(
+                        pack.costPaise <= 0
+                            ? 'Add the supplier rate to see profit'
+                            : '${gain < 0 ? 'Loss' : 'Profit'} ${rupees(gain.abs())} per pack',
+                        style: TextStyle(
+                            color: pack.costPaise > 0 && gain < 0
+                                ? Colors.red
+                                : storeGreen)),
+                  ]);
+            },
+          ),
+        ],
+      );
   Widget _input(TextEditingController c,String label,{bool numeric=false,bool required=false,int lines=1})=>TextFormField(controller:c,keyboardType:numeric?const TextInputType.numberWithOptions(decimal:true):TextInputType.text,maxLines:lines,validator:required?(v)=>v==null||v.trim().isEmpty?'$label is required':null:null,decoration:InputDecoration(labelText:label));
 }
 
@@ -9031,6 +9189,14 @@ class AdminManagementPage extends StatelessWidget {
           subtitle:
               'Create farmhouse accounts, assign categories & track packing',
           onTap: () => open(const AdminSuppliersPage()),
+        ),
+        const SizedBox(height: 10),
+        _ManagementCard(
+          icon: Icons.receipt_long_rounded,
+          accent: storeGreen,
+          title: 'Supplier Bills & Profit',
+          subtitle: 'Orders sent to each supplier, amount to pay and profit',
+          onTap: () => open(const SupplierBillPage()),
         ),
         const SizedBox(height: 10),
         _ManagementCard(

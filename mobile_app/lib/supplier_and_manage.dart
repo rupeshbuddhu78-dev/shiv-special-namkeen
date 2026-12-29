@@ -290,12 +290,13 @@ class SupplierHomeView extends StatefulWidget {
     required this.user,
     required this.onOpenQueue,
     required this.onNotifications,
+    required this.onBill,
     required this.onAccount,
     required this.onLogout,
   });
   final Map<String, dynamic> user;
   final void Function(String stage) onOpenQueue;
-  final VoidCallback onNotifications, onAccount, onLogout;
+  final VoidCallback onNotifications, onBill, onAccount, onLogout;
 
   @override
   State<SupplierHomeView> createState() => _SupplierHomeViewState();
@@ -543,7 +544,20 @@ class _SupplierHomeViewState extends State<SupplierHomeView> {
                     ),
                   ),
                 ]),
-                const SizedBox(height: 22),
+                const SizedBox(height: 12),
+                Card(
+                  color: Colors.white,
+                  child: ListTile(
+                    onTap: widget.onBill,
+                    leading: const Icon(Icons.currency_rupee_rounded,
+                        color: storeGreen),
+                    title: const Text('My bill',
+                        style: TextStyle(fontWeight: FontWeight.w800)),
+                    subtitle: const Text('Total amount, item-wise and order-wise'),
+                    trailing: const Icon(Icons.chevron_right),
+                  ),
+                ),
+                const SizedBox(height: 14),
                 Row(children: [
                   Container(
                     width: 6,
@@ -934,7 +948,8 @@ class _SupplierOrderTileState extends State<_SupplierOrderTile> {
                         style: const TextStyle(fontWeight: FontWeight.w700),
                       ),
                     ),
-                    Text('Qty ${item['quantity'] ?? 1}',
+                    Text(
+                        'Qty ${item['quantity'] ?? 1} · ${supplierAmountLabel(item['supplierAmountPaise'])}',
                         style: const TextStyle(
                             color: navy, fontWeight: FontWeight.w900)),
                   ]),
@@ -942,6 +957,16 @@ class _SupplierOrderTileState extends State<_SupplierOrderTile> {
               if (items.length > 4)
                 Text('+ ${items.length - 4} more items',
                     style: const TextStyle(color: blue, fontSize: 12)),
+              const Divider(),
+              Row(children: [
+                const Expanded(child: Text('Your amount')),
+                Text(
+                    '${rupees(o['supplierTotalPaise'])}${paiseOf(o['missingRateItems']) > 0 ? ' + rate pending' : ''}',
+                    style: const TextStyle(
+                        color: storeGreen,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w900)),
+              ]),
               if (canPack) ...[
                 const SizedBox(height: 12),
                 SizedBox(

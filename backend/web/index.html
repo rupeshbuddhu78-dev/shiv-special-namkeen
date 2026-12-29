@@ -3,218 +3,121 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="theme-color" content="#047663" />
+  <meta name="theme-color" content="#1257d6" />
   <title>Shiv Special Samastipur | Namkeen, Sweets, Murabba &amp; Soan Papdi</title>
   <!--SEO_HEAD-->
   <link rel="icon" href="/brand-logo-small.webp" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=glass2026" />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css?v=shop1" />
+  <link rel="stylesheet" href="/shop.css?v=shop1" />
 </head>
-<body>
+<body class="has-tabbar">
   <div id="toast-root"></div>
   <header class="site-header">
     <div class="header-inner">
-      <a class="brand" href="#catalog" aria-label="Shiv Special home">
+      <a class="brand" href="/" aria-label="Shiv Special home">
         <img class="brand-logo" src="/brand-logo-small.webp" alt="Shiv Special Samastipur logo" />
-        <span><strong>Shiv Special</strong><small>Namkeen · Sweets · Snacks</small></span>
+        <span><strong>Shiv Special</strong><small>Namkeen, sweets and snacks</small></span>
       </a>
-      <nav class="desktop-nav">
-        <a href="#catalog">Shop</a>
-        <a href="/orders.html" data-auth-link>My orders</a>
-        <a href="/account.html" data-auth-link>Account</a>
-        <a href="/coupons.html" data-auth-link>Coupons</a>
-        <a href="#samastipur-store">Samastipur Store</a>
-      </nav>
+      <form class="header-search" id="search-form" role="search">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 18a7 7 0 100-14 7 7 0 000 14zM21 21l-5-5"/></svg>
+        <input id="product-search" type="search" placeholder="Search namkeen, sweets, murabba" aria-label="Search products" autocomplete="off" />
+      </form>
       <div class="header-actions">
-        <button class="icon-btn" id="search-btn" aria-label="Search products">⌕</button>
-        <button class="cart-btn" id="cart-open">Cart <b id="cart-count">0</b></button>
-        <button class="profile-btn" id="auth-btn">Sign in</button>
-        <button class="menu-btn" id="menu-btn" aria-label="Open menu">☰</button>
+        <button class="head-btn solid" id="auth-btn">Login</button>
+        <button class="head-btn" id="cart-open" aria-label="Open cart"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h2l2.4 11h10.2L20 7H6M9 20h.01M17 20h.01"/></svg><span class="word">Cart</span><b id="cart-count">0</b></button>
       </div>
-    </div>
-    <div class="mobile-menu" id="mobile-menu">
-      <a href="#catalog">Shop</a>
-      <a href="/orders.html">My orders</a>
-      <a href="/account.html">Account</a>
-      <a href="/coupons.html">Coupons</a>
-      <a href="#samastipur-store">Samastipur Store</a>
-      <a href="/supplier.html">Supplier / Farmhouse Portal</a>
     </div>
   </header>
+  <nav class="cat-strip" id="categories" aria-label="Product categories"><div id="category-tabs" class="cat-list"></div></nav>
 
-  <main>
-    <section class="hero" id="about">
-      <div class="hero-copy">
-        <span class="eyebrow">Shiv Special operated by Shiv Bhujia Bhandar &amp; S.S Food and Company · Samastipur, Bihar</span>
-        <h1>Crunchy joy.<br /><em>Every single bite.</em></h1>
-        <p>Freshly crafted Namkeen, Sweets (Mithai), Murabba (Moraba), Soan Papdi (Sompadi) and traditional snacks made by <strong>S.S Food and Company</strong> and <strong>Shiv Bhujia Bhandar</strong> for homes and retailers across Samastipur &amp; Bihar.</p>
-        <p class="hero-fssai">FSSAI Reg. No. 10416330000067 (Shiv Bhujia Bhandar) · FSSAI Reg. No. 20419331000278 (S.S Food and Company)</p>
-        <div class="hero-pills" id="hero-category-pills">
-          <span class="hero-pill">Namkeen &amp; Bhujia</span>
-          <span class="hero-pill">Sweets / Mithai</span>
-          <span class="hero-pill">Murabba / Moraba</span>
-          <span class="hero-pill">Soan Papdi / Sompadi</span>
-        </div>
-        <div class="hero-cta">
-          <a class="btn btn-primary" href="#catalog">Explore the collection <span>→</span></a>
-          <div class="mini-proof"><span>★ ★ ★ ★ ★</span><small>Trusted across Samastipur &amp; Tajpur</small></div>
-        </div>
+  <main class="shop">
+    <section class="banner" id="about">
+      <div class="banner-copy">
+        <h1>Fresh namkeen and sweets from Samastipur</h1>
+        <p>Made and packed by S.S Food and Company and Shiv Bhujia Bhandar. Choose your pack, pay online or on delivery.</p>
+        <a class="btn btn-sun" href="#catalog">Shop now</a>
       </div>
-      <div class="hero-art">
-        <img class="hero-product-photo" src="/shiv-special-hero.png" alt="Shiv Special Namkeen, Sweets, Murabba and Soan Papdi in Samastipur" />
-        <div class="hero-note note-one">100%<small>fresh batches</small></div>
-        <div class="hero-note note-two">S.S Food &amp; Co. + Shiv Bhujia Bhandar<small>Samastipur, Bihar</small></div>
-      </div>
+      <img src="/shiv-special-hero.png" alt="Shiv Special Namkeen, Sweets, Murabba and Soan Papdi in Samastipur" />
     </section>
-
-    <section class="trust-strip">
-      <div><b>01</b><span>Freshly packed<br /><small>factory &amp; farmhouse batches</small></span></div>
-      <div><b>02</b><span>Made in Samastipur<br /><small>Chak Madhoul, Tajpur 848130</small></span></div>
-      <div><b>03</b><span>FSSAI Registered<br /><small>Shiv Bhujia Bhandar: 10416330000067 · S.S Food and Company: 20419331000278</small></span></div>
-      <div><b>04</b><span>Retail &amp; Wholesale<br /><small>fast doorstep supply</small></span></div>
+    <section class="assure" aria-label="Why shop here">
+      <div><b>FSSAI registered</b><span>Both our food businesses</span></div>
+      <div><b>Cash or online</b><span>Pay on delivery or by UPI</span></div>
+      <div><b>7-day returns</b><span>On eligible products</span></div>
     </section>
+    <p class="role-note" id="role-note" hidden></p>
+    <div id="catalog"><div id="product-grid"><section class="shelf"><div class="shelf-grid"><!--SSR_CATALOG--><div class="loading-card">Loading products…</div></div></section></div></div>
 
-    <section class="catalog-section" id="catalog">
-      <div class="section-heading">
-        <div>
-          <span class="eyebrow">Fresh catalog</span>
-          <h2>Pick your favourite taste</h2>
-        </div>
-        <div class="catalog-tools">
-          <div class="search-wrap"><span>⌕</span><input id="product-search" placeholder="Search namkeen, sweets, murabba…" /></div>
-          <select id="category-filter" aria-label="Filter by category"><option value="all">All categories</option></select>
-        </div>
+    <section class="about" id="samastipur-store">
+      <h2>Namkeen, sweets, murabba and soan papdi in Samastipur</h2>
+      <p>Looking for crispy namkeen, fresh mithai, traditional murabba (moraba), flaky soan papdi (sompadi), bhujia or wholesale snacks in Samastipur, Tajpur, Motipur, Pusa, Kalyanpur, Rosera, Dalsinghsarai or Ujiarpur? Order directly from <strong>Shiv Special</strong>, operated by <strong>Shiv Bhujia Bhandar</strong> and <strong>S.S Food and Company</strong>.</p>
+      <div class="about-grid">
+        <article><h3>S.S Food and Company</h3><p>Manufacturer / Processor, Food Processing Unit</p><address>At-Chak Madhoul, P.O.-Motipur, Via-Tajpur, Dist-Samastipur, Samastipur (Bihar) - 848130, India</address><strong>FSSAI Registration No.: 20419331000278</strong></article>
+        <article><h3>Shiv Bhujia Bhandar</h3><p>Manufacturer, Namkeen &amp; Bhujia (Family Mixture)</p><address>Ahar Road, At-Chak Madhoul, P.O.-Motipur, Via-Tajpur, Dist-Samastipur, Samastipur (Bihar) - 848130, India</address><strong>FSSAI Reg. No.: 10416330000067</strong></article>
       </div>
-      <div id="category-tabs" class="category-tabs" role="tablist" aria-label="Product categories"></div>
-      <div id="product-grid" class="product-grid"><!--SSR_CATALOG--><div class="loading-card">Loading your favourites…</div></div>
-    </section>
-
-    <section class="local-seo-section" id="samastipur-store">
-      <div class="local-seo-card">
-        <div>
-          <span class="eyebrow">Local Samastipur Food Manufacturer</span>
-          <h2>Fresh Namkeen, Sweets, Murabba &amp; <em>Soan Papdi</em> in Samastipur.</h2>
-          <p>Looking for crispy namkeen, fresh mithai, traditional murabba (moraba), flaky soan papdi (sompadi), bhujia or wholesale snacks in Samastipur, Tajpur, Motipur, Pusa, Kalyanpur, Rosera, Dalsinghsarai or Ujiarpur? Order directly from <strong>Shiv Special</strong> (operated by <strong>Shiv Bhujia Bhandar</strong> and <strong>S.S Food and Company</strong>) for hygienic packing and reliable delivery.</p>
-          <div class="hero-pills">
-            <span class="hero-pill">Samastipur Sadar</span>
-            <span class="hero-pill">Tajpur · Motipur</span>
-            <span class="hero-pill">Chak Madhoul · 848130</span>
-            <span class="hero-pill">Retail &amp; Bulk Supply</span>
-          </div>
-        </div>
-        <div class="fssai-box">
-          <span class="fssai-badge">FSSAI Registered Food Business</span>
-          <h3>S.S Food and Company</h3>
-          <p>Manufacturer / Processor — Food Processing Unit</p>
-          <address>
-            At-Chak Madhoul, P.O.-Motipur, Via-Tajpur,<br />
-            Dist-Samastipur-848130, Samastipur Sadar,<br />
-            Samastipur (Bihar) - 848130, India
-          </address>
-          <div class="fssai-reg">FSSAI Registration No.: 20419331000278</div>
-        </div>
-      </div>
-      <div class="companies-heading">
-        <span class="eyebrow">Our Two Businesses</span>
-        <h2>Two companies, one promise — <em>fresh &amp; hygienic food.</em></h2>
-        <p>Shiv Special runs through two FSSAI-registered food businesses based in Samastipur, Bihar.</p>
-      </div>
-      <div class="companies-grid">
-        <div class="fssai-box company-card">
-          <span class="fssai-badge">FSSAI Registered Food Business · 1</span>
-          <h3>S.S Food and Company</h3>
-          <p>Manufacturer / Processor — Food Processing Unit</p>
-          <address>
-            At-Chak Madhoul, P.O.-Motipur, Via-Tajpur,<br />
-            Dist-Samastipur-848130, Samastipur Sadar,<br />
-            Samastipur (Bihar) - 848130, India
-          </address>
-          <div class="fssai-reg">FSSAI Registration No.: 20419331000278</div>
-        </div>
-        <div class="fssai-box company-card company-card--second">
-          <span class="fssai-badge">FSSAI Licensed Food Business · 2</span>
-          <h3>Shiv Bhujia Bhandar</h3>
-          <p>Manufacturer — Namkeen &amp; Bhujia (Family Mixture)</p>
-          <address>
-            Ahar Road, At-Chak Madhoul, P.O.-Motipur, Via-Tajpur,<br />
-            Dist-Samastipur-848130, Samastipur Sadar,<br />
-            Samastipur (Bihar) - 848130, India
-          </address>
-          <div class="fssai-reg">FSSAI Reg. No.: 10416330000067</div>
-        </div>
-      </div>
-    </section>
-
-    <section class="quote-banner">
-      <div class="quote-icon">“</div>
-      <div>
-        <p>“The flavour is nostalgic, the quality is dependable, and every packet feels like it was made for our family.”</p>
-        <small>— A Shiv Special customer from Samastipur</small>
-      </div>
-      <div class="quote-spice">✦</div>
-    </section>
-
-    <section class="bottom-story">
-      <div>
-        <span class="eyebrow">From our kitchen to your counter</span>
-        <h2>Good food brings<br /><em>people together.</em></h2>
-      </div>
-      <p>Whether you are stocking your retail shop or filling your evening chai table, we keep things simple: honest ingredients, careful packing from our own factory and trusted supplier units, and a taste you can come back to.</p>
     </section>
   </main>
 
-  <footer>
-    <div class="footer-brand">
-      <img class="brand-logo" src="/brand-logo-small.webp" alt="Shiv Special logo" />
-      <div><strong>Shiv Special</strong><small>Operated by Shiv Bhujia Bhandar &amp; S.S Food and Company · Samastipur</small></div>
-    </div>
-    <div class="footer-support" id="footer-support"></div>
-    <a href="/supplier.html">Supplier Portal</a>
-    <a href="/privacy.html">Privacy Policy</a>
-    <a href="/delete-account">Delete Account</a>
-    <span>© 2026 Shiv Special</span>
-    <div class="footer-address">
-      <span><strong>Address:</strong> At-Chak Madhoul, P.O.-Motipur, Via-Tajpur, Dist-Samastipur, Bihar - 848130</span>
-      <span><strong>FSSAI Reg. No.:</strong> 20419331000278 · S.S Food and Company</span>
-      <span><strong>Address:</strong> Ahar Road, At-Chak Madhoul, P.O.-Motipur, Via-Tajpur, Dist-Samastipur, Bihar - 848130</span>
-      <span><strong>FSSAI Reg. No.:</strong> 10416330000067 · Shiv Bhujia Bhandar</span>
+  <footer class="shop-footer">
+    <div class="inner">
+      <strong>Shiv Special</strong>
+      <div class="footer-support" id="footer-support"></div>
+      <button class="link-btn" id="retailer-link" style="color:#fff">Retailer login</button>
+      <a href="/supplier.html">Supplier portal</a>
+      <a href="/privacy.html">Privacy policy</a>
+      <a href="/delete-account">Delete account</a>
+      <span>© 2026 Shiv Special</span>
     </div>
   </footer>
 
+  <nav class="tabbar" aria-label="Main">
+    <button class="active" data-tab="home"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11l9-8 9 8M5 10v10h14V10"/></svg>Home</button>
+    <button data-tab="categories"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg>Categories</button>
+    <button data-tab="cart"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h2l2.4 11h10.2L20 7H6M9 20h.01M17 20h.01"/></svg><b id="tab-cart-count"></b>Cart</button>
+    <button data-tab="account"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 12a4 4 0 100-8 4 4 0 000 8zM4 21a8 8 0 0116 0"/></svg><span id="tab-account-label">Login</span></button>
+  </nav>
+
   <aside class="drawer" id="cart-drawer">
     <div class="drawer-head">
-      <div><span class="eyebrow">Your basket</span><h3>Ready to order?</h3></div>
+      <h3>My cart</h3>
       <button class="close-btn" data-close="cart-drawer" aria-label="Close cart">×</button>
     </div>
     <div id="cart-lines" class="cart-lines"></div>
     <div class="cart-footer">
-      <div class="total-row"><span>Subtotal</span><strong id="cart-total">₹0</strong></div>
-      <button class="btn btn-primary full" id="checkout-btn">Continue to checkout <span>→</span></button>
-      <small>Secure checkout • Cash on delivery &amp; Cashfree UPI</small>
+      <div id="cart-saved" class="saved" hidden></div>
+      <dl class="bill" id="cart-bill"></dl>
+      <button class="btn btn-primary full" id="checkout-btn">Place order</button>
+      <small id="cart-hint">Login is needed only when you place the order.</small>
     </div>
   </aside>
   <div class="overlay" id="drawer-overlay"></div>
+
+  <div class="modal-backdrop" id="product-modal">
+    <div class="modal product-modal" role="dialog" aria-modal="true" aria-label="Product details">
+      <button class="close-btn" data-close="product-modal" aria-label="Close">×</button>
+      <div id="product-detail"></div>
+    </div>
+  </div>
 
   <div class="modal-backdrop" id="auth-modal">
     <div class="modal auth-modal">
       <button class="close-btn" data-close="auth-modal" aria-label="Close">×</button>
       <div class="auth-panel">
         <div class="auth-tabs">
-          <button class="active" data-auth-tab="login">Sign in</button>
+          <button class="active" data-auth-tab="login">Login</button>
           <button data-auth-tab="register">Create account</button>
         </div>
         <div id="login-form" class="auth-form">
-          <span class="eyebrow">Welcome back</span>
-          <h3>Sign in to your account</h3>
+          <h3 id="login-title">Login to your account</h3>
+          <p class="muted" id="login-note">Customers, retailers and delivery partners use the same login.</p>
           <label>Phone number<input id="login-phone" type="tel" placeholder="+91 98765 43210" autocomplete="tel" /></label>
           <label>Password<input id="login-password" type="password" placeholder="Your password" autocomplete="current-password" /></label>
-          <button class="btn btn-primary full" id="login-submit">Sign in <span>→</span></button>
+          <button class="btn btn-primary full" id="login-submit">Login</button>
           <button class="text-btn" id="forgot-btn" type="button">Forgot password?</button>
         </div>
         <div id="register-form" class="auth-form hidden">
-          <span class="eyebrow">Join the family</span>
           <h3>Create your account</h3>
           <label>Account type
             <select id="reg-role">
@@ -247,7 +150,7 @@
           </div>
           <label>Address<input id="reg-address" placeholder="Shop / delivery address" /></label>
           <label>Password<input id="reg-password" type="password" placeholder="At least 6 characters" /></label>
-          <button class="btn btn-primary full" id="register-submit">Create account <span>→</span></button>
+          <button class="btn btn-primary full" id="register-submit">Create account</button>
           <small class="form-note" id="reg-approval-note">Customer accounts are active right away. Seller and delivery accounts need admin approval.</small>
         </div>
       </div>
@@ -257,9 +160,8 @@
   <div class="modal-backdrop" id="checkout-modal">
     <div class="modal checkout-modal">
       <button class="close-btn" data-close="checkout-modal" aria-label="Close">×</button>
-      <span class="eyebrow">Almost there</span>
-      <h2>Choose how you’ll pay</h2>
-      <p class="muted">Your items will be packed fresh and dispatched after confirmation.</p>
+      <h2>Confirm your order</h2>
+      <label class="deliver">Delivery address<textarea id="checkout-address" rows="2" maxlength="1000" placeholder="House or shop, road, village or town, PIN code"></textarea></label>
       <div class="payment-options">
         <label class="payment-card selected"><input type="radio" name="payment" value="cod" checked /><span class="payment-icon">₹</span><span><b>Cash on delivery</b><small>Pay when your order arrives</small></span><i>✓</i></label>
         <label class="payment-card"><input type="radio" name="payment" value="upi" /><span class="payment-icon">⌁</span><span><b>UPI via Cashfree</b><small>Live online payment via Cashfree</small></span><i>✓</i></label>
@@ -270,7 +172,7 @@
       </div>
       <div id="checkout-coupons" class="checkout-coupons"></div>
       <div class="checkout-total"><span>Order total</span><strong id="checkout-total">₹0</strong></div>
-      <button class="btn btn-primary full" id="place-order">Place order <span>→</span></button>
+      <button class="btn btn-primary full" id="place-order">Place order</button>
     </div>
   </div>
 
@@ -292,7 +194,6 @@
   </section>
 
   <script src="https://sdk.cashfree.com/js/v3/cashfree.js"></script>
-  <script src="/app.js?v=glass2026"></script>
-  <script src="/features.js?v=glass2026"></script>
+  <script src="/app.js?v=shop1"></script>
 </body>
 </html>

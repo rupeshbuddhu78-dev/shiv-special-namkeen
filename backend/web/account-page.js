@@ -201,6 +201,8 @@ $('#logout-btn').onclick = async () => {
   try {
     await api('/auth/logout', { method: 'POST' });
   } catch {}
+  // Retailer rates must not stay visible to the next person on this device.
+  if (user?.role === 'retailer') localStorage.removeItem('shiv_cart');
   localStorage.removeItem('shiv_token');
   localStorage.removeItem('shiv_user');
   location.href = '/';

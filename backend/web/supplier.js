@@ -16,6 +16,10 @@ const orderCache = new Map();
 const esc = (x) =>
   String(x ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const id = (x) => (typeof x === 'object' ? x?.id || x?._id : x);
+const money = (n) => '₹' + (Number(n || 0) / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+const amount = (n) => (n ? money(n) : '<small class="muted">Rate pending</small>');
+const istToday = () => new Date(Date.now() + 19800000).toISOString().slice(0, 10);
+let bill = { from: istToday().slice(0, 8) + '01', to: istToday() };
 const date = (d) =>
   d ? new Date(d).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Kolkata' }) : '—';
 const picture = (url) =>
@@ -62,6 +66,7 @@ async function api(path, method = 'GET', body) {
 const navItems = [
   ['queue', 'Packing Queue'],
   ['packed', 'Packed History'],
+  ['bill', 'My Bill'],
   ['inbox', 'Notifications'],
   ['profile', 'Farmhouse Profile'],
 ];
@@ -93,8 +98,9 @@ function renderOrderCard(o) {
     </div>
     ${o.packingNote ? `<div class="note-banner">Admin Packing Instructions: ${esc(o.packingNote)}</div>` : ''}
     <div class="stack" style="gap:8px">
-      ${items.map((it) => `<div class="item-row">${picture(it.imageUrl || it.product?.imageUrl)}<div style="flex:1"><b>${esc(it.name)}</b><div class="muted">${esc(it.packaging)}${it.product?.category ? ` · ${esc(it.product.category)}` : ''}</div></div><b style="font-size:16px">× ${Number(it.quantity)}</b></div>`).join('')}
+      ${items.map((it) => `<div class="item-row">${picture(it.imageUrl || it.product?.imageUrl)}<div style="flex:1"><b>${esc(it.name)}</b><div class="muted">${esc(it.packaging)}${it.product?.category ? ` · ${esc(it.product.category)}` : ''}</div></div><div class="line-money"><b>× ${Number(it.quantity)}</b><span>${amount(it.supplierAmountPaise)}</span></div></div>`).join('')}
     </div>
+    <div class="order-money"><span>Your amount</span><strong>${o.missingRateItems ? `${money(o.supplierTotalPaise)} + rate pending` : money(o.supplierTotalPaise)}</strong></div>
     <div class="between">
       <small class="muted">${items.length} item${items.length === 1 ? '' : 's'} · Total packs: ${items.reduce((s, x) => s + Number(x.quantity || 0), 0)}</small>
       <div class="actions">
@@ -144,6 +150,26 @@ async function renderQueue(forcedStage) {
   </section>`;
 }
 
+async function renderBill() {
+  const d = await api('/supplier/report?' + new URLSearchParams(bill));
+  const t = d.totals;
+  const s = d.suppliers[0];
+  const rows = (list, cells) => list.map((r) => `<tr>${cells(r).map((c) => `<td>${c}</td>`).join('')}</tr>`).join('');
+  return `<section class="panel stack">
+    <form id="bill-form" class="row"><label>From<input type="date" name="from" value="${esc(bill.from)}" required /></label><label>To<input type="date" name="to" value="${esc(bill.to)}" required /></label><button class="primary">Show</button></form>
+  </section>
+  <div class="metrics">
+    <div class="metric"><small>Total amount</small><strong>${money(t.amountPaise)}</strong></div>
+    <div class="metric"><small>Orders</small><strong>${Number(t.orders)}</strong></div>
+    <div class="metric"><small>Packs</small><strong>${Number(t.packs)}</strong></div>
+  </div>
+  ${t.missingRateLines ? `<div class="note-banner">${Number(t.missingRateLines)} item lines are waiting for a rate from Admin and are not in this total.</div>` : ''}
+  ${d.truncated ? '<div class="note-banner">Only the latest 5,000 orders are included. Choose a shorter period.</div>' : ''}
+  <section class="panel stack"><h2>Item-wise total</h2>${s ? `<div class="scroll"><table><thead><tr><th>Item</th><th>Pack</th><th>Qty</th><th>Amount</th></tr></thead><tbody>${rows(s.items, (i) => [`<b>${esc(i.name)}</b>`, esc(i.packaging), Number(i.packs), amount(i.amountPaise)])}</tbody></table></div>` : '<div class="empty">No orders in this period.</div>'}</section>
+  ${s ? `<section class="panel stack"><h2>Order-wise total</h2><div class="scroll"><table><thead><tr><th>Order</th><th>Status</th><th>Packs</th><th>Amount</th></tr></thead><tbody>${rows(s.orderRows, (o) => [`<b>${esc(o.orderNo)}</b><br><small class="muted">${date(o.assignedAt)}</small>`, statusBadge(o.status), Number(o.packs), amount(o.amountPaise)])}</tbody></table></div></section>` : ''}
+  <p class="muted">Cancelled orders are not counted.</p>`;
+}
+
 async function renderInbox() {
   const d = await api('/notifications?limit=30');
   const items = d.items || [];
@@ -176,6 +202,7 @@ async function render() {
   view.innerHTML = '<div class="empty">Loading…</div>';
   try {
     if (section === 'packed') view.innerHTML = await renderQueue('packed');
+    else if (section === 'bill') view.innerHTML = await renderBill();
     else if (section === 'inbox') view.innerHTML = await renderInbox();
     else if (section === 'profile') view.innerHTML = await renderProfile();
     else view.innerHTML = await renderQueue();
@@ -199,13 +226,14 @@ function openOrderModal(orderId) {
   modal.innerHTML = `<div class="stack">
     <div class="between"><h2>Order ${esc(o.orderNo)}</h2><button type="button" data-a="closeModal">Close</button></div>
     <div class="between">
-      <div><b>${esc(o.retailer?.name || 'Buyer')}</b> · ${esc(o.retailer?.role || '')}<br /><small class="muted">${esc(o.address || o.retailer?.address || '')}</small></div>
+      <div><b>${esc(o.retailer?.name || 'Buyer')}</b> · ${esc(o.retailer?.role || '')}</div>
       ${statusBadge(o.status)}
     </div>
     ${o.packingNote ? `<div class="note-banner">Admin Packing Instructions: ${esc(o.packingNote)}</div>` : ''}
     <div class="stack" style="gap:8px">
       <h3>Items to Pack</h3>
-      ${(o.items || []).map((it) => `<div class="item-row">${picture(it.imageUrl || it.product?.imageUrl)}<div style="flex:1"><b>${esc(it.name)}</b><div class="muted">${esc(it.packaging)}${it.product?.category ? ` · ${esc(it.product.category)}` : ''}</div></div><b>Qty: ${Number(it.quantity)}</b></div>`).join('')}
+      ${(o.items || []).map((it) => `<div class="item-row">${picture(it.imageUrl || it.product?.imageUrl)}<div style="flex:1"><b>${esc(it.name)}</b><div class="muted">${esc(it.packaging)}${it.product?.category ? ` · ${esc(it.product.category)}` : ''}</div></div><div class="line-money"><b>Qty ${Number(it.quantity)}</b><span>${it.supplierRatePaise ? `${money(it.supplierRatePaise)} each · ` : ''}${amount(it.supplierAmountPaise)}</span></div></div>`).join('')}
+      <div class="order-money"><span>Your amount</span><strong>${o.missingRateItems ? `${money(o.supplierTotalPaise)} + rate pending` : money(o.supplierTotalPaise)}</strong></div>
     </div>
     ${o.supplierPackedAt ? `<small class="muted">Marked packed on ${date(o.supplierPackedAt)}</small>` : ''}
     ${isPending ? `<form id="pack-confirm-form" class="stack" data-order="${esc(id(o))}"><label>Packing note for Admin (optional)<input name="note" maxlength="300" placeholder="e.g. Packed & sealed in 2 boxes, ready for pickup" /></label><button class="primary full" type="submit">Mark Order Packed &amp; Notify Admin ✓</button></form>` : ''}
@@ -266,6 +294,12 @@ document.addEventListener('submit', async (e) => {
       $('#login-error').textContent = err.message;
     }
     return;
+  }
+  if (e.target.id === 'bill-form') {
+    const next = Object.fromEntries(new FormData(e.target));
+    if (next.from > next.to) return notice('Check the dates');
+    bill = next;
+    return render();
   }
   if (e.target.id === 'pack-confirm-form') {
     const orderId = e.target.dataset.order;

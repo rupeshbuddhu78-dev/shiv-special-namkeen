@@ -1,4 +1,5 @@
 import {productDeals, productSavings} from './product-deals.js';
+import { buildSupplierReport, mergePackRates, packCostPaise, packMrpPaise, stripCosts, supplierOrderView } from './costing.js';
 import {adminWeb} from './admin-web.js';
 import { partnerReport } from './partner-report.js';
 import express from 'express';
@@ -120,6 +121,14 @@ function stripUnsafeKeys(value) {
 app.use((req, _, next) => {
   if (req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) stripUnsafeKeys(req.body);
   if (req.query && typeof req.query === 'object') stripUnsafeKeys(req.query);
+  next();
+});
+
+// Supplier rates are visible to admins only. Roles are known once auth() has
+// run, so this is checked at the moment a response is written.
+app.use((req, res, next) => {
+  const sendJson = res.json.bind(res);
+  res.json = (body) => sendJson(req.user?.role === 'admin' ? body : stripCosts(body));
   next();
 });
 
@@ -938,6 +947,9 @@ const packageSchema = z.object({
   name: z.string().trim().min(1),
   units: z.number().int().positive(),
   pricePaise: z.number().int().positive(),
+  // Price before discount and the supplier's rate, both for one pack.
+  mrpPaise: z.number().int().nonnegative().optional(),
+  costPaise: z.number().int().nonnegative().optional(),
   enabled: z.boolean().optional(),
   onlineScratchOffer: scratchOfferInput.default({ enabled: false, minQuantity: 0, minSpendPaise: 0, rewardPaise: 0 }),
   codScratchOffer: scratchOfferInput.default({ enabled: false, minQuantity: 0, minSpendPaise: 0, rewardPaise: 0 }),
@@ -1310,7 +1322,9 @@ app.get('/api/products', auth, allow('admin', 'retailer', 'customer'), async (re
 });
 app.post('/api/products', auth, allow('admin'), async (req, res) => {
   try {
-    const product = await Product.create(productSchema.parse(req.body));
+    const input = productSchema.parse(req.body);
+    input.packaging = mergePackRates([], input.packaging);
+    const product = await Product.create(input);
     res.status(201).json(product);
   } catch (error) {
     res.status(400).json({ error: error.message });
@@ -1322,6 +1336,7 @@ app.patch('/api/products/:id', auth, allow('admin'), async (req, res) => {
     const body = productSchema.partial().strict().parse(req.body);
     const before = await Product.findOne({ _id: req.params.id, active: true }).lean();
     if (!before) return res.status(404).json({ error: 'Product not found' });
+    if (body.packaging) body.packaging = mergePackRates(before.packaging, body.packaging);
     const update = { $set: body };
     if (Object.prototype.hasOwnProperty.call(body, 'imageUrls')) {
       if (body.imageUrls.length) update.$set.imageUrl = body.imageUrls[0];
@@ -1856,9 +1871,11 @@ app.get('/api/orders', auth, approvedDelivery, async (req, res) => {
     .populate('supplier', 'name phone address factoryName categories')
     .populate('deliveryAgent', 'name phone area address')
     .populate('items.product', 'name category imageUrl imageUrls');
-  if (!pagination) return res.json(await ordersQuery.sort({ createdAt: -1 }).lean());
+  const present = req.user.role === 'supplier' ? supplierOrderView : (order) => order;
+  if (!pagination) return res.json((await ordersQuery.sort({ createdAt: -1 }).lean()).map(present));
   const rows = await ordersQuery.sort({ createdAt: -1, _id: -1 }).limit(pagination.limit + 1).lean();
-  res.json(pageFromRows(rows, pagination));
+  const page = pageFromRows(rows, pagination);
+  res.json({ ...page, items: page.items.map(present) });
 });
 
 app.get('/api/orders/summary', auth, approvedDelivery, async (req, res) => {
@@ -1959,7 +1976,7 @@ async function checkoutOrder(req,res,quote) {
       const packOffer = chosen?.toObject?.() || chosen || {};
       const legacyOffer = product.scratchOffer?.toObject?.() || product.scratchOffer || {};
       const selectedOffer = packOffer.enabled === true ? packOffer : (legacyOffer.enabled === true ? legacyOffer : packOffer);
-      snapshots.push({ product: product._id, name: product.name, imageUrl: product.imageUrl || product.imageUrls?.[0] || '', imageUrls: product.imageUrls?.length ? product.imageUrls : (product.imageUrl ? [product.imageUrl] : []), packaging: pack.name, quantity: requestItem.quantity, unitPricePaise: pack.pricePaise, conversionUnits: pack.units, nonRefundable: product.nonRefundable === true, scratchOffer: { enabled: selectedOffer.enabled === true, minQuantity: Number(selectedOffer.minQuantity || 0), minSpendPaise: Number(selectedOffer.minSpendPaise || 0), rewardPaise: Number(selectedOffer.rewardPaise || 0) } });
+      snapshots.push({ product: product._id, name: product.name, imageUrl: product.imageUrl || product.imageUrls?.[0] || '', imageUrls: product.imageUrls?.length ? product.imageUrls : (product.imageUrl ? [product.imageUrl] : []), packaging: pack.name, quantity: requestItem.quantity, unitPricePaise: pack.pricePaise, unitMrpPaise: packMrpPaise(product, pack), unitCostPaise: packCostPaise(product, pack), conversionUnits: pack.units, nonRefundable: product.nonRefundable === true, scratchOffer: { enabled: selectedOffer.enabled === true, minQuantity: Number(selectedOffer.minQuantity || 0), minSpendPaise: Number(selectedOffer.minSpendPaise || 0), rewardPaise: Number(selectedOffer.rewardPaise || 0) } });
     }
 
     const productDiscountPaise=productSavings(products,snapshots,req.user.role);
@@ -2014,6 +2031,76 @@ async function checkoutOrder(req,res,quote) {
 
 const orderStatuses = z.enum(['confirmed', 'packing_assigned', 'packed', 'assigned', 'dispatched', 'delivered', 'cancelled']);
 
+// Fills supplier rates on order lines that have none. A saved rate is never
+// changed. Returns how many lines were filled.
+async function fillMissingCosts(orders) {
+  const missing = orders.flatMap((order) => (order.items || [])
+    .filter((item) => !(item.unitCostPaise > 0) && item.product)
+    .map((item) => ({ order, item, productId: String(item.product._id || item.product) })));
+  if (!missing.length) return 0;
+  const products = await Product.find({ _id: { $in: [...new Set(missing.map((m) => m.productId))] } })
+    .select('packaging wholesalePricePaise').lean();
+  const byId = new Map(products.map((p) => [String(p._id), p]));
+  let filled = 0;
+  for (const { order, item, productId } of missing) {
+    const product = byId.get(productId);
+    const pack = product?.packaging?.find((p) => p.name === item.packaging);
+    const rate = pack && packCostPaise(product, pack);
+    if (!rate) continue;
+    const result = await Order.updateOne(
+      { _id: order._id },
+      { $set: { 'items.$[line].unitCostPaise': rate } },
+      { arrayFilters: [{ 'line._id': item._id, 'line.unitCostPaise': null }] },
+    );
+    if (!result.modifiedCount) continue;
+    item.unitCostPaise = rate;
+    filled += 1;
+  }
+  return filled;
+}
+
+const SUPPLIER_REPORT_LIMIT = 5000;
+async function supplierReport(req, res, supplierId, includeProfit) {
+  for (const key of ['from', 'to']) {
+    if (req.query[key] && !/^\d{4}-\d{2}-\d{2}$/.test(String(req.query[key]))) return res.status(400).json({ error: 'Choose a valid date range' });
+  }
+  if (supplierId && !isObjectId(supplierId)) return res.status(400).json({ error: 'Invalid supplier ID' });
+  const range = customRange(req.query.from, req.query.to);
+  const orders = await Order.find({
+    supplier: supplierId || { $ne: null },
+    status: { $nin: ['payment_pending', 'cancelled'] },
+    ...(range ? { packingAssignedAt: range } : {}),
+  })
+    .select('orderNo status createdAt packingAssignedAt supplier items totalPaise returnRequest.status returnRequest.refundAmountPaise')
+    .populate('supplier', 'name factoryName phone')
+    .sort({ packingAssignedAt: -1, _id: -1 })
+    .limit(SUPPLIER_REPORT_LIMIT + 1)
+    .lean();
+  res.json({
+    ...buildSupplierReport(orders.slice(0, SUPPLIER_REPORT_LIMIT), { includeProfit }),
+    truncated: orders.length > SUPPLIER_REPORT_LIMIT,
+  });
+}
+const reportError = (res) => (error) => {
+  console.error('Supplier report failed:', error.message);
+  if (!res.headersSent) res.status(500).json({ error: 'Unable to load the supplier report' });
+};
+app.get('/api/admin/supplier-report', auth, allow('admin'), (req, res) => supplierReport(req, res, req.query.supplierId, true).catch(reportError(res)));
+// A supplier can only ever read their own orders, without revenue or profit.
+app.get('/api/supplier/report', auth, allow('supplier'), (req, res) => supplierReport(req, res, req.user.sub, false).catch(reportError(res)));
+app.post('/api/admin/supplier-report/fill-missing', auth, allow('admin'), async (_, res) => {
+  try {
+    const orders = await Order.find({
+      supplier: { $ne: null },
+      status: { $nin: ['payment_pending', 'cancelled'] },
+      items: { $elemMatch: { unitCostPaise: null } },
+    }).select('items').sort({ _id: -1 }).limit(500).lean();
+    res.json({ filled: await fillMissingCosts(orders) });
+  } catch (error) {
+    reportError(res)(error);
+  }
+});
+
 // Admin dispatches an accepted order to a Supplier / Farmhouse for packing.
 app.patch('/api/orders/:id/assign-supplier', auth, allow('admin'), async (req, res) => {
   if (!isObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid order ID' });
@@ -2035,6 +2122,9 @@ app.patch('/api/orders/:id/assign-supplier', auth, allow('admin'), async (req, r
       .populate('deliveryAgent', 'name phone area address')
       .populate('items.product', 'name category imageUrl imageUrls');
     if (!order) return res.status(409).json({ error: 'Order cannot be dispatched for packing in its current stage.' });
+    // Orders placed before supplier rates existed get today's rate now, and
+    // keep it even if the product's rate changes later.
+    await fillMissingCosts([order]).catch((err) => console.error('Supplier rate lookup failed:', err.message));
     await notifySupplierOfPackingOrder(supplier._id, order, note)
       .catch((err) => console.error('Supplier packing notification failed:', err.message));
     res.json(order);
@@ -2068,7 +2158,7 @@ app.patch('/api/orders/:id/supplier-packed', auth, allow('supplier'), async (req
       notifyRetailerOfOrderUpdate(order, 'packed')
         .catch((err) => console.error('Retailer packed notification failed:', err.message)),
     ]);
-    res.json(order);
+    res.json(supplierOrderView(order));
   } catch (error) {
     res.status(400).json({ error: error.message });
   }
