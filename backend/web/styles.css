@@ -603,6 +603,35 @@ main {
   gap: 32px;
 }
 
+/* One category = one horizontal row. Cards sit in a single line and
+   scroll sideways; "Show more" opens the full category as a grid. */
+.category-row {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  gap: 18px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 4px 2px 14px;
+  scroll-snap-type: x proximity;
+  scrollbar-width: thin;
+  -webkit-overflow-scrolling: touch;
+}
+
+.category-row .product-card {
+  flex: 0 0 285px;
+  width: 285px;
+  max-width: 82vw;
+  scroll-snap-align: start;
+}
+
+@media (max-width: 560px) {
+  .category-row .product-card {
+    flex-basis: 250px;
+    width: 250px;
+  }
+}
+
 .category-showcase {
   display: flex;
   flex-direction: column;

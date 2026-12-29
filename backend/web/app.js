@@ -251,9 +251,9 @@ function renderProducts() {
       sections.push(`<section class="category-showcase">
         <div class="category-showcase-head">
           <div><h3>${escW(cname)}</h3>${c.description ? `<small>${escW(c.description)}</small>` : ''}</div>
-          <button type="button" class="category-view-btn" data-open-cat="${escW(cname)}">${group.length} item${group.length === 1 ? '' : 's'} →</button>
+          <button type="button" class="category-view-btn" data-open-cat="${escW(cname)}">Show more · ${group.length} item${group.length === 1 ? '' : 's'} →</button>
         </div>
-        <div class="product-grid">${group.map(renderProductCard).join('')}</div>
+        <div class="category-row">${group.map(renderProductCard).join('')}</div>
       </section>`);
     }
     const remaining = ps.filter((p) => !matchedIds.has(String(idOf(p))));
@@ -261,9 +261,9 @@ function renderProducts() {
       sections.push(`<section class="category-showcase">
         <div class="category-showcase-head">
           <div><h3>${sections.length ? 'More Products' : 'All Products'}</h3></div>
-          <span class="category-count-pill">${remaining.length} item${remaining.length === 1 ? '' : 's'}</span>
+          <button type="button" class="category-view-btn" data-open-cat="all">Show more · ${remaining.length} item${remaining.length === 1 ? '' : 's'} →</button>
         </div>
-        <div class="product-grid">${remaining.map(renderProductCard).join('')}</div>
+        <div class="category-row">${remaining.map(renderProductCard).join('')}</div>
       </section>`);
     }
     grid.classList.add('catalog-sections');
@@ -275,6 +275,7 @@ function renderProducts() {
         if (selectEl) selectEl.value = state.selectedCategory;
         renderCategoryBar();
         renderProducts();
+        document.getElementById('catalog')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       };
     });
   } else {
