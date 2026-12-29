@@ -237,7 +237,7 @@ class QuantityStepper extends StatelessWidget {
 }
 
 double _tileHeight(BuildContext context) =>
-    146 + 68 + 96 * _textScale(context);
+    146 + 68 + 88 * _textScale(context);
 
 double _textScale(BuildContext context) =>
     math.max(1, MediaQuery.textScalerOf(context).scale(1)).toDouble();

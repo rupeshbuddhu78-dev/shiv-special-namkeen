@@ -73,9 +73,9 @@ void main() {
       expect(find.textContaining('Soft and fresh'), findsOneWidget);
       expect(find.text('₹10 off on ₹500+'), findsOneWidget);
       // Little empty space between the price and the button.
-      final gap = tester.getTopLeft(find.text('Add to cart').first).dy -
+      final gap = tester.getTopLeft(find.byType(CartAction).first).dy -
           tester.getBottomLeft(find.text('₹140')).dy;
-      expect(gap, lessThan(40));
+      expect(gap, lessThan(32));
       await tester.tap(find.textContaining('Soft and fresh'));
       await tester.pumpAndSettle();
       expect(find.byType(ProductDetailPage), findsOneWidget);
