@@ -121,9 +121,19 @@ function productImages(p) {
 function dealFor(product) {
   return product?.deals?.[state.user?.role || 'customer'];
 }
-function dealText(product) {
+function dealText(product, applied = false) {
   const rule = dealFor(product);
-  return rule ? `Extra ${money(rule.offPaise)} off on ${money(rule.minPaise)}+ of this product` : '';
+  if (!rule) return '';
+  return applied ? `${money(rule.offPaise)} offer, once per order` : `${money(rule.offPaise)} off on ${money(rule.minPaise)}+ of this product`;
+}
+// When one pack alone reaches the offer's minimum spend, show the price with
+// the offer already taken off, as at checkout.
+function buyerPrice(p, pack) {
+  const price = Number(pack?.pricePaise || 0);
+  const mrp = packMrp(p, pack);
+  const rule = dealFor(p);
+  if (!rule || price < rule.minPaise || rule.offPaise >= price) return { price, mrp, offer: false };
+  return { price: price - rule.offPaise, mrp: Math.max(mrp, price), offer: true };
 }
 function cartSavings() {
   const grouped = new Map();
@@ -198,19 +208,20 @@ function renderProductCard(p) {
   const packs = enabledPacks(p);
   const pack = selectedPack(p);
   const image = imageFor(p);
-  const mrp = packMrp(p, pack);
-  const off = percentOff(mrp, pack?.pricePaise);
+  const { price, mrp, offer } = buyerPrice(p, pack);
+  const off = mrp > price ? mrp - price : 0;
   const sold = p.inStock === false || !pack;
   return `<article class="pcard ${sold ? 'sold' : ''}" data-product="${id}">
     <button type="button" class="pcard-img" data-open="${id}" aria-label="View ${escW(p.name)}">
       ${image ? `<img src="${escW(image)}" alt="${escW(p.name)}" loading="lazy" />` : '<span class="no-photo">Photo coming soon</span>'}
-      ${off ? `<span class="off-tag">${off}% off</span>` : ''}${sold ? '<span class="sold-tag">Out of stock</span>' : ''}
+      ${off ? `<span class="off-tag">${money(off)} off</span>` : ''}${sold ? '<span class="sold-tag">Out of stock</span>' : ''}
     </button>
     <div class="pcard-body">
       <h3><button type="button" data-open="${id}">${escW(p.name)}</button></h3>
+      <p class="pcard-desc">${escW(p.description || 'Freshly packed by Shiv Special, Samastipur.')}</p>
       ${packs.length > 1 ? `<select data-pack-for="${id}" aria-label="Choose pack of ${escW(p.name)}">${packs.map((x) => `<option value="${escW(x.name)}" ${x.name === pack.name ? 'selected' : ''}>${escW(x.name)}</option>`).join('')}</select>` : `<span class="pack-one">${escW(pack?.name || '')}</span>`}
-      ${pack ? priceHtml(pack.pricePaise, mrp) : ''}
-      ${dealText(p) ? `<span class="extra-offer">${dealText(p)}</span>` : ''}
+      ${pack ? priceHtml(price, mrp) : ''}
+      ${dealText(p) ? `<span class="extra-offer">${dealText(p, offer)}</span>` : ''}
       <div class="pcard-action">${actionHtml(p, pack?.name)}</div>
     </div>
   </article>`;
@@ -236,7 +247,7 @@ function renderProducts() {
     grid.innerHTML = shelf(words.length ? 'Search results' : cat, list, { grid: true, note: count });
     return;
   }
-  const best = (p) => Math.max(0, ...enabledPacks(p).map((x) => percentOff(packMrp(p, x), x.pricePaise)));
+  const best = (p) => Math.max(0, ...enabledPacks(p).map((x) => percentOff(buyerPrice(p, x).mrp, buyerPrice(p, x).price)));
   const offers = list.filter((p) => p.inStock !== false && best(p) > 0).sort((a, b) => best(b) - best(a)).slice(0, 12);
   const sections = offers.length ? [shelf('Best discounts', offers)] : [];
   const shown = new Set();
@@ -276,8 +287,8 @@ function openProduct(id, image = 0) {
       ${images.length > 1 ? `<div class="pd-thumbs">${images.map((src, i) => `<button type="button" class="${i === image ? 'active' : ''}" data-photo="${i}" aria-label="Photo ${i + 1}"><img src="${escW(src)}" alt="" /></button>`).join('')}</div>` : ''}</div>
     <div class="pd-info">
       <div><small class="muted">${escW(p.category || '')}</small><h2>${escW(p.name)}</h2></div>
-      ${pack ? priceHtml(pack.pricePaise, packMrp(p, pack)) : ''}
-      <div class="pd-packs">${enabledPacks(p).map((x) => `<button type="button" class="${x.name === pack?.name ? 'active' : ''}" data-choose-pack="${escW(x.name)}"><b>${escW(x.name)}</b>${money(x.pricePaise)}</button>`).join('')}</div>
+      ${pack ? priceHtml(buyerPrice(p, pack).price, buyerPrice(p, pack).mrp) : ''}
+      <div class="pd-packs">${enabledPacks(p).map((x) => `<button type="button" class="${x.name === pack?.name ? 'active' : ''}" data-choose-pack="${escW(x.name)}"><b>${escW(x.name)}</b>${money(buyerPrice(p, x).price)}</button>`).join('')}</div>
       <div class="pd-buy"><div class="pd-add">${actionHtml(p, pack?.name)}</div>${p.inStock === false || !pack ? '' : '<button type="button" class="buy" data-buy>Buy now</button>'}</div>
       ${dealText(p) ? `<div class="offer-box">${dealText(p)}</div>` : ''}
       ${offer?.enabled && Number(offer.rewardPaise) > 0 ? `<div class="offer-box">Pay online and get a ${money(offer.rewardPaise)} scratch coupon after ${[Number(offer.minQuantity) > 0 ? `${offer.minQuantity} packs` : '', Number(offer.minSpendPaise) > 0 ? `${money(offer.minSpendPaise)} spend on this product` : ''].filter(Boolean).join(' or ')}.</div>` : ''}

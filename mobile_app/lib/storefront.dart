@@ -40,6 +40,28 @@ int packMrpPaise(Map product, Map pack) {
   return mrp > price ? mrp : 0;
 }
 
+/// What the buyer pays for one pack. When one pack alone reaches the product
+/// offer's minimum spend, the offer is already taken off, as at checkout.
+({int price, int mrp, bool offer}) buyerPrice(Map product, Map pack) {
+  final price = paiseOf(pack['pricePaise']);
+  final mrp = packMrpPaise(product, pack);
+  final deal = _deal(product);
+  final off = paiseOf(deal?['offPaise']);
+  if (deal == null || off <= 0 || off >= price || price < paiseOf(deal['minPaise'])) {
+    return (price: price, mrp: mrp, offer: false);
+  }
+  return (price: price - off, mrp: math.max(mrp, price), offer: true);
+}
+
+/// The offer is given once per product in an order, however many packs.
+String offerNote(Map product, bool applied) {
+  final deal = _deal(product);
+  if (deal == null) return '';
+  return applied
+      ? '${rupees(deal['offPaise'])} offer, once per order'
+      : '${rupees(deal['offPaise'])} off on ${rupees(deal['minPaise'])}+';
+}
+
 int percentOff(int mrp, int price) =>
     mrp > price && mrp > 0 ? ((mrp - price) * 100) ~/ mrp : 0;
 
@@ -217,7 +239,7 @@ class QuantityStepper extends StatelessWidget {
 }
 
 double _tileHeight(BuildContext context) =>
-    146 + 204 * math.max(1, MediaQuery.textScalerOf(context).scale(1)).toDouble();
+    146 + 208 * math.max(1, MediaQuery.textScalerOf(context).scale(1)).toDouble();
 
 class ProductTile extends StatefulWidget {
   const ProductTile({super.key, required this.product, this.onOrderCompleted});
@@ -239,12 +261,14 @@ class _ProductTileState extends State<ProductTile> {
       if ('${item['name']}' == packName) pack = item;
     }
     pack ??= packs.isEmpty ? null : packs.first;
-    final price = pack == null ? 0 : paiseOf(pack['pricePaise']);
-    final mrp = pack == null ? 0 : packMrpPaise(p, pack);
-    final off = percentOff(mrp, price);
+    final cost = pack == null ? null : buyerPrice(p, pack);
+    final price = cost?.price ?? 0;
+    final mrp = cost?.mrp ?? 0;
+    final off = mrp > price ? mrp - price : 0;
+    final note = offerNote(p, cost?.offer ?? false);
+    final about = '${p['description'] ?? ''}'.trim();
     final sold = p['inStock'] == false || pack == null;
     final photo = firstPhotoOf(p);
-    final deal = _deal(p);
     void open() => Navigator.of(context).push<void>(MaterialPageRoute(
         builder: (_) => ProductDetailPage(
             product: p,
@@ -288,7 +312,7 @@ class _ProductTileState extends State<ProductTile> {
                     decoration: BoxDecoration(
                         color: storeGreen,
                         borderRadius: BorderRadius.circular(5)),
-                    child: Text('$off% off',
+                    child: Text('${rupees(off)} off',
                         style: const TextStyle(
                             color: Colors.white,
                             fontSize: 12,
@@ -311,7 +335,25 @@ class _ProductTileState extends State<ProductTile> {
                           height: 1.25,
                           fontWeight: FontWeight.w600,
                           color: storeInk)),
-                  const SizedBox(height: 2),
+                  const SizedBox(height: 4),
+                  // The description fills whatever space the card has left.
+                  Expanded(
+                    child: LayoutBuilder(builder: (context, box) {
+                      const style = TextStyle(
+                          fontSize: 12.5, height: 1.35, color: Colors.black54);
+                      final line =
+                          MediaQuery.textScalerOf(context).scale(12.5) * 1.35;
+                      final lines = (box.maxHeight / line).floor();
+                      if (lines < 1) return const SizedBox.shrink();
+                      return Text(
+                          about.isEmpty
+                              ? 'Freshly packed by Shiv Special, Samastipur.'
+                              : about.replaceAll(RegExp(r'\s+'), ' '),
+                          maxLines: lines,
+                          overflow: TextOverflow.ellipsis,
+                          style: style);
+                    }),
+                  ),
                   if (packs.length > 1)
                     DropdownButtonHideUnderline(
                       child: DropdownButton<String>(
@@ -341,16 +383,15 @@ class _ProductTileState extends State<ProductTile> {
                               fontSize: 13, color: Colors.black54)),
                     ),
                   if (pack != null) PriceLine(price, mrp),
-                  if (deal != null)
-                    Text(
-                        'Extra ${rupees(deal['offPaise'])} off on ${rupees(deal['minPaise'])}+',
+                  if (note.isNotEmpty)
+                    Text(note,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                             fontSize: 12,
                             color: storeGreen,
                             fontWeight: FontWeight.w600)),
-                  const Spacer(),
+                  const SizedBox(height: 8),
                   CartAction(product: p, pack: pack),
                 ],
               ),
@@ -492,7 +533,7 @@ class _StorefrontViewState extends State<StorefrontView> {
                                 fontWeight: FontWeight.w800)),
                         Text(
                             widget.user == null
-                                ? 'Namkeen, sweets and snacks'
+                                ? 'Samastipur, Bihar'
                                 : retailer
                                     ? 'Retailer rates'
                                     : 'Hello, ${widget.user?['name'] ?? ''}',
@@ -535,7 +576,7 @@ class _StorefrontViewState extends State<StorefrontView> {
                 onChanged: (_) => setState(() => category = ''),
                 decoration: InputDecoration(
                   isDense: true,
-                  hintText: 'Search namkeen, sweets, murabba',
+                  hintText: 'Search products',
                   prefixIcon: const Icon(Icons.search, color: storeBlue),
                   suffixIcon: searchController.text.isEmpty
                       ? null
@@ -632,7 +673,7 @@ class _StorefrontViewState extends State<StorefrontView> {
   static int _bestOff(Map p) => enabledPacksOf(p).fold<int>(
       0,
       (best, pack) => math.max(
-          best, percentOff(packMrpPaise(p, pack), paiseOf(pack['pricePaise']))));
+          best, percentOff(buyerPrice(p, pack).mrp, buyerPrice(p, pack).price)));
 
   Widget _heading(String title, String note) => Padding(
         padding: const EdgeInsets.fromLTRB(12, 14, 12, 8),
@@ -716,36 +757,41 @@ class _StorefrontViewState extends State<StorefrontView> {
 
   Widget _banner() => Container(
         margin: const EdgeInsets.fromLTRB(8, 10, 8, 0),
-        padding: const EdgeInsets.all(18),
+        clipBehavior: Clip.antiAlias,
+        constraints: const BoxConstraints(minHeight: 196),
         decoration: BoxDecoration(
-            color: const Color(0xFF0C2F78),
-            borderRadius: BorderRadius.circular(10)),
-        child: Row(children: [
-          const Expanded(
-            child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Fresh namkeen and sweets from Samastipur',
-                      style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 20,
-                          height: 1.2,
-                          fontWeight: FontWeight.w800)),
-                  SizedBox(height: 6),
-                  Text('Pay online or cash on delivery',
-                      style: TextStyle(color: Color(0xFFDBE7FF))),
-                ]),
+            color: const Color(0xFFF1E7DA),
+            borderRadius: BorderRadius.circular(12),
+            image: const DecorationImage(
+                image: AssetImage('assets/images/store-banner.webp'),
+                fit: BoxFit.cover,
+                alignment: Alignment.centerRight)),
+        child: MediaQuery.withClampedTextScaling(
+          maxScaleFactor: 1.2,
+          child: const Padding(
+            padding: EdgeInsets.fromLTRB(16, 18, 0, 18),
+            child: FractionallySizedBox(
+              alignment: Alignment.topLeft,
+              widthFactor: .47,
+              child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Fresh namkeen and sweets',
+                        style: TextStyle(
+                            color: Color(0xFF0C2F78),
+                            fontSize: 20,
+                            height: 1.18,
+                            fontWeight: FontWeight.w800)),
+                    SizedBox(height: 6),
+                    Text('Made in Samastipur',
+                        style: TextStyle(
+                            color: Color(0xFF4A3B2A),
+                            fontWeight: FontWeight.w600)),
+                  ]),
+            ),
           ),
-          const SizedBox(width: 12),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(10),
-            child: Image.asset(
-                'assets/images/shiv-special-namkeen-logo-app.webp',
-                width: 92,
-                height: 92,
-                fit: BoxFit.contain),
-          ),
-        ]),
+        ),
       );
 
   Widget _shelf(String title, List<Map<String, dynamic>> items,
@@ -937,8 +983,8 @@ class _ProductDetailPageState extends State<ProductDetailPage> {
                     color: storeInk)),
             const SizedBox(height: 10),
             if (selected != null)
-              PriceLine(paiseOf(selected['pricePaise']),
-                  packMrpPaise(p, selected),
+              PriceLine(buyerPrice(p, selected).price,
+                  buyerPrice(p, selected).mrp,
                   size: 26),
             const SizedBox(height: 14),
             const Text('Choose pack',
@@ -947,7 +993,7 @@ class _ProductDetailPageState extends State<ProductDetailPage> {
             Wrap(spacing: 8, runSpacing: 4, children: [
               for (final item in packs)
                 ChoiceChip(
-                  label: Text('${item['name']}  ${rupees(item['pricePaise'])}'),
+                  label: Text('${item['name']}  ${rupees(buyerPrice(p, item).price)}'),
                   selected: '${item['name']}' == '${selected?['name']}',
                   onSelected: (_) =>
                       setState(() => packName = '${item['name']}'),
@@ -955,7 +1001,7 @@ class _ProductDetailPageState extends State<ProductDetailPage> {
             ]),
             if (deal != null)
               _note(
-                  'Extra ${rupees(deal['offPaise'])} off when you spend ${rupees(deal['minPaise'])} or more on this product.',
+                  '${rupees(deal['offPaise'])} off when you spend ${rupees(deal['minPaise'])} or more on this product. Given once per order.',
                   const Color(0xFFEAF7EE),
                   storeGreen),
             if (p['nonRefundable'] == true)
@@ -1466,5 +1512,30 @@ class SupplierBillPage extends StatelessWidget {
             foregroundColor: Colors.white,
             title: const Text('Supplier bills & profit')),
         body: const SupplierBillView(admin: true),
+      );
+}
+
+/// App logo without a frame, so no white edge shows on coloured screens.
+class BrandLogo extends StatelessWidget {
+  const BrandLogo({super.key, this.size = 112});
+  final double size;
+  @override
+  Widget build(BuildContext context) => Container(
+        width: size,
+        height: size,
+        clipBehavior: Clip.antiAlias,
+        decoration: BoxDecoration(
+            color: const Color(0xFF0B1F52),
+            borderRadius: BorderRadius.circular(size * .24),
+            boxShadow: const [
+              BoxShadow(
+                  color: Color(0x40000000), blurRadius: 20, offset: Offset(0, 8))
+            ]),
+        // The picture has its own rounded corners; zoom past them.
+        child: Transform.scale(
+            scale: 1.12,
+            child: Image.asset(
+                'assets/images/shiv-special-namkeen-appicon.webp',
+                fit: BoxFit.cover)),
       );
 }

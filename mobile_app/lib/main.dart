@@ -48,8 +48,8 @@ Future<void> main() async {
   runApp(const ShivApp());
 }
 
-const navy = Color(0xFF092F66);
-const blue = Color(0xFF1769AA);
+const navy = Color(0xFF0C2F78);
+const blue = Color(0xFF1257D6);
 const gold = Color(0xFFFFC857);
 const apiRoot = 'https://api.shivspecial.in/api';
 const defaultSupportPhone = '9973094964';
@@ -550,6 +550,18 @@ class Api {
         headers: headers));
     return d is Map && d['filled'] is int ? d['filled'] as int : 0;
   }
+  /// The order as it is on the server now, so a bill never shows an old stage.
+  static Future<Map<String, dynamic>> latestOrder(Map<String, dynamic> order,
+      {bool admin = false}) async {
+    final id = '${order['_id'] ?? order['id'] ?? ''}';
+    final rows = admin
+        ? (await ordersPage(null, search: '${order['orderNo'] ?? ''}', scope: 'all')).items
+        : await orders();
+    for (final row in rows.whereType<Map>()) {
+      if ('${row['_id'] ?? row['id']}' == id) return Map<String, dynamic>.from(row);
+    }
+    throw ApiException('Latest order details could not load. Please try again.');
+  }
   static Future<PagedResponse> ordersPage(String? cursor, {String? search, String? scope, String? date, Map<String,String> filters=const {}}) =>
       _fetchPage('$apiRoot/orders', cursor, query: {
         ...filters,
@@ -968,13 +980,31 @@ class ShivApp extends StatelessWidget {
       theme: ThemeData(
           useMaterial3: true,
           colorScheme: ColorScheme.fromSeed(seedColor: blue),
-          scaffoldBackgroundColor: const Color(0xFFF3F6FA),
+          scaffoldBackgroundColor: storePage,
+          appBarTheme: const AppBarTheme(
+              backgroundColor: storeBlue,
+              foregroundColor: Colors.white,
+              elevation: 0,
+              scrolledUnderElevation: 0),
+          cardTheme: CardThemeData(
+              color: Colors.white,
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  side: const BorderSide(color: storeLine))),
+          navigationBarTheme: const NavigationBarThemeData(
+              backgroundColor: Colors.white, elevation: 3),
           inputDecorationTheme: InputDecorationTheme(
               filled: true,
               fillColor: Colors.white,
+              enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: const BorderSide(color: Color(0xFFCBD3DF))),
+              focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: const BorderSide(color: storeBlue, width: 2)),
               border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(14),
-                  borderSide: BorderSide.none))),
+                  borderRadius: BorderRadius.circular(10)))),
       home: const SplashPage());
 }
 
@@ -1016,28 +1046,13 @@ class _SplashPageState extends State<SplashPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        backgroundColor: const Color(0xFF0B46C1),
+        backgroundColor: storeBlue,
         body: Stack(children: [
           Positioned(top: -120, right: -80, child: _splashOrb(290)),
           Positioned(bottom: -150, left: -100, child: _splashOrb(330)),
           Center(
             child: Column(mainAxisSize: MainAxisSize.min, children: [
-              Container(
-                width: 104,
-                height: 104,
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(30),
-                  boxShadow: const [
-                    BoxShadow(
-                        color: Color(0x44213C96),
-                        blurRadius: 26,
-                        offset: Offset(0, 12))
-                  ],
-                ),
-                child: const Icon(Icons.local_dining_rounded,
-                    color: Color(0xFF0B46C1), size: 54),
-              ),
+              const BrandLogo(size: 116),
               const SizedBox(height: 24),
               const Text('SHIV SPECIAL',
                   style: TextStyle(
@@ -1284,25 +1299,7 @@ class _LoginPageState extends State<LoginPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Center(
-                        child: Container(
-                            padding: const EdgeInsets.all(7),
-                            decoration: BoxDecoration(
-                                color: Colors.white,
-                                borderRadius: BorderRadius.circular(25),
-                                boxShadow: const [
-                                  BoxShadow(
-                                      color: Colors.black26,
-                                      blurRadius: 25,
-                                      offset: Offset(0, 12))
-                                ]),
-                            child: ClipRRect(
-                                borderRadius: BorderRadius.circular(19),
-                                child: Image.asset(
-                                    'assets/images/shiv-special-namkeen-appicon.webp',
-                                    width: 112,
-                                    height: 112,
-                                    fit: BoxFit.cover)))),
+                    const Center(child: BrandLogo(size: 116)),
                     const SizedBox(height: 25),
                     Text(widget.openCart ? 'Login to place your order' : 'Welcome back',
                         textAlign: TextAlign.center,
@@ -1399,15 +1396,6 @@ class _LoginPageState extends State<LoginPage> {
                                                   fontSize: 16,
                                                   fontWeight:
                                                       FontWeight.bold)))),
-                              TextButton(
-                                  onPressed: busy
-                                      ? null
-                                      : () => Navigator.of(context).push(
-                                          MaterialPageRoute(
-                                              builder: (_) =>
-                                                  const ForgotPasswordPage())),
-                                  child: const Text(
-                                      'Forgot password? Reset with SMS OTP')),
                               const SizedBox(height: 4),
                               TextButton(
                                 onPressed: busy
@@ -2315,6 +2303,7 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
       body: IndexedStack(index: tab, children: views),
       bottomNavigationBar: NavigationBarTheme(
         data: NavigationBarThemeData(
+          backgroundColor: Colors.white,
           height: 76,
           labelTextStyle: MaterialStatePropertyAll(
               TextStyle(fontSize: 10, fontWeight: FontWeight.w700)),
@@ -2445,7 +2434,7 @@ class _DashboardHomeState extends State<DashboardHome> with WidgetsBindingObserv
   late Future<Map<String, dynamic>> summary =
       widget.admin ? Api.adminDashboardSummary() : Api.sellerDashboardSummary();
   late Future<Map<String, dynamic>> roleOrdersSummary =
-      widget.admin ? Future.value(<String, dynamic>{}) : Api.ordersSummary();
+      Api.ordersSummary();
   Timer? _refreshTimer;
 
   @override
@@ -2504,11 +2493,14 @@ class _DashboardHomeState extends State<DashboardHome> with WidgetsBindingObserv
       final result = await Future.wait<dynamic>([
         Api.productsPage(null),
         Api.adminDashboardSummary(),
+        Api.ordersSummary(),
       ]);
       if (!mounted) return;
       setState(() {
         products = Future.value((result[0] as PagedResponse).items);
         summary = Future.value(result[1] as Map<String, dynamic>);
+        roleOrdersSummary =
+            Future.value(result[2] as Map<String, dynamic>);
       });
     } catch (_) {
       // Keep the last successful dashboard data during a brief network gap.
@@ -2526,66 +2518,178 @@ class _DashboardHomeState extends State<DashboardHome> with WidgetsBindingObserv
       child: ListView(padding: EdgeInsets.zero, children: [
         _adminHeader(),
         Padding(
-            padding: const EdgeInsets.fromLTRB(20, 18, 20, 26),
-            child: Column(children: [
-              _hero(name),
-              const SizedBox(height: 18),
-              _metrics(),
-              const SizedBox(height: 24),
-              _sectionTitle('Your Products', 'Manage all', widget.onProducts),
-              const SizedBox(height: 10),
-              _productsPreview(),
-              const SizedBox(height: 24),
-              _sectionTitle('Quick Access', null, null),
-              const SizedBox(height: 10),
-              _quickAccess(),
-              if (widget.admin) const _BuyerLinks(),
-              const SizedBox(height: 22),
-              _growthBanner(),
-              const SizedBox(height: 8),
-            ])),
+            padding: const EdgeInsets.fromLTRB(14, 14, 14, 24),
+            child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _adminWork(),
+                  const SizedBox(height: 20),
+                  _adminHeading('Manage'),
+                  _adminMenu(),
+                  const SizedBox(height: 20),
+                  _adminHeading('Sales'),
+                  const _BuyerLinks(),
+                  const SizedBox(height: 20),
+                  _adminHeading('Products', onAll: widget.onProducts),
+                  _productsPreview(),
+                ])),
       ]),
     );
   }
 
   Widget _adminHeader() => Container(
-        padding: const EdgeInsets.fromLTRB(18, 12, 18, 18),
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-              colors: [Color(0xFF0A3DA8), Color(0xFF175BE0)],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight),
-          borderRadius: BorderRadius.vertical(bottom: Radius.circular(30)),
-        ),
+        color: storeBlue,
+        padding: const EdgeInsets.fromLTRB(14, 10, 8, 12),
         child: SafeArea(
           bottom: false,
           child: Row(children: [
-            InkWell(onTap:refresh,child:Container(
-                width: 48,
-                height: 48,
-                decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(14)),
-                child: ClipRRect(
-                    borderRadius: BorderRadius.circular(14),
-                    child: Image.asset(
-                        'assets/images/shiv-special-namkeen-appicon.webp',
-                        fit: BoxFit.cover)))),
+            const BrandLogo(size: 42),
             const SizedBox(width: 12),
-            Expanded(child:InkWell(onTap:refresh,
-                child: const Text('Overview',
-                    style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 20,
-                        fontWeight: FontWeight.w900)))),
-            InkWell(onTap:widget.onSettings,child:_userAvatar('${widget.user['name'] ?? ''}')),
-            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Namaste, ${widget.user['name'] ?? ''}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 18,
+                            fontWeight: FontWeight.w800)),
+                    const Text('Shiv Special admin',
+                        style:
+                            TextStyle(color: Color(0xFFDBE7FF), fontSize: 12)),
+                  ]),
+            ),
             _inboxBell(),
-            const SizedBox(width: 4),
-            _headerIcon(Icons.logout_rounded, onPressed: widget.onLogout),
+            IconButton(
+                tooltip: 'Sign out',
+                onPressed: widget.onLogout,
+                icon: const Icon(Icons.logout_rounded, color: Colors.white)),
           ]),
         ),
       );
+
+  Widget _adminHeading(String title, {VoidCallback? onAll}) => Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: Row(children: [
+          Expanded(
+              child: Text(title,
+                  style: const TextStyle(
+                      color: storeInk,
+                      fontSize: 18,
+                      fontWeight: FontWeight.w800))),
+          if (onAll != null)
+            TextButton(onPressed: onAll, child: const Text('View all')),
+        ]),
+      );
+
+  /// Orders that are still moving, from the server's own counts.
+  Widget _adminWork() => FutureBuilder<Map<String, dynamic>>(
+        future: roleOrdersSummary,
+        builder: (context, snapshot) {
+          final data = snapshot.data;
+          Widget count(String label, String key, Color color) => Expanded(
+                child: InkWell(
+                  onTap: widget.onOrders,
+                  child: Padding(
+                    padding:
+                        const EdgeInsets.symmetric(vertical: 14, horizontal: 6),
+                    child: Column(children: [
+                      Text(data == null ? '-' : '${paiseOf(data[key])}',
+                          style: TextStyle(
+                              color: color,
+                              fontSize: 24,
+                              fontWeight: FontWeight.w800)),
+                      const SizedBox(height: 2),
+                      Text(label,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                              color: Colors.black54, fontSize: 12)),
+                    ]),
+                  ),
+                ),
+              );
+          return Card(
+            margin: EdgeInsets.zero,
+            clipBehavior: Clip.antiAlias,
+            child: Column(children: [
+              ListTile(
+                title: const Text('Orders',
+                    style:
+                        TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+                trailing: FilledButton(
+                    style: FilledButton.styleFrom(backgroundColor: storeBlue),
+                    onPressed: widget.onOrders,
+                    child: const Text('Open')),
+              ),
+              const Divider(height: 1),
+              Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                count('Active', 'activeCount', storeCta),
+                count('With supplier', 'packingCount', storeBlue),
+                count('On the way', 'dispatchedCount', Colors.deepPurple),
+                count('Returns', 'openReturnsCount', Colors.red.shade700),
+              ]),
+            ]),
+          );
+        },
+      );
+
+  Widget _adminMenu() {
+    final items = <(String, IconData, VoidCallback)>[
+      ('Products', Icons.inventory_2_outlined, widget.onProducts),
+      ('Categories', Icons.category_outlined, widget.onCategories ?? () {}),
+      ('Suppliers', Icons.factory_outlined, widget.onSuppliers ?? () {}),
+      (
+        'Bills & profit',
+        Icons.receipt_long_outlined,
+        () => Navigator.of(context).push<void>(
+            MaterialPageRoute(builder: (_) => const SupplierBillPage()))
+      ),
+      ('Refunds', Icons.assignment_return_outlined, widget.onRefunds ?? () {}),
+      ('Finance', Icons.account_balance_wallet_outlined, widget.onFinance),
+      ('Coupons', Icons.local_offer_outlined, widget.onCoupons),
+      (
+        'Delivery',
+        Icons.local_shipping_outlined,
+        () => openDeliveryReport(context)
+      ),
+      ('Reports', Icons.bar_chart_rounded, widget.onReports),
+    ];
+    return LayoutBuilder(builder: (context, box) {
+      const gap = 8.0;
+      final columns = box.maxWidth > 560 ? 5 : 3;
+      final width = (box.maxWidth - gap * (columns - 1)) / columns;
+      return Wrap(spacing: gap, runSpacing: gap, children: [
+        for (final item in items)
+          SizedBox(
+            width: width.floorToDouble(),
+            child: Card(
+              margin: EdgeInsets.zero,
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                onTap: item.$3,
+                child: Padding(
+                  padding:
+                      const EdgeInsets.symmetric(vertical: 14, horizontal: 4),
+                  child: Column(children: [
+                    Icon(item.$2, color: storeBlue, size: 27),
+                    const SizedBox(height: 6),
+                    Text(item.$1,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            color: storeInk,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600)),
+                  ]),
+                ),
+              ),
+            ),
+          ),
+      ]);
+    });
+  }
 
   Widget _inboxBell() => ValueListenableBuilder<int>(
     valueListenable: unreadUpdates,
@@ -2617,181 +2721,6 @@ class _DashboardHomeState extends State<DashboardHome> with WidgetsBindingObserv
                           fontSize: 11,
                           fontWeight: FontWeight.bold)))),
       ]);
-
-  Widget _hero(String name) => Container(
-        height: 184,
-        padding: const EdgeInsets.fromLTRB(22, 20, 14, 14),
-        decoration: BoxDecoration(
-          gradient: const LinearGradient(
-              colors: [Color(0xFF102B82), Color(0xFF0A68E8)],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight),
-          borderRadius: BorderRadius.circular(25),
-          boxShadow: const [
-            BoxShadow(
-                color: Color(0x24113270), blurRadius: 14, offset: Offset(0, 7))
-          ],
-        ),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Expanded(
-              child: Row(children: [
-            Expanded(
-                child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                  Text('Namaste, $name',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 25,
-                          fontWeight: FontWeight.w900)),
-                  const SizedBox(height: 6),
-                  const Text('Your business, orders\nand products at a glance.',
-                      maxLines: 2,
-                      style: TextStyle(
-                          color: Color(0xD9FFFFFF),
-                          fontSize: 14,
-                          height: 1.25)),
-                ])),
-            const SizedBox(width: 8),
-            SizedBox(width: 132, child: _heroArtwork()),
-          ])),
-          const SizedBox(height: 9),
-          Row(children: [
-            const Icon(Icons.verified_user_outlined, color: gold, size: 21),
-            const SizedBox(width: 8),
-            const Flexible(
-                child: Text('SHIV SPECIAL  •  ADMIN',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w800))),
-            const SizedBox(width: 16),
-            const Icon(Icons.circle, size: 8, color: Colors.white),
-            SizedBox(width: 10),
-            Icon(Icons.circle_outlined, size: 13, color: Color(0xBBFFFFFF)),
-            SizedBox(width: 10),
-            Icon(Icons.circle_outlined, size: 13, color: Color(0xBBFFFFFF))
-          ]),
-        ]),
-      );
-
-  Widget _heroArtwork() => Stack(alignment: Alignment.center, children: [
-        Container(
-            width: 116,
-            height: 116,
-            decoration: BoxDecoration(
-                shape: BoxShape.circle, color: Colors.white.withOpacity(.10))),
-        Positioned(
-            top: 8,
-            right: 13,
-            child: Container(
-                width: 18,
-                height: 18,
-                decoration:
-                    const BoxDecoration(color: gold, shape: BoxShape.circle))),
-        Positioned(
-            top: 20,
-            left: 14,
-            child: Container(
-                width: 10,
-                height: 10,
-                decoration: const BoxDecoration(
-                    color: Color(0xFF9BE7FF), shape: BoxShape.circle))),
-        Container(
-            width: 82,
-            height: 52,
-            decoration: BoxDecoration(
-                color: const Color(0xFFB86E38),
-                borderRadius: BorderRadius.circular(42),
-                border: Border.all(color: const Color(0xFFFFD28E), width: 4)),
-            child: const Icon(Icons.fastfood_rounded, color: gold, size: 42)),
-        Positioned(
-            bottom: 8,
-            child: Row(children: [
-              for (int i = 0; i < 4; i++)
-                Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 3),
-                    child: Container(
-                        width: 10,
-                        height: 10,
-                        decoration: const BoxDecoration(
-                            color: Color(0xFFFFB62D), shape: BoxShape.circle)))
-            ])),
-      ]);
-
-  Widget _metrics() => FutureBuilder<Map<String, dynamic>>(
-      future: summary,
-      builder: (context, snapshot) {
-        final values = snapshot.data ?? {};
-        return Row(children: [
-          Expanded(
-              child: _metric(
-                  'Products',
-                  '${values['productCount'] ?? 0}',
-                  Icons.inventory_2_rounded,
-                  const Color(0xFFE7F0FF),
-                  widget.onProducts)),
-          const SizedBox(width: 10),
-          Expanded(
-              child: _metric(
-                  'Orders',
-                  '${values['orderCount'] ?? 0}',
-                  Icons.shopping_bag_rounded,
-                  const Color(0xFFDFF8E9),
-                  widget.onOrders)),
-          const SizedBox(width: 10),
-          Expanded(
-              child: _metric(
-                  'Suppliers',
-                  '${values['supplierCount'] ?? 0}',
-                  Icons.factory_rounded,
-                  const Color(0xFFFFEFD6),
-                  widget.onSuppliers ?? widget.onProducts)),
-        ]);
-      });
-
-  Widget _metric(String label, String value, IconData icon, Color background,
-          VoidCallback onTap) =>
-      InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(20),
-          child: Container(
-              padding: const EdgeInsets.fromLTRB(12, 15, 8, 13),
-              decoration: BoxDecoration(
-                  color: background,
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: Colors.white, width: 1.2)),
-              child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(icon, color: blue, size: 29),
-                    const SizedBox(height: 8),
-                    Text(value,
-                        style: const TextStyle(
-                            color: navy,
-                            fontSize: 25,
-                            fontWeight: FontWeight.w900)),
-                    Text(label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                            color: navy,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700)),
-                    const SizedBox(height: 7),
-                    const Row(children: [
-                      Text('View',
-                          style: TextStyle(
-                              color: blue, fontWeight: FontWeight.w800)),
-                      SizedBox(width: 5),
-                      Icon(Icons.arrow_forward_rounded, color: blue, size: 17)
-                    ])
-                  ])));
 
   Widget _sectionTitle(String title, String? action, VoidCallback? onTap) =>
       Row(children: [
@@ -2922,101 +2851,6 @@ class _DashboardHomeState extends State<DashboardHome> with WidgetsBindingObserv
                     ]))));
   }
 
-  Widget _quickAccess() => SizedBox(
-      height: 152,
-      child: ListView.separated(
-          scrollDirection: Axis.horizontal,
-          itemCount: widget.admin ? 9 : 2,
-          separatorBuilder: (_, __) => const SizedBox(width: 8),
-          itemBuilder: (_, index) {
-            final items = widget.admin
-                ? [
-                    (
-                      'New Orders',
-                      'Review & Confirm',
-                      Icons.receipt_long_rounded,
-                      const Color(0xFFE5EEFF),
-                      widget.onOrders
-                    ),
-                    (
-                      'Suppliers',
-                      'Farmhouse Pack',
-                      Icons.factory_rounded,
-                      const Color(0xFFFFEFE0),
-                      widget.onSuppliers ?? () {}
-                    ),
-                    (
-                      'Categories',
-                      'Shop Sections',
-                      Icons.category_rounded,
-                      const Color(0xFFE8F4FF),
-                      widget.onCategories ?? () {}
-                    ),
-                    (
-                      'Refunds',
-                      'Returns & refunds',
-                      Icons.currency_rupee_rounded,
-                      const Color(0xFFE8F8F1),
-                      widget.onRefunds ?? () {}
-                    ),
-                    (
-                      'Finance',
-                      'Check Earnings',
-                      Icons.bar_chart_rounded,
-                      const Color(0xFFDFF8E9),
-                      widget.onFinance
-                    ),
-                    (
-                      'Reports',
-                      'View Reports',
-                      Icons.folder_copy_rounded,
-                      const Color(0xFFF0E1FF),
-                      widget.onReports
-                    ),
-                    (
-                      'Delivery Man',
-                      'Commission',
-                      Icons.local_shipping_rounded,
-                      const Color(0xFFD6EDFF),
-                      () => openDeliveryReport(context)
-                    ),
-                    (
-                      'Coupons',
-                      'Manage Discounts',
-                      Icons.local_offer_rounded,
-                      const Color(0xFFFFF0C7),
-                      widget.onCoupons
-                    ),
-                    (
-                      'Settings',
-                      'Manage App',
-                      Icons.settings_rounded,
-                      const Color(0xFFFFE8D9),
-                      widget.onSettings
-                    ),
-                  ]
-                : [
-                    (
-                      'Orders',
-                      'View History',
-                      Icons.receipt_long_rounded,
-                      const Color(0xFFE5EEFF),
-                      widget.onOrders
-                    ),
-                    (
-                      'Account',
-                      'Your Profile',
-                      Icons.person_rounded,
-                      const Color(0xFFFFE8D9),
-                      widget.onSettings
-                    ),
-                  ];
-            final item = items[index];
-            return SizedBox(
-                width: 126,
-                child: _quick(item.$1, item.$2, item.$3, item.$4, item.$5));
-          }));
-
   Widget _quick(String title, String subtitle, IconData icon, Color color,
           VoidCallback onTap) =>
       InkWell(
@@ -3050,50 +2884,6 @@ class _DashboardHomeState extends State<DashboardHome> with WidgetsBindingObserv
                     color: Colors.black54, fontSize: 9.5, height: 1.15)),
           ]),
         ),
-      );
-
-  Widget _growthBanner() => Container(
-        constraints: const BoxConstraints(minHeight: 104),
-        padding: const EdgeInsets.fromLTRB(16, 13, 14, 13),
-        decoration: BoxDecoration(
-            gradient: const LinearGradient(
-                colors: [Color(0xFF10358D), Color(0xFF0D63DE)]),
-            borderRadius: BorderRadius.circular(24)),
-        child: Row(children: [
-          Container(
-              width: 62,
-              height: 62,
-              decoration: BoxDecoration(
-                  color: Colors.white.withOpacity(.12), shape: BoxShape.circle),
-              child:
-                  const Icon(Icons.trending_up_rounded, color: gold, size: 39)),
-          const SizedBox(width: 12),
-          const Expanded(
-              child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                Text('Grow Your Business',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 17,
-                        fontWeight: FontWeight.w900)),
-                SizedBox(height: 4),
-                Text('Sell more with Shiv Special',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: Colors.white70, fontSize: 11)),
-                SizedBox(height: 9),
-                Text('Start Selling  →',
-                    style: TextStyle(
-                        color: navy,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w900,
-                        backgroundColor: gold)),
-              ])),
-        ]),
       );
 
   Widget _userAvatar(String name) {
@@ -4820,170 +4610,231 @@ class OrdersPage extends StatefulWidget {
 }
 
 class InvoiceService {
-  static Future<void> download(Map order) async {
-    final invoiceNo =
-        '${order['orderNo'] ?? order['orderNumber'] ?? order['id'] ?? order['_id'] ?? 'ORDER'}';
-    final items = order['items'] is List ? order['items'] as List : const [];
-    final retailer =
-        order['retailer'] is Map ? order['retailer'] as Map : const {};
-    final created = _dateTimeLabel(order['createdAt']);
-    final totalPaise = num.tryParse('${order['totalPaise'] ?? 0}') ?? 0;
+  static const _stages = {
+    'payment_pending': 'Payment pending',
+    'pending': 'Order placed',
+    'confirmed': 'Confirmed',
+    'packing_assigned': 'Being packed',
+    'packed': 'Packed',
+    'assigned': 'Dispatched',
+    'dispatched': 'Out for delivery',
+    'delivered': 'Delivered',
+    'cancelled': 'Cancelled',
+  };
+
+  static String stageOf(Map order) {
+    final request = order['returnRequest'];
+    final returned = request is Map ? '${request['status'] ?? ''}' : '';
+    if (['refunded', 'paid'].contains(returned)) return 'Returned and refunded';
+    return _stages['${order['status']}'] ?? '${order['status'] ?? 'Order placed'}';
+  }
+
+  static String paymentOf(Map order) {
+    if (stageOf(order) == 'Returned and refunded') return 'Refunded';
+    final status = '${order['status']}';
+    if (order['paymentMethod'] == 'upi') {
+      return status == 'payment_pending' ? 'Online, not paid yet' : 'Online payment';
+    }
+    if (status == 'cancelled') return 'Cash on delivery, cancelled';
+    final cash = order['cashCollection'];
+    return cash is Map && cash['confirmed'] == true
+        ? 'Paid in cash'
+        : 'Cash on delivery';
+  }
+
+  /// When the order reached each stage; the latest time wins.
+  static List<MapEntry<String, String>> trackingOf(Map order) {
+    final times = <String, String>{
+      'Order placed': _dateTimeLabel(order['createdAt'])
+    };
+    final history = order['statusHistory'];
+    if (history is List) {
+      for (final event in history.whereType<Map>()) {
+        final label = _stages['${event['status']}'];
+        final time = _dateTimeLabel(event['at']);
+        if (label == null || time.isEmpty) continue;
+        if (label == 'Order placed' || label == 'Payment pending') continue;
+        times.remove(label);
+        times[label] = time;
+      }
+    }
+    return times.entries.where((e) => e.value.isNotEmpty).toList();
+  }
+
+  static Future<Uint8List> build(Map order) async {
+    final invoiceNo = '${order['orderNo'] ?? order['_id'] ?? 'ORDER'}';
+    final items = (order['items'] is List ? order['items'] as List : const [])
+        .whereType<Map>()
+        .toList();
+    final buyer = order['retailer'] is Map ? order['retailer'] as Map : const {};
+    final total = paiseOf(order['totalPaise']);
+    final subtotal = items.fold<int>(
+        0,
+        (sum, item) =>
+            sum + paiseOf(item['unitPricePaise']) * paiseOf(item['quantity']));
+    // discountPaise already includes the product offer.
+    final offer = paiseOf(order['productDiscountPaise']);
+    final coupon = math.max(0, paiseOf(order['discountPaise']) - offer);
+    final stage = stageOf(order);
+    final brand = pdf.PdfColor.fromInt(0xFF0C2F78);
+    final accent = pdf.PdfColor.fromInt(switch (stage) {
+      'Delivered' => 0xFF14793C,
+      'Cancelled' => 0xFFB3261E,
+      _ => 0xFF1257D6,
+    });
+    // The built-in PDF font has no rupee sign.
+    String money(int paise) => 'Rs. ${(paise / 100).toStringAsFixed(2)}';
+    final bold = pw.TextStyle(fontWeight: pw.FontWeight.bold);
+    pw.Widget pair(String label, String value, {pw.TextStyle? style}) =>
+        pw.Padding(
+          padding: const pw.EdgeInsets.symmetric(vertical: 3),
+          child: pw.Row(
+              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+              children: [
+                pw.Text(label, style: style),
+                pw.Text(value, style: style)
+              ]),
+        );
     final document = pw.Document();
-    final navyPdf = pdf.PdfColor.fromInt(0xFF092F66);
-    final bluePdf = pdf.PdfColor.fromInt(0xFF1769AA);
-    // The PDF package's default font does not contain the ₹ glyph and renders
-    // it as a square. Use an ASCII-safe currency label in generated invoices.
-    String money(dynamic paise) =>
-        'Rs. ${((num.tryParse('$paise') ?? 0) / 100).toStringAsFixed(2)}';
     document.addPage(pw.MultiPage(
       pageFormat: pdf.PdfPageFormat.a4,
       margin: const pw.EdgeInsets.all(34),
       build: (context) => [
-        pw.Container(
-          padding: const pw.EdgeInsets.all(18),
-          decoration: pw.BoxDecoration(
-              color: navyPdf, borderRadius: pw.BorderRadius.circular(8)),
-          child: pw.Row(
-              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-              children: [
-                pw.Column(
-                    crossAxisAlignment: pw.CrossAxisAlignment.start,
-                    children: [
-                      pw.Text('SHIV SPECIAL',
-                          style: pw.TextStyle(
-                              color: pdf.PdfColors.white,
-                              fontSize: 19,
-                              fontWeight: pw.FontWeight.bold)),
-                      pw.SizedBox(height: 5),
-                      pw.Text('Wholesale Namkeen & Snacks',
-                          style: pw.TextStyle(
-                              color: pdf.PdfColors.white, fontSize: 9)),
-                    ]),
-                pw.Text('INVOICE',
-                    style: pw.TextStyle(
-                        color: pdf.PdfColors.white,
-                        fontSize: 24,
-                        fontWeight: pw.FontWeight.bold)),
-              ]),
-        ),
-        pw.SizedBox(height: 20),
         pw.Row(
-            crossAxisAlignment: pw.CrossAxisAlignment.start,
             mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: pw.CrossAxisAlignment.start,
             children: [
               pw.Column(
                   crossAxisAlignment: pw.CrossAxisAlignment.start,
                   children: [
-                    pw.Text('BILL TO',
+                    pw.Text('SHIV SPECIAL',
                         style: pw.TextStyle(
-                            color: bluePdf,
-                            fontSize: 9,
+                            color: brand,
+                            fontSize: 22,
                             fontWeight: pw.FontWeight.bold)),
-                    pw.SizedBox(height: 5),
-                    pw.Text('${retailer['name'] ?? 'Seller'}',
-                        style: pw.TextStyle(
-                            fontSize: 13, fontWeight: pw.FontWeight.bold)),
-                    if ('${retailer['phone'] ?? ''}'.trim().isNotEmpty)
-                      pw.Text('${retailer['phone']}'),
-                    if ('${retailer['address'] ?? ''}'.trim().isNotEmpty)
-                      pw.SizedBox(
-                          width: 230, child: pw.Text('${retailer['address']}')),
+                    pw.SizedBox(height: 3),
+                    pw.Text('S.S Food and Company, Samastipur, Bihar - 848130',
+                        style: const pw.TextStyle(fontSize: 9)),
+                    pw.Text('Phone: $defaultSupportPhone',
+                        style: const pw.TextStyle(fontSize: 9)),
                   ]),
               pw.Column(
                   crossAxisAlignment: pw.CrossAxisAlignment.end,
                   children: [
-                    pw.Text('Invoice No: $invoiceNo',
-                        style: pw.TextStyle(fontWeight: pw.FontWeight.bold)),
-                    pw.SizedBox(height: 4),
-                    pw.Text('Date & Time: ${created.isEmpty ? '—' : created}'),
-                    pw.Text(
-                        'Payment: ${order['paymentMethod'] == 'upi' ? 'Online payment' : 'Cash on delivery'}'),
-                    pw.Text(
-                        'Status: ${'${order['status'] ?? 'pending'}'.toUpperCase()}'),
+                    pw.Text('BILL',
+                        style: pw.TextStyle(
+                            fontSize: 22, fontWeight: pw.FontWeight.bold)),
+                    pw.SizedBox(height: 3),
+                    pw.Text(invoiceNo, style: bold),
+                    pw.Text(_dateTimeLabel(order['createdAt']),
+                        style: const pw.TextStyle(fontSize: 9)),
                   ]),
             ]),
-        pw.SizedBox(height: 22),
+        pw.SizedBox(height: 14),
+        pw.Container(
+          padding: const pw.EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+          color: accent,
+          child: pw.Row(
+              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+              children: [
+                pw.Text('Status: $stage',
+                    style: pw.TextStyle(
+                        color: pdf.PdfColors.white,
+                        fontWeight: pw.FontWeight.bold)),
+                pw.Text(paymentOf(order),
+                    style: const pw.TextStyle(color: pdf.PdfColors.white)),
+              ]),
+        ),
+        pw.SizedBox(height: 16),
+        pw.Row(crossAxisAlignment: pw.CrossAxisAlignment.start, children: [
+          pw.Expanded(
+            child: pw.Column(
+                crossAxisAlignment: pw.CrossAxisAlignment.start,
+                children: [
+                  pw.Text('Bill to', style: bold),
+                  pw.SizedBox(height: 4),
+                  pw.Text('${buyer['name'] ?? 'Customer'}'),
+                  if ('${buyer['phone'] ?? ''}'.trim().isNotEmpty)
+                    pw.Text('${buyer['phone']}'),
+                  if ('${buyer['address'] ?? ''}'.trim().isNotEmpty)
+                    pw.Text('${buyer['address']}'),
+                ]),
+          ),
+          pw.SizedBox(width: 24),
+          pw.SizedBox(
+            width: 220,
+            child: pw.Column(
+                crossAxisAlignment: pw.CrossAxisAlignment.start,
+                children: [
+                  pw.Text('Order progress', style: bold),
+                  pw.SizedBox(height: 2),
+                  for (final step in trackingOf(order))
+                    pair(step.key, step.value,
+                        style: const pw.TextStyle(fontSize: 9)),
+                ]),
+          ),
+        ]),
+        pw.SizedBox(height: 18),
         pw.Table.fromTextArray(
-          headers: const [
-            '#',
-            'Item description',
-            'Packaging',
-            'Qty',
-            'Unit price',
-            'Amount'
-          ],
+          headers: const ['#', 'Item', 'Pack', 'Qty', 'Rate', 'Amount'],
           data: [
-            for (var i = 0; i < items.length; i++)
-              (() {
-                final item = items[i] is Map ? items[i] as Map : const {};
-                final qty = num.tryParse('${item['quantity'] ?? 1}') ?? 1;
-                final unit =
-                    num.tryParse('${item['unitPricePaise'] ?? 0}') ?? 0;
-                return [
-                  '${i + 1}',
-                  '${item['name'] ?? 'Namkeen'}',
-                  '${item['packaging'] ?? '—'}',
-                  '$qty',
-                  money(unit),
-                  money(unit * qty)
-                ];
-              })(),
+            for (final (index, item) in items.indexed)
+              [
+                '${index + 1}',
+                '${item['name'] ?? 'Product'}',
+                '${item['packaging'] ?? ''}',
+                '${paiseOf(item['quantity'])}',
+                money(paiseOf(item['unitPricePaise'])),
+                money(paiseOf(item['unitPricePaise']) *
+                    paiseOf(item['quantity'])),
+              ],
           ],
           headerStyle: pw.TextStyle(
               color: pdf.PdfColors.white,
               fontWeight: pw.FontWeight.bold,
-              fontSize: 9),
-          headerDecoration: pw.BoxDecoration(color: bluePdf),
-          cellStyle: const pw.TextStyle(fontSize: 9),
+              fontSize: 10),
+          headerDecoration: pw.BoxDecoration(color: brand),
+          cellStyle: const pw.TextStyle(fontSize: 10),
           cellPadding:
-              const pw.EdgeInsets.symmetric(horizontal: 7, vertical: 8),
+              const pw.EdgeInsets.symmetric(horizontal: 7, vertical: 7),
           border: pw.TableBorder.all(color: pdf.PdfColors.grey300, width: .5),
         ),
-        pw.SizedBox(height: 18),
+        pw.SizedBox(height: 14),
         pw.Align(
-            alignment: pw.Alignment.centerRight,
-            child: pw.Container(
-                width: 230,
-                padding: const pw.EdgeInsets.all(12),
-                decoration: pw.BoxDecoration(
-                    color: pdf.PdfColors.grey100,
-                    borderRadius: pw.BorderRadius.circular(6)),
-                child: pw.Column(children: [
-                  pw.Row(
-                      mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-                      children: [
-                        pw.Text('Subtotal'),
-                        pw.Text(money(totalPaise))
-                      ]),
-                  pw.Divider(),
-                  pw.Row(
-                      mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-                      children: [
-                        pw.Text('TOTAL',
-                            style: pw.TextStyle(
-                                fontWeight: pw.FontWeight.bold,
-                                color: navyPdf)),
-                        pw.Text(money(totalPaise),
-                            style: pw.TextStyle(
-                                fontWeight: pw.FontWeight.bold,
-                                color: navyPdf,
-                                fontSize: 15))
-                      ]),
-                ]))),
-        pw.SizedBox(height: 30),
-        pw.Divider(color: pdf.PdfColors.grey400),
-        pw.Center(
-            child: pw.Text(
-                'Thank you for your business • This is a computer-generated invoice.',
-                style:
-                    pw.TextStyle(color: pdf.PdfColors.grey700, fontSize: 8))),
+          alignment: pw.Alignment.centerRight,
+          child: pw.SizedBox(
+            width: 230,
+            child: pw.Column(children: [
+              pair('Price', money(subtotal)),
+              if (offer > 0) pair('Product offer', '- ${money(offer)}'),
+              if (coupon > 0) pair('Coupon', '- ${money(coupon)}'),
+              pw.Divider(),
+              pair('Total', money(total),
+                  style: pw.TextStyle(
+                      fontSize: 15, fontWeight: pw.FontWeight.bold)),
+            ]),
+          ),
+        ),
+        pw.SizedBox(height: 26),
+        pw.Text(
+            'Status as on ${_dateTimeLabel(DateTime.now().toIso8601String())}. Computer-generated bill.',
+            style: const pw.TextStyle(
+                color: pdf.PdfColors.grey700, fontSize: 8)),
       ],
     ));
+    return document.save();
+  }
+
+  static Future<void> download(Map order) async {
+    String safe(String value) => value.replaceAll(RegExp(r'[^A-Za-z0-9_-]+'), '-');
+    final number = safe('${order['orderNo'] ?? order['_id'] ?? 'ORDER'}');
     final directory = await getApplicationDocumentsDirectory();
-    final file = File('${directory.path}/Invoice-$invoiceNo.pdf');
-    await file.writeAsBytes(await document.save());
+    // The stage is in the name, so an older bill is not opened by mistake.
+    final file =
+        File('${directory.path}/Bill-$number-${safe(stageOf(order))}.pdf');
+    await file.writeAsBytes(await build(order));
     await Share.shareXFiles([XFile(file.path)],
-        text: 'Shiv Special invoice $invoiceNo');
+        text: 'Shiv Special bill $number (${stageOf(order)})');
   }
 }
 
@@ -6189,9 +6040,17 @@ class _OrderDetailPageState extends State<OrderDetailPage> {
                     ? null
                     : () async {
                         try {
-                          await InvoiceService.download(order);
+                          setState(() => busy = true);
+                          final latest = await Api.latestOrder(order,
+                              admin: widget.adminMode);
+                          if (!mounted) return;
+                          // The page also moves to the latest stage.
+                          setState(() => order.addAll(latest));
+                          await InvoiceService.download(latest);
                         } catch (e) {
                           if (mounted) _snack(context, '$e');
+                        } finally {
+                          if (mounted) setState(() => busy = false);
                         }
                       },
                 icon: const Icon(Icons.download_rounded),
@@ -7778,7 +7637,23 @@ class _CartPageState extends State<CartPage> {
                                                   fontWeight: FontWeight.w800)),
                                         ]),
                                   ),
-                                if(CartStore.savings>0) Text('Product offer  − ${_moneyFmt(CartStore.savings)}',style:const TextStyle(color:Colors.green,fontWeight:FontWeight.bold)),
+                                if (CartStore.savings > 0)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 9),
+                                    child: Row(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.spaceBetween,
+                                        children: [
+                                          const Text('Product offer',
+                                              style: TextStyle(
+                                                  color: storeGreen)),
+                                          Text(
+                                              '- ${_moneyFmt(CartStore.savings)}',
+                                              style: const TextStyle(
+                                                  color: storeGreen,
+                                                  fontWeight: FontWeight.w800)),
+                                        ]),
+                                  ),
                                 if (couponDiscountPaise > 0) ...[
                                   const SizedBox(height: 9),
                                   Row(
