@@ -414,6 +414,55 @@ async function login() {
   }
 }
 
+// Same SMS OTP reset as the app: send the OTP, then OTP + new password.
+function setResetRequest(id) {
+  state.resetRequest = id;
+  $('#forgot-step').classList.toggle('hidden', !id);
+  $('#forgot-again').classList.toggle('hidden', !id);
+  $('#forgot-phone').readOnly = Boolean(id);
+  $('#forgot-submit').textContent = id ? 'Reset password' : 'Send OTP';
+  if (!id) {
+    $('#forgot-otp').value = '';
+    $('#forgot-password').value = '';
+  }
+}
+const resetErrors = {
+  invalid_otp: 'Wrong OTP. Please check the SMS and try again.',
+  otp_expired_or_not_found: 'This OTP has expired. Please send a new OTP.',
+  too_many_attempts: 'Too many wrong attempts. Please send a new OTP.',
+  otp_verification_unavailable: 'OTP could not be checked right now. Please try again.',
+};
+async function submitReset() {
+  const phone = $('#forgot-phone').value.trim();
+  const otp = $('#forgot-otp').value.trim();
+  const newPassword = $('#forgot-password').value;
+  const button = $('#forgot-submit');
+  if (!phone) return toast('Enter your registered phone number.', true);
+  if (state.resetRequest && !/^\d{4,8}$/.test(otp)) return toast('Enter the OTP from the SMS.', true);
+  if (state.resetRequest && newPassword.length < 6) return toast('New password must be at least 6 characters.', true);
+  button.disabled = true;
+  try {
+    if (!state.resetRequest) {
+      const d = await api('/auth/password/forgot', { method: 'POST', body: JSON.stringify({ phone }) });
+      setResetRequest(d.requestId);
+      $('#forgot-otp').focus();
+      toast('OTP sent to your phone');
+    } else {
+      await api('/auth/password/reset', { method: 'POST', body: JSON.stringify({ phone, otp, requestId: state.resetRequest, newPassword }) });
+      setResetRequest(null);
+      $('#forgot-back').click();
+      $('#login-phone').value = phone;
+      $('#login-password').value = '';
+      $('#login-password').focus();
+      toast('Password changed. Sign in with your new password.');
+    }
+  } catch (e) {
+    toast(resetErrors[e.message] || e.message, true);
+  } finally {
+    button.disabled = false;
+  }
+}
+
 async function sendOtp() {
   try {
     const d = await api('/auth/otp/send', { method: 'POST', body: JSON.stringify({ destination: $('#reg-phone').value.trim() }) });
@@ -1077,7 +1126,16 @@ $('#login-submit').onclick = login;
 $('#send-otp').onclick = sendOtp;
 $('#verify-otp').onclick = verifyOtp;
 $('#register-submit').onclick = register;
-$('#forgot-btn').onclick = () => toast('Please contact the admin to reset your password, or use the app reset flow.');
+$('#forgot-btn').onclick = () => {
+  $('#forgot-phone').value = $('#login-phone').value.trim();
+  setResetRequest(null);
+  $('#login-form').classList.add('hidden');
+  $('#forgot-form').classList.remove('hidden');
+  $('#forgot-phone').focus();
+};
+$('#forgot-back').onclick = () => document.querySelector('[data-auth-tab="login"]').click();
+$('#forgot-again').onclick = () => setResetRequest(null);
+$('#forgot-submit').onclick = submitReset;
 $$('[data-account-view]').forEach((b) => { b.onclick = () => loadDashboard(b.dataset.accountView); });
 $('#apply-coupon').onclick = () => toast($('#coupon-code').value.trim() ? 'Coupon will be checked when you place the order.' : 'Enter or select a coupon first.', $('#coupon-code').value.trim() === '');
 $('#logout-btn').onclick = async () => {
@@ -1099,6 +1157,7 @@ $$('[data-auth-tab]').forEach((b) => {
   b.onclick = () => {
     $$('[data-auth-tab]').forEach((x) => x.classList.remove('active'));
     b.classList.add('active');
+    $('#forgot-form').classList.add('hidden');
     $('#login-form').classList.toggle('hidden', b.dataset.authTab !== 'login');
     $('#register-form').classList.toggle('hidden', b.dataset.authTab !== 'register');
   };

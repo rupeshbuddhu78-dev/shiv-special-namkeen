@@ -90,3 +90,36 @@ test('customer dispatch sends one high priority push even on repeated event',asy
   assert.equal(messages[0].android.notification.channelId,'order_updates');
   assert.equal(messages[0].data.status,'assigned');
 });
+
+import { parseServiceAccount, sendTestPush } from '../src/notifications.js';
+
+test('Firebase key is read however the hosting panel stored it', () => {
+  const key = { project_id: 'p', client_email: 'a@b', private_key: '-----BEGIN-----\nabc\n-----END-----\n' };
+  const json = JSON.stringify(key);
+  const forms = [
+    json,
+    JSON.stringify(key, null, 2),
+    `'${json}'`,
+    Buffer.from(json).toString('base64'),
+    json.replaceAll('"', '\\"'),
+    json.replaceAll('\\n', '\n'),
+    json.replaceAll('\\n', '\\\\n'),
+  ];
+  for (const form of forms) assert.deepEqual(parseServiceAccount(form), key);
+  assert.equal(parseServiceAccount(''), null);
+  assert.throws(() => parseServiceAccount('{"private_key":"secret'), (e) => !e.message.includes('secret'));
+  assert.throws(() => parseServiceAccount('{"project_info":{}}'), /not a service account/);
+});
+
+test('test push explains when the phone is not registered', async (t) => {
+  t.mock.method(User, 'findById', () => ({ select() { return this; }, lean: async () => ({ _id: 'u', fcmTokens: [] }) }));
+  assert.deepEqual(await sendTestPush('u'), { sent: 0, reason: 'no-device-registered' });
+});
+
+test('buyer is told when the order goes for packing', async (t) => {
+  const events = [];
+  t.mock.method(User, 'find', () => ({ select() { return this; }, lean: async () => [] }));
+  t.mock.method(Notification, 'create', async (item) => { events.push(item); });
+  await notifyRetailerOfOrderUpdate({ _id: 'o', orderNo: 'TEST', retailer: 'buyer' }, 'packing_assigned');
+  assert.equal(events[0].title, 'Your order is being packed');
+});

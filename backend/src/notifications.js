@@ -5,12 +5,35 @@ import { config } from './config.js';
 
 let firebaseInitialized = false;
 
+// Hosting panels often change the pasted key: extra quotes, escaped quotes,
+// base64, or line breaks inside private_key. All of these are accepted.
+export function parseServiceAccount(value) {
+  let text = String(value || '').trim();
+  if (!text) return null;
+  if (/^'[\s\S]*'$/.test(text)) text = text.slice(1, -1).trim();
+  if (/^[A-Za-z0-9+/=\s]+$/.test(text)) text = Buffer.from(text, 'base64').toString('utf8').trim();
+  if (/^"?\{\s*\\"/.test(text)) text = text.replace(/^"|"$/g, '').replaceAll('\\"', '"');
+  text = text.replace(/("private_key"\s*:\s*")([^"]*)"/, (_, start, key) => `${start}${key.replace(/\r?\n/g, '\\n')}"`);
+  let account;
+  try {
+    account = JSON.parse(text);
+  } catch {
+    // JSON.parse errors can quote part of the key, so they are not passed on.
+    throw new Error('FIREBASE_SERVICE_ACCOUNT_JSON is not valid JSON');
+  }
+  if (!account.project_id || !account.client_email || !account.private_key) {
+    throw new Error('FIREBASE_SERVICE_ACCOUNT_JSON is not a service account key');
+  }
+  account.private_key = String(account.private_key).replaceAll('\\n', '\n');
+  return account;
+}
+
 function messagingClient() {
   try {
     if (!firebaseInitialized) {
       if (getApps().length === 0) {
         if (config.firebaseServiceAccountJson) {
-          initializeApp({ credential: cert(JSON.parse(config.firebaseServiceAccountJson)) });
+          initializeApp({ credential: cert(parseServiceAccount(config.firebaseServiceAccountJson)) });
         } else if (process.env.GOOGLE_APPLICATION_CREDENTIALS) {
           initializeApp({ credential: applicationDefault() });
         } else {
@@ -24,6 +47,11 @@ function messagingClient() {
     console.error('Firebase messaging setup failed:', error.message);
     return null;
   }
+}
+
+/** True when the server has a usable Firebase key. Never exposes the key. */
+export function pushConfigured() {
+  return Boolean(messagingClient());
 }
 
 export async function registerDevice(userId, token) {
@@ -63,6 +91,7 @@ async function sendToUsers(users, notification, data) {
   }
 
   let sent = 0;
+  const codes = new Set();
   for (let i = 0; i < devices.length; i += 500) {
     const batch = devices.slice(i, i + 500);
     let result;
@@ -75,12 +104,13 @@ async function sendToUsers(users, notification, data) {
       });
     } catch (error) {
       console.error('Firebase notification send failed:', error.message);
-      return { sent, reason: 'firebase-send-failed' };
+      return { sent, reason: 'firebase-send-failed', codes: [error.code || 'unknown'] };
     }
     sent += result.successCount;
     const staleByUser = new Map();
     result.responses.forEach((response, index) => {
       const code = response.error?.code || '';
+      if (!response.success) codes.add(code || 'unknown');
       if (!response.success && /registration-token-not-registered|invalid-registration-token/.test(code)) {
         const item = batch[index];
         const key = item.userId.toString();
@@ -93,7 +123,16 @@ async function sendToUsers(users, notification, data) {
       User.updateOne({ _id: userId }, { $pull: { fcmTokens: { $in: tokens } } }),
     ));
   }
-  return { sent };
+  return codes.size && !sent ? { sent, reason: 'firebase-send-failed', codes: [...codes] } : { sent };
+}
+
+/** Sends a test alert to the signed-in user's own phones and says what failed. */
+export async function sendTestPush(userId) {
+  const user = await User.findById(userId).select('_id fcmTokens').lean();
+  return sendToUsers(user ? [user] : [], {
+    title: 'Notifications are working',
+    body: 'Order updates will arrive on this phone like this.',
+  }, { type: 'test' });
 }
 
 export async function notifyAdminsOfNewOrder(order, retailerName) {
@@ -151,7 +190,7 @@ export function notifyAdminsOfSupplierPacked(order, supplierName, note = '') {
 
 export async function notifyRetailerOfOrderUpdate(order, status) {
   const online = status === 'confirmed' && order.paymentMethod === 'upi';
-  const title = online ? 'Payment received • Order confirmed'
+  const title = status === 'packing_assigned' ? 'Your order is being packed' : online ? 'Payment received • Order confirmed'
     : status === 'assigned' ? 'Order dispatched' : orderStatusLabel(status);
   return notifyCustomerOfReturnUpdate(order, {
     title, type: 'order_status', status, dedupeKey: stageKey(order, status),

@@ -1068,6 +1068,14 @@ class GuestShell extends StatefulWidget {
 class _GuestShellState extends State<GuestShell> {
   int tab = 0;
 
+  @override
+  void initState() {
+    super.initState();
+    // First screen after install, so the permission is asked here.
+    WidgetsBinding.instance.addPostFrameCallback(
+        (_) => unawaited(AppPushNotifications.askPermission()));
+  }
+
   void _open(Widget page) => Navigator.of(context)
       .push<void>(MaterialPageRoute(builder: (_) => page));
 
@@ -1533,4 +1541,108 @@ class BrandLogo extends StatelessWidget {
                 'assets/images/shiv-special-namkeen-appicon.webp',
                 fit: BoxFit.cover)),
       );
+}
+
+/// What a test alert result means, in words the user can act on.
+String testAlertMessage(Map result) {
+  if (paiseOf(result['sent']) > 0) {
+    return 'Test sent. It should appear on this phone in a few seconds.';
+  }
+  final codes = result['codes'] is List ? (result['codes'] as List).join(', ') : '';
+  switch ('${result['reason']}') {
+    case 'no-device-registered':
+      return 'This phone is not registered yet. Check the internet, close and open the app, then try again.';
+    case 'firebase-admin-credentials-not-configured':
+      return 'The server has no working Firebase key (FIREBASE_SERVICE_ACCOUNT_JSON). Admin must add it.';
+    default:
+      return 'Firebase did not accept the message.${codes.isEmpty ? '' : ' ($codes)'}';
+  }
+}
+
+/// Shows whether Android allows alerts, with a test and a way to turn them on.
+class PhoneAlertsCard extends StatefulWidget {
+  const PhoneAlertsCard({super.key});
+  @override
+  State<PhoneAlertsCard> createState() => _PhoneAlertsCardState();
+}
+
+class _PhoneAlertsCardState extends State<PhoneAlertsCard>
+    with WidgetsBindingObserver {
+  bool? enabled;
+  bool busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(check());
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) unawaited(check());
+  }
+
+  Future<void> check() async {
+    final value = await AppPushNotifications.phoneAlertsEnabled();
+    if (mounted) setState(() => enabled = value);
+  }
+
+  Future<void> test() async {
+    setState(() => busy = true);
+    String message;
+    try {
+      await AppPushNotifications.initialize();
+      message = testAlertMessage(await Api.testNotification());
+    } catch (e) {
+      message = '$e';
+    }
+    if (!mounted) return;
+    setState(() => busy = false);
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Test notification'),
+        content: Text(message),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('OK')),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (enabled == null) return const SizedBox.shrink();
+    final on = enabled == true;
+    return Card(
+      margin: const EdgeInsets.only(bottom: 14),
+      child: ListTile(
+        leading: Icon(
+            on
+                ? Icons.notifications_active_outlined
+                : Icons.notifications_off_outlined,
+            color: on ? storeGreen : Colors.red),
+        title: Text(on
+            ? 'Phone notifications are on'
+            : 'Phone notifications are off'),
+        trailing: TextButton(
+          onPressed: busy
+              ? null
+              : on
+                  ? test
+                  : AppPushNotifications.openPhoneSettings,
+          child: Text(busy ? 'Sending…' : on ? 'Send test' : 'Turn on'),
+        ),
+      ),
+    );
+  }
 }

@@ -40,4 +40,4 @@ The app targets Flutter 3.22 or newer. Configure a private production signing ke
 
 ## Scope
 
-This is an MVP ordering and stock workflow. Firebase notifications, Google Maps, reporting exports and full accounting are not included. No production secrets are committed.
+This is an MVP ordering and stock workflow. Google Maps, reporting exports and full accounting are not included. No production secrets are committed.

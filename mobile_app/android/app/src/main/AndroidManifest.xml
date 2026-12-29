@@ -8,6 +8,8 @@
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher_approved">
         <meta-data android:name="com.google.firebase.messaging.default_notification_channel_id" android:value="order_updates" />
+        <!-- A plain white icon; a coloured one shows as a blank square. -->
+        <meta-data android:name="com.google.firebase.messaging.default_notification_icon" android:resource="@drawable/ic_stat_notification" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

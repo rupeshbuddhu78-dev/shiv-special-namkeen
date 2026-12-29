@@ -213,6 +213,18 @@
           <button class="btn btn-primary full" id="login-submit">Sign in <span>→</span></button>
           <button class="text-btn" id="forgot-btn" type="button">Forgot password?</button>
         </div>
+        <div id="forgot-form" class="auth-form hidden">
+          <span class="eyebrow">Account help</span>
+          <h3>Reset your password</h3>
+          <label>Registered phone number<input id="forgot-phone" type="tel" placeholder="+91 98765 43210" autocomplete="tel" /></label>
+          <div id="forgot-step" class="hidden">
+            <label>SMS OTP<input id="forgot-otp" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="OTP from SMS" /></label>
+            <label>New password<input id="forgot-password" type="password" autocomplete="new-password" placeholder="At least 6 characters" /></label>
+          </div>
+          <button class="btn btn-primary full" id="forgot-submit" type="button">Send OTP</button>
+          <button class="text-btn hidden" id="forgot-again" type="button">Change number or send a new OTP</button>
+          <button class="text-btn" id="forgot-back" type="button">Back to sign in</button>
+        </div>
         <div id="register-form" class="auth-form hidden">
           <span class="eyebrow">Join the family</span>
           <h3>Create your account</h3>
@@ -292,7 +304,7 @@
   </section>
 
   <script src="https://sdk.cashfree.com/js/v3/cashfree.js"></script>
-  <script src="/app.js?v=glass2026"></script>
+  <script src="/app.js?v=glass2027"></script>
   <script src="/features.js?v=glass2026"></script>
 </body>
 </html>

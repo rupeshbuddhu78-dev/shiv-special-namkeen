@@ -17,7 +17,7 @@ import { User, Category, Product, Order, OtpChallenge, Coupon, AppSetting, Scrat
 import { auth, allow, hash, compare, token } from './auth.js';
 import { config } from './config.js';
 import { cashfreeCredentialsPresent } from './cashfree-config.js';
-import { notifyCashCollected, notifyAdminsOfNewOrder, notifyAdminsOfOrderUpdate, notifyAdminsOfReturnUpdate, notifyDeliveryAgent, notifyPickupAgentOfReturn, notifySupplierOfPackingOrder, notifyAdminsOfSupplierPacked, notifyRetailerOfOrderUpdate, notifyCustomerOfReturnUpdate, notifyAdminsOfRefundEvent, registerDevice, unregisterDevice } from './notifications.js';
+import { pushConfigured, sendTestPush, notifyCashCollected, notifyAdminsOfNewOrder, notifyAdminsOfOrderUpdate, notifyAdminsOfReturnUpdate, notifyDeliveryAgent, notifyPickupAgentOfReturn, notifySupplierOfPackingOrder, notifyAdminsOfSupplierPacked, notifyRetailerOfOrderUpdate, notifyCustomerOfReturnUpdate, notifyAdminsOfRefundEvent, registerDevice, unregisterDevice } from './notifications.js';
 import { getSeoSettings, saveSeoSettings, renderSeoPage, buildRobotsTxt, buildSitemapXml } from './seo.js';
 import { createOrderNumber } from './order-number.js';
 import { scratchOfferForPayment } from './scratch-offers.js';
@@ -190,7 +190,7 @@ app.put('/api/admin/seo', auth, allow('admin'), async (req, res) => {
   }
 });
 const cashfreeConfigured = () => cashfreeCredentialsPresent(config.cashfree.environment, config.cashfree.appId, config.cashfree.secretKey);
-app.get('/health', (_, res) => res.json({ ok: true, name: 'Shiv Special API', version: '1.3.0', imageStorage: cloudinaryConfigured() ? 'cloudinary' : 'not-configured', cashfree: cashfreeConfigured() ? `${config.cashfree.environment}-configured` : 'not-configured', payments: { webhook: config.payments.webhookSecret ? 'webhook-configured' : 'webhook-not-configured', worker: reconciliationState() }, otp: twoFactorConfigured() ? '2factor-configured' : 'not-configured' }));
+app.get('/health', (_, res) => res.json({ ok: true, name: 'Shiv Special API', version: '1.3.0', imageStorage: cloudinaryConfigured() ? 'cloudinary' : 'not-configured', cashfree: cashfreeConfigured() ? `${config.cashfree.environment}-configured` : 'not-configured', payments: { webhook: config.payments.webhookSecret ? 'webhook-configured' : 'webhook-not-configured', worker: reconciliationState() }, otp: twoFactorConfigured() ? '2factor-configured' : 'not-configured', push: pushConfigured() ? 'configured' : 'not-configured' }));
 app.get('/api/payments/config', auth, allow('retailer', 'customer'), (_, res) => res.json({ enabled: cashfreeConfigured(), environment: config.cashfree.environment }));
 
 const profile = (user) => ({
@@ -460,6 +460,17 @@ app.delete('/api/notifications/token', auth, allow('admin', 'retailer', 'custome
     res.json({ ok: true });
   } catch (error) {
     res.status(400).json({ error: error.message });
+  }
+});
+
+const testPushLimiter = rateLimit({ windowMs: 10 * 60 * 1000, limit: 10, standardHeaders: 'draft-7', legacyHeaders: false, message: { error: 'Too many test notifications. Try again in 10 minutes.' } });
+app.post('/api/notifications/test', testPushLimiter, auth, allow('admin', 'retailer', 'customer', 'delivery', 'supplier'), async (req, res) => {
+  try {
+    const { sent, reason = null, codes = [] } = await sendTestPush(req.user.sub);
+    res.json({ sent, reason, ...(req.user.role === 'admin' ? { codes } : {}) });
+  } catch (error) {
+    console.error('Test notification failed:', error.message);
+    res.status(500).json({ error: 'Unable to send a test notification right now' });
   }
 });
 
@@ -2125,8 +2136,12 @@ app.patch('/api/orders/:id/assign-supplier', auth, allow('admin'), async (req, r
     // Orders placed before supplier rates existed get today's rate now, and
     // keep it even if the product's rate changes later.
     await fillMissingCosts([order]).catch((err) => console.error('Supplier rate lookup failed:', err.message));
-    await notifySupplierOfPackingOrder(supplier._id, order, note)
-      .catch((err) => console.error('Supplier packing notification failed:', err.message));
+    await Promise.all([
+      notifySupplierOfPackingOrder(supplier._id, order, note)
+        .catch((err) => console.error('Supplier packing notification failed:', err.message)),
+      notifyRetailerOfOrderUpdate(order, 'packing_assigned')
+        .catch((err) => console.error('Buyer packing notification failed:', err.message)),
+    ]);
     res.json(order);
   } catch (error) {
     res.status(400).json({ error: error.message });

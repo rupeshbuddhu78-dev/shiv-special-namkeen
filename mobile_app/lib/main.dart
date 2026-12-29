@@ -562,6 +562,10 @@ class Api {
     }
     throw ApiException('Latest order details could not load. Please try again.');
   }
+  static Future<Map<String, dynamic>> testNotification() async =>
+      Map<String, dynamic>.from(_decode(await http.post(
+          Uri.parse('$apiRoot/notifications/test'),
+          headers: headers)));
   static Future<PagedResponse> ordersPage(String? cursor, {String? search, String? scope, String? date, Map<String,String> filters=const {}}) =>
       _fetchPage('$apiRoot/orders', cursor, query: {
         ...filters,
@@ -896,6 +900,47 @@ final inboxChanges = ValueNotifier<int>(0);
 final unreadUpdates = ValueNotifier<int>(0);
 
 class AppPushNotifications {
+  static const _alerts = MethodChannel('shiv/alerts');
+  static Future<void>? _permission;
+
+  /// Asks once each time the app starts; Android shows nothing if it was
+  /// already answered. A failure here must not stop phone registration.
+  static Future<void> askPermission() => _permission ??= () async {
+        if (!Platform.isAndroid) return;
+        try {
+          await FirebaseMessaging.instance
+              .requestPermission(alert: true, badge: true, sound: true);
+        } catch (error) {
+          debugPrint('Notification permission request failed: $error');
+        }
+      }();
+
+  /// Whether Android will show alerts, or null when it is not known.
+  static Future<bool?> phoneAlertsEnabled() async {
+    if (!Platform.isAndroid) return null;
+    try {
+      return await _alerts.invokeMethod<bool>('enabled');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> openPhoneSettings() async {
+    try {
+      await _alerts.invokeMethod<bool>('settings');
+    } catch (_) {}
+  }
+
+  static Future<bool> _showOnPhone(String title, String body) async {
+    try {
+      return await _alerts.invokeMethod<bool>(
+              'show', {'title': title, 'body': body}) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static VoidCallback? openInbox;
   static bool registered = false;
 
@@ -915,7 +960,10 @@ class AppPushNotifications {
     if (!Platform.isAndroid || registered || openInbox == null) return;
     try {
       if (!_initialized) {
-        FirebaseMessaging.onMessage.listen((message) {
+        _alerts.setMethodCallHandler((call) async {
+          if (call.method == 'opened') openInbox?.call();
+        });
+        FirebaseMessaging.onMessage.listen((message) async {
           if (Api.token == null || openInbox == null) return;
           inboxChanges.value++;
           if (['delivery_assigned', 'return_assigned'].contains(message.data['type'])) {
@@ -923,6 +971,8 @@ class AppPushNotifications {
           }
           final notification = message.notification;
           if (notification == null) return;
+          if (await _showOnPhone(notification.title ?? 'Order update',
+              notification.body ?? '')) return;
           appScaffoldMessengerKey.currentState?.showSnackBar(SnackBar(
             content: Text(
               '${notification.title ?? 'Order update'}\n${notification.body ?? ''}',
@@ -939,11 +989,7 @@ class AppPushNotifications {
         _initialized = true;
         if (await FirebaseMessaging.instance.getInitialMessage() != null) openInbox?.call();
       }
-      await FirebaseMessaging.instance.requestPermission(
-        alert: true,
-        badge: true,
-        sound: true,
-      );
+      await askPermission();
       final deviceToken = await FirebaseMessaging.instance.getToken();
       if (deviceToken != null) {
         await _register(deviceToken);
@@ -2158,10 +2204,22 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
       }
     });
     _syncInbox(login: true);
-    unawaited(AppPushNotifications.initialize());
+    unawaited(_startAlerts());
     SharedPreferences.getInstance().then((prefs) {
       if (mounted) setState(() => newCouponCount = prefs.getInt('new_coupon_count') ?? 0);
     });
+  }
+
+  Future<void> _startAlerts() async {
+    await AppPushNotifications.initialize();
+    final enabled = await AppPushNotifications.phoneAlertsEnabled();
+    if (!mounted || busy || enabled != false) return;
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      content: Text('Phone notifications are off. You will miss order updates.'),
+      action: SnackBarAction(
+          label: 'Turn on', onPressed: AppPushNotifications.openPhoneSettings),
+      duration: Duration(seconds: 10),
+    ));
   }
 
   Future<void> _openCoupons() async {
@@ -6473,6 +6531,7 @@ class _NotificationsPageState extends State<NotificationsPage> {
               const Text('Return, refund and order updates',
                   style: TextStyle(color: Colors.black54)),
               const SizedBox(height: 14),
+              const PhoneAlertsCard(),
               if (loading)
                 const Center(child: Padding(padding: EdgeInsets.all(30), child: CircularProgressIndicator())),
               if (error != null)

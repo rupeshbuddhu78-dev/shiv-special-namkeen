@@ -124,6 +124,19 @@ void main() {
     });
   }
 
+  test('a failed test alert says what to fix', () {
+    expect(testAlertMessage({'sent': 1}), contains('Test sent'));
+    expect(testAlertMessage({'sent': 0, 'reason': 'firebase-admin-credentials-not-configured'}),
+        contains('FIREBASE_SERVICE_ACCOUNT_JSON'));
+    expect(
+        testAlertMessage({
+          'sent': 0,
+          'reason': 'firebase-send-failed',
+          'codes': ['messaging/mismatched-credential']
+        }),
+        contains('mismatched-credential'));
+  });
+
   test('bill follows the order stage', () async {
     final packed = order('packed'), delivered = order('delivered');
     expect(InvoiceService.stageOf(packed), 'Packed');
