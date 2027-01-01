@@ -21,23 +21,23 @@ if (process.env.NODE_ENV === 'production' && (!process.env.JWT_SECRET || process
 }
 export const config = {
   port: Number(process.env.PORT || 4000),
-  mongoUri: process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/shiv_special_namkeen',
-  jwtSecret: process.env.JWT_SECRET || 'development-only-change-me',
-  corsOrigin: process.env.CORS_ORIGIN || '*',
+  mongoUri: process.env.MONGODB_URI,
+  jwtSecret: process.env.JWT_SECRET,
+  corsOrigin: process.env.CORS_ORIGIN,
   corsOrigins: parseCorsOrigins(process.env.CORS_ORIGIN),
   cloudinary: resolveCloudinaryCredentials(process.env),
   cashfree: {
-    appId: (process.env.CASHFREE_APP_ID || '').trim(),
-    secretKey: (process.env.CASHFREE_SECRET_KEY || '').trim(),
+    appId: (process.env.CASHFREE_APP_ID).trim(),
+    secretKey: (process.env.CASHFREE_SECRET_KEY).trim(),
     environment: cashfreeEnvironment,
   },
-  firebaseServiceAccountJson: process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '',
+  firebaseServiceAccountJson: process.env.FIREBASE_SERVICE_ACCOUNT_JSON,
   payments: {
     // Cashfree webhook signing secret from the merchant dashboard.
-    webhookSecret: (process.env.CASHFREE_WEBHOOK_SECRET || '').trim(),
+    webhookSecret: (process.env.CASHFREE_WEBHOOK_SECRET).trim(),
     // Optional server-controlled return URL (https). When set it always
     // overrides client-supplied redirect destinations.
-    returnUrl: (process.env.CASHFREE_RETURN_URL || '').trim(),
+    returnUrl: (process.env.CASHFREE_RETURN_URL).trim(),
     webhookMaxAgeMs: Number(process.env.PAYMENT_WEBHOOK_MAX_AGE_MS || 10 * 60_000),
     reconciliationIntervalMs: Number(process.env.PAYMENT_RECONCILIATION_INTERVAL_MS || 5 * 60_000),
     reconciliationBatch: Number(process.env.PAYMENT_RECONCILIATION_BATCH || 50),
@@ -45,7 +45,7 @@ export const config = {
     maxOrderPaise: Number(process.env.PAYMENT_MAX_ORDER_PAISE || 10_000_000),
   },
   twoFactor: {
-    apiKey: (process.env.TWO_FACTOR_API_KEY || '').trim(),
+    apiKey: (process.env.TWO_FACTOR_API_KEY).trim(),
     otpTemplate: (process.env.TWO_FACTOR_OTP_TEMPLATE || APPROVED_OTP_TEMPLATE).trim() || APPROVED_OTP_TEMPLATE,
   },
 };
